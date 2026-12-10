@@ -19,7 +19,12 @@
  * - 流中途断开或缺少终态帧：`status: 'failed'`，尽量带上已知的 trace_id。
  * - 帧数据无法解析：`status: 'failed'`，message 指明事件名。
  * - `signal` 中止：`status: 'cancelled'`；若中止前已收到终态帧，则以终态为准。
+ *
+ * SSE 解帧与错误体读取在 `sse.ts`／`http.ts`，评测工作台复用同一份逻辑。
  */
+
+import { describeError, isRecord, readErrorMessage } from './http';
+import { readFrames, type RawFrame } from './sse';
 
 export type DemoQuestion = { id: string; prompt: string };
 
@@ -65,29 +70,6 @@ export type RunOutcome =
   | { status: 'failed'; message: string; traceId?: string }
   | { status: 'cancelled' };
 
-type RawFrame = { event: string; data: string };
-
-const FRAME_SEPARATOR = /\r?\n\r?\n/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-export function describeError(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-function parseBlock(block: string): RawFrame | null {
-  let event = 'message';
-  const data: string[] = [];
-  for (const line of block.split(/\r?\n/)) {
-    if (line.startsWith(':')) continue;
-    if (line.startsWith('event:')) event = line.slice('event:'.length).trim();
-    else if (line.startsWith('data:')) data.push(line.slice('data:'.length).replace(/^ /, ''));
-  }
-  return data.length > 0 ? { event, data: data.join('\n') } : null;
-}
-
 function parsePayload(event: string, data: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -132,58 +114,6 @@ function interpret(raw: RawFrame): RunFrame | null {
     default:
       return null;
   }
-}
-
-async function readFrames(
-  body: ReadableStream<Uint8Array>,
-  onFrame: (frame: RawFrame) => void,
-  stop: () => boolean,
-): Promise<void> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    while (!stop()) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let separator: RegExpExecArray | null;
-      while (!stop() && (separator = FRAME_SEPARATOR.exec(buffer))) {
-        const block = buffer.slice(0, separator.index);
-        buffer = buffer.slice(separator.index + separator[0].length);
-        const frame = parseBlock(block);
-        if (frame) onFrame(frame);
-      }
-    }
-    const rest = buffer + decoder.decode();
-    if (!stop() && rest.trim()) {
-      const frame = parseBlock(rest);
-      if (frame) onFrame(frame);
-    }
-  } finally {
-    void reader.cancel().catch(() => undefined);
-  }
-}
-
-async function readErrorMessage(response: Response): Promise<string> {
-  const prefix = `请求失败（HTTP ${response.status}）`;
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    return prefix;
-  }
-  if (!text) return prefix;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (isRecord(parsed)) {
-      const detail = typeof parsed.detail === 'string' ? parsed.detail : parsed.message;
-      if (typeof detail === 'string' && detail) return `${prefix}：${detail}`;
-    }
-  } catch {
-    // 非 JSON 错误体按原文展示。
-  }
-  return `${prefix}：${text}`;
 }
 
 export async function streamRun(

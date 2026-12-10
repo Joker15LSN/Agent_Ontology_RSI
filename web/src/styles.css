@@ -39,6 +39,7 @@ section {
 
 h2 { margin-top: 0; }
 h3 { margin: 1.5rem 0 .5rem; font-size: 1rem; }
+h4 { margin: 1rem 0 .25rem; font-size: .95rem; }
 dl { display: flex; flex-wrap: wrap; gap: .75rem 2rem; }
 dt { color: #405954; font-size: .9rem; }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -47,6 +48,18 @@ li { padding: .35rem 0; }
 summary { cursor: pointer; }
 pre { max-width: 100%; overflow: auto; padding: .75rem; background: #f2f6f5; }
 [role="alert"] { color: #a5262c; }
+
+nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+nav button[aria-current] { background: #0d4437; }
+
+progress { width: 100%; height: .75rem; margin-top: 1rem; }
+
+table { width: 100%; border-collapse: collapse; margin-top: .5rem; }
+th, td { padding: .35rem .5rem; border-bottom: 1px solid #c6d8d2; text-align: left; }
+th { color: #405954; font-size: .9rem; }
+
+ul.runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+ul.runs button { text-align: left; overflow-wrap: anywhere; }
 
 form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
 .field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
