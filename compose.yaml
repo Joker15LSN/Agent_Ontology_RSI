@@ -2,6 +2,36 @@ name: agent-ontology-rsi
 
 x-db-url: &migrate-db-url postgresql://postgres:demo_bootstrap@db:5432/ontology_demo
 x-api-db-url: &api-db-url postgresql://demo_app:demo_app@db:5432/ontology_demo
+# 候选镜像名带 Compose 项目名：并行任务各自构建，不再相互覆盖；api 与 migrate 共用同一值。
+x-api-image: &api-image ontology-rsi-api:${COMPOSE_PROJECT_NAME:-demo}
+# Langfuse v3 自托管栈的公共环境：数据库 / ClickHouse / Redis / S3 与 OTLP 事件落盘桶。
+# 下面的口令是本 Demo 专用的隔离凭据，可用同名环境变量覆盖，不与任何真实数据共享。
+x-langfuse-env: &langfuse-env
+  DATABASE_URL: postgresql://langfuse:${LANGFUSE_DB_PASSWORD:-langfuse_demo}@langfuse-postgres:5432/langfuse
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_USER: langfuse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_CH_PASSWORD:-langfuse_demo}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:-langfuse_demo}
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://s3:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${ONTOLOGY_S3_ACCESS_KEY:-ontology_demo}
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${ONTOLOGY_S3_SECRET_KEY:-ontology_demo_secret}
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: us-east-1
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://s3:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${ONTOLOGY_S3_ACCESS_KEY:-ontology_demo}
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${ONTOLOGY_S3_SECRET_KEY:-ontology_demo_secret}
+  SALT: ${LANGFUSE_SALT:-ontology_rsi_demo_salt}
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-f46ba674c052ed6007254ce05d3838618679efadddc948c1490010a58e15a562}
+  TELEMETRY_ENABLED: "false"
+  NEXTAUTH_URL: http://localhost:${DEMO_LANGFUSE_PORT:-3001}
 
 services:
   db:
@@ -22,7 +52,7 @@ services:
   # 一次性迁移与幂等种子：以超级用户运行，完成后退出。
   migrate:
     build: .
-    image: ontology-rsi-api:demo
+    image: *api-image
     command: [".venv/bin/ontology-rsi", "bootstrap"]
     environment:
       DATABASE_URL: *migrate-db-url
@@ -33,7 +63,7 @@ services:
 
   api:
     build: .
-    image: ontology-rsi-api:demo
+    image: *api-image
     environment:
       DATABASE_URL: *api-db-url
       ONTOLOGY_STORE: postgres
@@ -41,6 +71,10 @@ services:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
       TEMPO_URL: http://tempo:3200
       DEMO_FRAME_PACING_MS: ${DEMO_FRAME_PACING_MS:-12}
+      # verify-langfuse 与 verify-spans 共用同一条 SSE done 帧里的 trace id。
+      LANGFUSE_HOST: http://langfuse-web:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-0f4a9c2e7b6d5138a2c4}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-9d2f6b1c8e4a7035bd52c8f1a60d34be}
     volumes:
       - experience:/app/data/experience
     depends_on:
@@ -73,6 +107,14 @@ services:
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ./docker/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    environment:
+      # Langfuse 的 OTLP 入口用 Basic 认证：pk:sk 的 base64，由 compose 注入给 collector 配置。
+      LANGFUSE_OTLP_BASIC_AUTH: ${LANGFUSE_OTLP_BASIC_AUTH:-cGstbGYtMGY0YTljMmU3YjZkNTEzOGEyYzQ6c2stbGYtOWQyZjZiMWM4ZTRhNzAzNWJkNTJjOGYxYTYwZDM0YmU=}
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
+      tempo:
+        condition: service_started
 
   tempo:
     image: grafana/tempo:2.7.1
@@ -83,7 +125,154 @@ services:
       - ./docker/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo
 
+  # Langfuse v3 自托管：同一条 OTLP 流的第二个投影面。S3 用 RustFS（固定补丁版镜像、
+  # 命名卷持久化），Bucket 由一次性 s3-init 通过 S3 API 建立，Langfuse 不再依赖 Docker Hub 上的 MinIO。
+  s3:
+    image: ghcr.io/rustfs/rustfs:1.0.0
+    pull_policy: missing
+    profiles: ["observability"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${ONTOLOGY_S3_ACCESS_KEY:-ontology_demo}
+      RUSTFS_SECRET_KEY: ${ONTOLOGY_S3_SECRET_KEY:-ontology_demo_secret}
+      RUSTFS_VOLUMES: /data/rustfs
+    volumes:
+      - langfuse-s3:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+  s3-init:
+    image: ghcr.io/rustfs/rustfs:1.0.0
+    pull_policy: missing
+    profiles: ["observability"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT
+        -u "$${RUSTFS_ACCESS_KEY}:$${RUSTFS_SECRET_KEY}"
+        --aws-sigv4 "aws:amz:us-east-1:s3" "http://s3:9000/langfuse");
+        case "$$code" in
+        200|409) echo "bucket langfuse ready ($$code)";;
+        *) echo "bucket langfuse failed ($$code)" >&2; exit 1;;
+        esac
+    environment:
+      RUSTFS_ACCESS_KEY: ${ONTOLOGY_S3_ACCESS_KEY:-ontology_demo}
+      RUSTFS_SECRET_KEY: ${ONTOLOGY_S3_SECRET_KEY:-ontology_demo_secret}
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+
+  langfuse-postgres:
+    image: postgres:16-alpine
+    pull_policy: missing
+    profiles: ["observability"]
+    environment:
+      POSTGRES_DB: langfuse
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:-langfuse_demo}
+    volumes:
+      - langfuse-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  langfuse-redis:
+    image: redis:7.2-alpine
+    pull_policy: missing
+    profiles: ["observability"]
+    command: ["redis-server", "--requirepass", "${LANGFUSE_REDIS_PASSWORD:-langfuse_demo}", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - langfuse-redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_AUTH\" ping | grep -q PONG"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    environment:
+      REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:-langfuse_demo}
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    pull_policy: missing
+    profiles: ["observability"]
+    environment:
+      CLICKHOUSE_DB: langfuse
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CH_PASSWORD:-langfuse_demo}
+    volumes:
+      - langfuse-clickhouse-data:/var/lib/clickhouse
+      - langfuse-clickhouse-logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    pull_policy: missing
+    profiles: ["observability"]
+    environment:
+      <<: *langfuse-env
+    depends_on:
+      s3-init:
+        condition: service_completed_successfully
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+
+  langfuse-web:
+    image: langfuse/langfuse:3
+    pull_policy: missing
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:${DEMO_LANGFUSE_PORT:-3001}:3000"
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-ontology_rsi_demo_nextauth}
+      # 首次启动即建立组织/项目/只读账号与固定 API Key，验收无需登录 UI。
+      LANGFUSE_INIT_ORG_ID: ontology
+      LANGFUSE_INIT_ORG_NAME: 经营本体 Demo
+      LANGFUSE_INIT_PROJECT_ID: ontology-rsi
+      LANGFUSE_INIT_PROJECT_NAME: Agent Ontology RSI
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-0f4a9c2e7b6d5138a2c4}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-9d2f6b1c8e4a7035bd52c8f1a60d34be}
+      LANGFUSE_INIT_USER_EMAIL: demo@ontology.local
+      LANGFUSE_INIT_USER_NAME: Ontology Demo
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_USER_PASSWORD:-ontology_demo_pw}
+      LANGFUSE_INIT_TELEMETRY_ENABLED: "false"
+    depends_on:
+      langfuse-worker:
+        condition: service_started
+      s3-init:
+        condition: service_completed_successfully
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+    healthcheck:
+      # Next.js 绑定 HOSTNAME（容器名）而非 127.0.0.1，健康检查沿用同一地址。
+      test: ["CMD", "node", "-e", "fetch('http://'+process.env.HOSTNAME+':3000/api/public/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 6s
+      retries: 30
+
 volumes:
   database:
   experience:
   tempo-data:
+  langfuse-s3:
+  langfuse-postgres:
+  langfuse-redis:
+  langfuse-clickhouse-data:
+  langfuse-clickhouse-logs:

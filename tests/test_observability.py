@@ -25,9 +25,11 @@ from agent_ontology_rsi.experience import (
     redact,
     scan_for_leaks,
 )
+from agent_ontology_rsi.contracts import SemanticEventName
 from agent_ontology_rsi.harness import RunHarness
 from agent_ontology_rsi.runtime import Settings
 from agent_ontology_rsi.store import build_store
+from agent_ontology_rsi.tools import RunCollector
 from agent_ontology_rsi.telemetry import (
     Observability,
     SpoolingExporter,
@@ -151,6 +153,70 @@ class CompensationTest(unittest.TestCase):
 
 
 class ObservabilityInstallTest(unittest.TestCase):
+    def test_disabled_records_no_span_event(self) -> None:
+        observability = Observability.install(
+            enabled=False,
+            endpoint=DEAD_ENDPOINT,
+            service_name="ontology-rsi-test",
+        )
+        with observability.run_span(new_trace_id(), {"trace_id": "x"}):
+            collector = RunCollector()
+            collector.record(SemanticEventName.PLAN_CREATED, {"plan_id": "p"})
+        self.assertEqual([name for name, _ in collector.events], ["agent.plan_created"])
+
+    def test_semantic_events_reach_the_serialized_span(self) -> None:
+        """One recorded payload must survive into the OTLP batch on the wire."""
+        spooled: list[tuple[str | None, dict, str]] = []
+        observability = Observability.install(
+            enabled=True,
+            endpoint=DEAD_ENDPOINT,
+            service_name="ontology-rsi-test",
+            spool=lambda *args: spooled.append(args),
+        )
+        try:
+            with observability.run_span(new_trace_id(), {"enterprise.data_snapshot": "D_demo"}):
+                collector = RunCollector()
+                collector.record(
+                    SemanticEventName.PLAN_CREATED,
+                    {
+                        "plan_id": "p1",
+                        "plan_dag": {"nodes": [{"id": "n1"}], "edges": []},
+                        "parallel_groups": [["n1"]],
+                        "task_count": 1,
+                        "revision": 1,
+                    },
+                )
+                collector.record(SemanticEventName.TOOL_RETRY, {"tool_name": "browse_terms"})
+            self.assertTrue(observability.flush())
+        finally:
+            observability.shutdown()
+
+        spans = [
+            span
+            for _, payload, _ in spooled
+            for group in payload["resourceSpans"]
+            for scope in group["scopeSpans"]
+            for span in scope["spans"]
+            if span["name"] == "enterprise.agent.run"
+        ]
+        self.assertTrue(spans, "the run span must be exported")
+        events = {event["name"]: event for event in spans[0].get("events", [])}
+        self.assertEqual(
+            set(events) - {"agent.plan_created", "agent.tool_retry"},
+            set(),
+        )
+        self.assertTrue(events, "recorded semantic events must reach the span")
+        attributes = {
+            item["key"]: item["value"] for item in events["agent.plan_created"]["attributes"]
+        }
+        self.assertEqual(attributes["plan_id"], {"stringValue": "p1"})
+        self.assertEqual(
+            json.loads(attributes["plan_dag"]["stringValue"]),
+            {"nodes": [{"id": "n1"}], "edges": []},
+            "containers travel as canonical JSON text",
+        )
+        self.assertEqual(json.loads(attributes["parallel_groups"]["stringValue"]), [["n1"]])
+
     def test_disabled_installation_creates_no_span(self) -> None:
         observability = Observability.install(
             enabled=False,

@@ -27,9 +27,26 @@ SSE 帧次序固定：
 2. 任意多帧 `text_delta`（`{"text": ...}`）与 `semantic_event`（`{"name", "payload"}`），按 AgentScope 循环的真实产出顺序交错；
 3. 恰好一帧结束帧。轨迹成功持久化时为 `done`（`{"trace_id": ...}`）；运行异常或校验未通过时为 `run_error`（`{"message", "trace_id"}`），且不出现 `done`。
 
-工具按脚本顺序串行执行（`is_concurrency_safe=False`），因此事件次序稳定：`q_full_event_coverage` 落库为 `agent.plan_created` → `agent.team_spawned` → `ontology.browse` → `ontology.resolve` → `agent.tool_retry` → `ontology.rule_applied`（非权威口径）→ `evaluation.rule_violation` → `agent.plan_revised` → `ontology.rule_applied`（强制口径）。
+工具按脚本顺序串行执行（`is_concurrency_safe=False`），因此事件次序稳定：`q_full_event_coverage` 落库为 `agent.plan_created` → `agent.team_spawned` ×2 → `agent.tool_retry` → `ontology.browse` → `ontology.resolve` → `agent.tool_retry` → `ontology.rule_applied`（非权威口径）→ `evaluation.rule_violation` → `agent.plan_revised` → `ontology.rule_applied`（强制口径）。重试事件由故障注入中间件在调用工具之前记录，故排在该工具自身事件之前。
 
 八个语义事件名由 `contracts.SemanticEventName` 单点定义：`ontology.browse`、`ontology.resolve`、`ontology.rule_applied`、`agent.plan_created`、`agent.plan_revised`、`agent.team_spawned`、`agent.tool_retry`、`evaluation.rule_violation`。前六个由工具函数自身记录，`agent.tool_retry` 由工具层中间件按脚本注入的瞬时故障记录，`evaluation.rule_violation` 由 `MiddlewareBase.on_acting` 读取工具返回的 `applied`／`constraint_id`／`violation_detail` 记录，不由调用方推测。
+
+### 语义事件核心字段
+
+`contracts.CORE_EVENT_FIELDS` 是 §5.1 核心字段的单点来源，`missing_core_fields()` 供 `selfcheck` 断言流式帧、持久轨迹与 Span 事件三者沿用同一契约（同一条载荷经 `RunCollector.record` 分投影，不各自拼装）。
+
+| 事件 | 核心字段 | 取值来源 |
+| --- | --- | --- |
+| `ontology.browse` | `query`、`returned_ids` | 工具入参与数据接缝返回值 |
+| `ontology.resolve` | `concept_ids`、`returned_mappings`、`returned_constraints` | 同上，另附 `track_breakdown` |
+| `ontology.rule_applied` | `constraint_id`、`applied` | 发布包强制口径与本次调用口径的比对 |
+| `agent.plan_created` | `plan_id`、`plan_dag`、`parallel_groups`、`task_count`、`revision` | 读自 AgentScope 会话状态的计划节点与依赖边 |
+| `agent.plan_revised` | 上一行字段 + `revision_reason` | `revision` 为同一运行内的真实计数；修订按脚本 `add_tasks` 追加节点 |
+| `agent.team_spawned` | `team_id`、`spawned_roles`、`domains_covered`、`policy_rule_id` | 运行作用域团队累加的成员/角色/领域，`policy_rule_id` 取发布包治理规则 |
+| `agent.tool_retry` | `tool_name`、`error_type`、`attempt_num`、`param_diff` | 脚本注入的故障类型；`param_diff` 为重试覆盖项与上次入参的真实差异 |
+| `evaluation.rule_violation` | `check_id`、`constraint_id`、`auto_repaired` | `check_id` 为 `harness.CALIBER_CHECK_ID`；`auto_repaired` 表示同一次调用内已按强制口径重算并附 `repaired_amount_wan` |
+
+计划节点、故障注入与组队领域都写在版本化种子 `docker/seed/demo-v1.json` 里，脚本解析器会拒绝空计划、跨步骤重复节点 id、引用未声明依赖的 `depends_on`，以及作用于脚本入参之外键名的 `retry_with`。
 
 ## 数据面
 
@@ -37,7 +54,7 @@ SSE 帧次序固定：
 
 写入路径先经 `Trajectory` 契约校验。校验通过则按 `created_at` 落入 `app.trajectory`／`app.trajectory_event` 的月分区，缺月时由 `ensure_partition()` 现场补建（该函数为 `SECURITY DEFINER`，使最小权限的 Demo 角色也能建分区）；缺失版本锚点或事件名未知则整条轨迹进入 `app.trace_quarantine`，运行以 `run_error` 结束。观测导出失败不影响轨迹，批次以与在线导出完全相同的 OTLP/JSON 文档写入 `app.observation_spool`，`replay-observations` 成功推送后标记完成、失败则累加 `attempts` 并保留原因。
 
-轨迹的 `trace_id` 就是 OTel 128 位 trace id，运行根 span 为 `enterprise.agent.run`；`AnchorSpanProcessor` 从上下文变量给同一运行内的每个 span 补写 `enterprise.*` 锚点，因此 Tempo 中可直接按 `trace_id` 检索并核对锚点。离线经验语料只保留字段白名单，`prompt`／`answer`／事件载荷逐段过 `REDACTION_VERSION` 规则并记录命中类型；手机号与证件号规则在十六进制 id 相邻处不匹配，避免 trace id 造成假阳性。
+轨迹的 `trace_id` 就是 OTel 128 位 trace id，运行根 span 为 `enterprise.agent.run`；`AnchorSpanProcessor` 从上下文变量给同一运行内的每个 span 补写 `enterprise.*` 锚点，因此 Tempo 中可直接按 `trace_id` 检索并核对锚点。同一条 OTLP 流经 Collector 分发给 Tempo 与 Langfuse：Langfuse v3 以 OTLP 接收 trace，其 trace id 即该 `trace_id`，因此 `done` 帧里的 id 也能直接用于 Langfuse 公开 API 的 `GET /api/public/traces/{id}` 与 `GET /api/public/observations?traceId=`（Basic 认证），无需旁路索引。Span 事件随 `span_to_otlp` 一并序列化，故补偿队列里的批次与在线导出是同一份文档。离线经验语料只保留字段白名单，`prompt`／`answer`／事件载荷逐段过 `REDACTION_VERSION` 规则并记录命中类型；手机号与证件号规则在十六进制 id 相邻处不匹配，避免 trace id 造成假阳性。
 
 ## 执行面与进化面
 
@@ -52,7 +69,10 @@ SSE 帧次序固定：
 
 - 出站轨迹可通过 `Trajectory` 校验。`envelope` 使用 `enterprise.*` 字段作为序列化版本锚点，`events` 采用名称与对象载荷。现有 CLI 和浏览器共用该契约。
 - 迭代 1 新增 `POST /api/runs`、`GET /api/traces/{trace_id}` 与三个 Demo 观测入口；`GET /api/health` 与 `GET /api/demo/trace` 保持基线不变，`GET /api/demo/questions` 在 `id`、`prompt` 之外附带场景与版本字段，前端可选消费。
-- `ONTOLOGY_OBSERVABILITY=on` 才启用导出，默认 `off`；Collector 与 Tempo 位于 `observability` profile，不改变基础 Demo 的启动依赖。观测配置在 `docker/otel-collector.yaml` 与 `docker/tempo.yaml`。
+- `ONTOLOGY_OBSERVABILITY=on` 才启用导出，默认 `off`；`observability` profile 现含 Collector、Tempo 与 Langfuse v3 自托管栈（`s3`＝RustFS 1.0.0、`s3-init` 建桶、`langfuse-postgres`／`langfuse-redis`／`langfuse-clickhouse`／`langfuse-worker`／`langfuse-web`），基础 Demo 的启动依赖不变。Langfuse 侧只用本 Demo 的隔离凭据，可用 `LANGFUSE_PUBLIC_KEY`／`LANGFUSE_SECRET_KEY` 等同名变量覆盖；`LANGFUSE_OTLP_BASIC_AUTH` 是注入 Collector 配置 pk:sk 的 base64。观测配置在 `docker/otel-collector.yaml` 与 `docker/tempo.yaml`。
+- 新增 CLI 入口 `verify-langfuse <trace_id>`（轮询 Langfuse 公开 API，期望 `trace_found`、`trace_id_matches`、`observation_count`）；`verify-spans <trace_id>` 额外校验语义事件是否落在 Span 上，需 `events_complete`。
+- 候选镜像名带 Compose 项目名（`ontology-rsi-api:<项目名>`，`api` 与 `migrate` 共用同一值），并行任务不再互相覆盖同名镜像；干净克隆仍按 README 命令启动。
+- 种子版本 `demo-v1` 的 `seed` 由 `20261210` 升为 `20261211`：`q_compare_2026_regions` 增加一次 `resolve_semantics` 与修订节点，`q_full_event_coverage` 增加第二个 `spawn_member`、两处瞬时故障（其中一处带 `retry_with` 覆盖项）与修订节点，计划节点改为稳定可读 id。事件载荷字段为新增，向后兼容，前端无需改动即可继续渲染。
 - 涉及迁移、API、事件、Demo 格式或前端容器对接时，在交付说明列出变化和受影响的已有入口。数据写入以版本化迁移与幂等种子为入口，持久化应用状态由 PostgreSQL 命名卷承载。
 - Demo 数据可在隔离 Compose 项目中重建。角色隔离测试需使用应用和 Worker 的实际容器身份，包含成功、拒绝及失败重试的路径。
 

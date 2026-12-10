@@ -1,4 +1,4 @@
-# Collector for the Demo observability profile: OTLP/HTTP in, Tempo out.
+# Collector for the Demo observability profile: OTLP/HTTP in, Tempo and Langfuse out.
 # The API posts OTLP/JSON to http://otel-collector:4318/v1/traces.
 receivers:
   otlp:
@@ -22,6 +22,23 @@ exporters:
     endpoint: tempo:4317
     tls:
       insecure: true
+  # Langfuse v3 ingests OTLP over HTTP with project Basic auth (pk:sk, base64).
+  # The queue absorbs a still-booting Langfuse; anything the collector cannot
+  # deliver is covered by the API-side spool + replay-observations compensation.
+  otlphttp/langfuse:
+    endpoint: http://langfuse-web:3000/api/public/otel
+    headers:
+      Authorization: Basic ${env:LANGFUSE_OTLP_BASIC_AUTH}
+    compression: none
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 200
+    retry_on_failure:
+      enabled: true
+      initial_interval: 2s
+      max_interval: 30s
+      max_elapsed_time: 300s
 
 extensions:
   health_check:
@@ -33,4 +50,4 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlp/tempo]
+      exporters: [otlp/tempo, otlphttp/langfuse]
