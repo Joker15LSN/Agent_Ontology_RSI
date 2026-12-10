@@ -68,7 +68,7 @@ SSE 帧次序固定：
 | `GET /api/evaluations/runs/{run_id}` | 运行 id | 与流式帧同构的一份汇总 | 无权或不存在一律 `404` |
 | `GET /api/evaluations/runs/{run_id}/events` | 运行 id | `text/event-stream`，`event: run`，仅在 `(status, progress.completed)` 变化时发帧，终态帧后关闭 | 开始流式之前 `404`；`EVAL_STREAM_HORIZON_SECONDS` 内未到终态则静默收尾，由调用方回读 |
 
-身份只从 `Authorization: Bearer <Demo 凭证>` 推导（`identity.py`，HS256，密钥 `ONTOLOGY_DEMO_SECRET`）：签名不符、格式错误、过期或角色未知一律 `401`，请求体与查询参数里的角色一律不读。可读性由"发起者本人 或 角色在该入口 `reader_roles` 内"决定，两者都不满足按不存在处理，因此 `404` 同时表达"无此运行"与"无权读取"。任何响应都不含题干、oracle、逐题判定与偏差池：逐题结果写在 `evaluation.replay_item`／`evaluation.replay_trace`，与题库同 schema，只有 `demo_evaluator` 有 USAGE，`demo_app` 与 `demo_evolution` 连查询都会因 schema 权限被拒。
+身份只从 `Authorization: Bearer <Demo 凭证>` 推导（`identity.py`，HS256，密钥 `ONTOLOGY_DEMO_SECRET`）：签名不符、格式错误、过期或角色未知一律 `401`，请求体与查询参数里的角色一律不读。可读性由"发起者本人 或 角色在该入口 `reader_roles` 内"决定，两者都不满足按不存在处理，因此 `404` 同时表达"无此运行"与"无权读取"。任何响应都不含题干、oracle、逐题判定与偏差池：逐题结果写在 `evaluation.run_item`／`evaluation.replay_trace`，与题库同 schema，只有 `demo_evaluator` 有 USAGE，`demo_app` 与 `demo_evolution` 连查询都会因 schema 权限被拒。
 
 运行状态机与写入权限：
 

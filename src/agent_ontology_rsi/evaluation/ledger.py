@@ -396,7 +396,7 @@ def isolation_probe(settings: Settings) -> dict[str, Any]:
     """
     targets = (
         "SELECT count(*) FROM evaluation.question",
-        "SELECT count(*) FROM evaluation.replay_item",
+        "SELECT count(*) FROM evaluation.run_item",
         "SELECT count(*) FROM evaluation.replay_trace",
         "SELECT count(*) FROM snapshot.metric_fact",
     )

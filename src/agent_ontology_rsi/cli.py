@@ -432,7 +432,7 @@ def _eval_verify(settings: Settings) -> int:
     isolation = isolation_probe(settings)
     guarded = {
         "evaluation.question",
-        "evaluation.replay_item",
+        "evaluation.run_item",
         "evaluation.replay_trace",
         "snapshot.metric_fact",
         "update_run_status",
