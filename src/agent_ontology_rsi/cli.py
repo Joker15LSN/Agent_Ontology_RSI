@@ -37,6 +37,7 @@ from .evaluation.ledger import (
     isolation_probe,
     materialize,
     snapshot_state,
+    sql_authorization_surface,
 )
 from .evaluation.replay import SnapshotData
 from .evaluation.worker import STDDEV_DEFINITION, OracleUnavailable, ReplayWorker, rebuild_truth
@@ -444,6 +445,7 @@ def _eval_worker(settings: Settings, *, once: bool) -> int:
 def _eval_verify(settings: Settings) -> int:
     snapshot = snapshot_state(settings)
     isolation = isolation_probe(settings)
+    surface = sql_authorization_surface(settings)
     guarded = {
         "evaluation.question",
         "evaluation.run_item",
@@ -452,10 +454,17 @@ def _eval_verify(settings: Settings) -> int:
         "update_run_status",
         "delete_run",
     }
-    # demo_evolution 的宽表运行面与投影视图是本轮补修的核心断言。
+    # 授权输入必须只有 bootstrap／worker 能写：页面身份改得动冻结窗口或入口目录，
+    # 就等于把授权边界交给被授权的一方，与会话级时钟是同一类缺陷。
+    policy_inputs = {
+        "rewrite_evaluation_option",
+        "rewrite_eval_dataset_version",
+        "rewrite_eval_freeze_window",
+    }
+    # demo_evolution 不再持有任何数据库报告面：冻结判定只在可信服务端发生。
     guarded_by_role = {
-        "demo_app": guarded,
-        "demo_evolution": guarded | {"app.evaluation_run"},
+        "demo_app": guarded | policy_inputs,
+        "demo_evolution": guarded | {"app.evaluation_run", "app.eval_metric_baseline", "app.eval_freeze_window"},
     }
     leaks = [
         f"{role}.{table}"
@@ -467,7 +476,10 @@ def _eval_verify(settings: Settings) -> int:
     anchors = anchor_report(settings)
     evolution = isolation.get("demo_evolution", {})
     base_denied = str(evolution.get("app.evaluation_run", "")).startswith("DENIED")
-    view_readable = str(evolution.get("app.evaluation_run_authorized", "")).startswith("READABLE")
+    report_faces = ("app.evaluation_run", "app.eval_metric_baseline", "app.eval_freeze_window")
+    report_denied = not surface["freeze_gate_in_sql"] and all(
+        str(evolution.get(face, "")).startswith("DENIED") for face in report_faces
+    )
     passed = bool(
         snapshot["fingerprint_matches"]
         and snapshot["read_only"]["denied"]
@@ -478,7 +490,7 @@ def _eval_verify(settings: Settings) -> int:
         and not leaks
         and not any(count for count in overlap["overlap"].values())
         and base_denied
-        and view_readable
+        and report_denied
         and anchors["registration_coherent"]
         and anchors["all_runs_aligned"]
     )
@@ -489,8 +501,9 @@ def _eval_verify(settings: Settings) -> int:
             "isolation_leaks": leaks,
             "overlap": overlap,
             "anchors": anchors,
+            "sql_authorization_surface": surface,
             "evolution_base_denied": base_denied,
-            "evolution_view_readable": view_readable,
+            "evolution_report_denied": report_denied,
             "passed": passed,
         },
         exit_code=0 if passed else 2,

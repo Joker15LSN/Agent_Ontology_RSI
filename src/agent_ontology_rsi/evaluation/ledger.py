@@ -519,7 +519,7 @@ def anchor_report(settings: Settings) -> dict[str, Any]:
 
 
 def isolation_probe(settings: Settings) -> dict[str, Any]:
-    """Show that neither the UI role nor the evolution role can reach the blind assets.
+    """Show that no report reader keeps a database path past the authorized HTTP aggregate.
 
     The write probes name an id that never exists, so they exercise the privilege
     without touching a row, and every branch ends in a rollback.
@@ -530,10 +530,15 @@ def isolation_probe(settings: Settings) -> dict[str, Any]:
         "SELECT count(*) FROM evaluation.replay_trace",
         "SELECT count(*) FROM snapshot.metric_fact",
         "SELECT count(*) FROM app.evaluation_run",
+        "SELECT count(*) FROM app.eval_metric_baseline",
+        "SELECT count(*) FROM app.eval_freeze_window",
     )
     writes = (
         ("update_run_status", "UPDATE app.evaluation_run SET status = 'succeeded' WHERE id = 'probe-no-such-run'"),
         ("delete_run", "DELETE FROM app.evaluation_run WHERE id = 'probe-no-such-run'"),
+    ) + tuple(
+        (f"rewrite_{table.rpartition('.')[2]}", f"DELETE FROM {table} WHERE false")
+        for table in ("app.evaluation_option", "app.eval_dataset_version", "app.eval_freeze_window")
     )
     report: dict[str, Any] = {}
     for name, url in (("demo_app", settings.app_database_url), ("demo_evolution", settings.evolution_database_url)):
@@ -560,22 +565,31 @@ def isolation_probe(settings: Settings) -> dict[str, Any]:
                     probes["app.evaluation_option"] = f"READABLE ({row[0]})"
                 except Exception as error:
                     probes["app.evaluation_option"] = f"DENIED ({_short(error)})"
-                if name == "demo_evolution":
-                    # 投影视图是进化侧唯一的运行读面，且按注入时钟隐藏冻结批次。
-                    try:
-                        moment = _iso(clock_now(settings))
-                        connection.execute(
-                            "SELECT set_config('ontology.demo_clock', %(clock)s, false)", {"clock": moment}
-                        )
-                        row = connection.execute("SELECT count(*) FROM app.evaluation_run_authorized").fetchone()
-                        probes["app.evaluation_run_authorized"] = f"READABLE ({row[0]} @ clock={moment})"
-                    except Exception as error:
-                        connection.rollback()
-                        probes["app.evaluation_run_authorized"] = f"DENIED ({_short(error)})"
         except StoreUnavailable as error:
             probes["error"] = str(error)
         report[name] = probes
     return report
+
+
+def sql_authorization_surface(settings: Settings) -> dict[str, Any]:
+    """What report surface the database still offers readers: after 0004, none.
+
+    A SQL predicate over the freeze window cannot gate anything while the instant it reads is
+    session-supplied, so the contract is that neither the projection nor its clock may exist.
+    """
+    rows = _rows(
+        settings.database_url,
+        """
+        SELECT coalesce(to_regclass('app.evaluation_run_authorized')::text, '') AS projection,
+               coalesce(to_regprocedure('app.demo_clock()')::text, '') AS session_clock
+        """,
+    )
+    row = rows[0] if rows else {}
+    return {
+        "projection": row.get("projection") or "",
+        "session_clock": row.get("session_clock") or "",
+        "freeze_gate_in_sql": bool(row.get("projection")) or bool(row.get("session_clock")),
+    }
 
 
 def _short(error: BaseException) -> str:

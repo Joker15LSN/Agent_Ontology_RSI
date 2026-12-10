@@ -1,8 +1,9 @@
-"""迭代 2 补修的回归测试：去重、真实锚点、冻结读门控。
+"""迭代 2 补修的回归测试：去重、真实锚点、冻结读门控与可信时钟。
 
 四条 T02 断言各自落在最紧的接缝上：生成器（题干去重）、共享的窗口/锚点
 helper、Worker 的锚点核验，以及与 Postgres 账本和 HTTP/SSE 共用同一判定的
-内存账本读门控。
+内存账本读门控。``TrustedClockBoundary`` 补上防护修复的那一半：服务端时钟是
+冻结判定的唯一输入，读者侧入参抬不动这道门。
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ FROZEN = parse_clock("2026-12-08T12:00:00Z")  # 落在 2026-W49 冻结期内
 OPEN = parse_clock("2026-12-11T00:00:00Z")  # 全部冻结窗口已关闭
 MID_W49 = parse_clock("2026-12-03T00:00:00Z")  # W49 采样中，W48 刚闭合
 PRE_HISTORY = parse_clock("2026-11-22T23:59:59Z")  # 首个采样周 W47 尚未闭合
+CREATOR = "demo-eval-lead"  # evaluator 的 Demo subject，用于“自称发起者”这一分支
 
 
 def _settings() -> Settings:
@@ -221,6 +223,37 @@ class FreezeReadGate(unittest.TestCase):
         worker = ReplayWorker(_settings(), ledger)
         with self.assertRaises(EvalAnchorUnavailable):
             asyncio.run(worker._process(run))
+
+
+class TrustedClockBoundary(unittest.TestCase):
+    """冻结判定的时钟只在可信服务端手里：读者能提供的每一项入参都抬不动这道门。
+
+    补修前 SQL 投影视图按会话参数 ``ontology.demo_clock`` 判定冻结，而任何 PostgreSQL 会话都能自行
+    ``SET`` 两段式自定义参数——授权边界等于握在读者手里。账本侧的门控不受这个问题影响，这里锁住它
+    仍然只服从服务端时钟，使 0004 撤下数据库报告面后 HTTP/SSE 依旧是唯一的授权读入口。
+    数据库半边的断言（视图与会话时钟已不存在、读者无报告授权）需要真实角色身份，落在 ``eval-verify``。
+    """
+
+    def setUp(self) -> None:
+        self.ledger = InMemoryLedger(asset=build_bundle(), clock=FROZEN)
+        self.run = self.ledger.submit(self.ledger.option("opt-rolling"), ["evaluator"], CREATOR)
+
+    def test_self_claimed_creatorship_does_not_lift_the_freeze(self) -> None:
+        # 冻结检查在“本人发起”之后仍然生效：读者无法靠自称发起者读到冻结批次。
+        self.assertIsNone(self.ledger.run(self.run["id"], ["evolution"], CREATOR))
+        self.assertEqual(self.ledger.runs(["evolution"], CREATOR, limit=50), [])
+
+    def test_only_the_server_clock_moves_the_gate(self) -> None:
+        self.ledger.clock = OPEN
+        self.assertIsNotNone(self.ledger.run(self.run["id"], ["evolution"], CREATOR))
+        self.assertEqual(
+            [row["id"] for row in self.ledger.runs(["evolution"], CREATOR, limit=50)],
+            [self.run["id"]],
+        )
+
+    def test_evaluator_grading_is_not_gated_by_the_freeze(self) -> None:
+        # 冻结只挡进化侧的消费：evaluator 在冻结期内照常读到同一运行。
+        self.assertIsNotNone(self.ledger.run(self.run["id"], ["evaluator"], CREATOR))
 
 
 if __name__ == "__main__":
