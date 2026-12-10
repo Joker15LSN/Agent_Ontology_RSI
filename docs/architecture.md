@@ -54,7 +54,7 @@ SSE 帧次序固定：
 
 写入路径先经 `Trajectory` 契约校验。校验通过则按 `created_at` 落入 `app.trajectory`／`app.trajectory_event` 的月分区，缺月时由 `ensure_partition()` 现场补建（该函数为 `SECURITY DEFINER`，使最小权限的 Demo 角色也能建分区）；缺失版本锚点或事件名未知则整条轨迹进入 `app.trace_quarantine`，运行以 `run_error` 结束。观测导出失败不影响轨迹，批次以与在线导出完全相同的 OTLP/JSON 文档写入 `app.observation_spool`，`replay-observations` 成功推送后标记完成、失败则累加 `attempts` 并保留原因。
 
-轨迹的 `trace_id` 就是 OTel 128 位 trace id，运行根 span 为 `enterprise.agent.run`；`AnchorSpanProcessor` 从上下文变量给同一运行内的每个 span 补写 `enterprise.*` 锚点，因此 Tempo 中可直接按 `trace_id` 检索并核对锚点。同一条 OTLP 流经 Collector 分发给 Tempo 与 Langfuse：Langfuse v3 以 OTLP 接收 trace，其 trace id 即该 `trace_id`，因此 `done` 帧里的 id 也能直接用于 Langfuse 公开 API 的 `GET /api/public/traces/{id}` 与 `GET /api/public/observations?traceId=`（Basic 认证），无需旁路索引。Span 事件随 `span_to_otlp` 一并序列化，故补偿队列里的批次与在线导出是同一份文档。离线经验语料只保留字段白名单，`prompt`／`answer`／事件载荷逐段过 `REDACTION_VERSION` 规则并记录命中类型；手机号与证件号规则在十六进制 id 相邻处不匹配，避免 trace id 造成假阳性。
+轨迹的 `trace_id` 就是 OTel 128 位 trace id，运行根 span 为 `enterprise.agent.run`；`AnchorSpanProcessor` 从上下文变量给同一运行内的每个 span 补写 `enterprise.*` 锚点，因此 Tempo 中可直接按 `trace_id` 检索并核对锚点。同一条 OTLP 流经 Collector 分发给 Tempo 与 Langfuse：Langfuse v3 以 OTLP 接收 trace，其 trace id 即该 `trace_id`，因此 `done` 帧里的 id 也能直接用于 Langfuse 公开 API 的 `GET /api/public/traces/{id}` 与 `GET /api/public/observations?traceId=`（Basic 认证），无需旁路索引。Span 事件随 `span_to_otlp` 一并序列化，故补偿队列里的批次与在线导出是同一份文档。离线经验语料只保留字段白名单，`prompt`／`answer`／事件载荷逐段过 `REDACTION_VERSION` 规则并记录命中类型；手机号与证件号规则在十六进制 id 相邻处不匹配，避免 trace id 造成假阳性。事件载荷另按**字段名**结构化识别金额（`amount`／`money` 等词根，或 `_wan`／`_yuan` 单位后缀），把值替换为 `[已脱敏:金额]` 占位符而保留键，因为 `{"repaired_amount_wan": "2450.00"}` 这类已归一化的读数没有可供文本规则锚定的单位；§5.1 核心字段、布尔、数量与规则 id 因此仍逐字可读。`scan_for_leaks` 复用同一字段名识别器，所以结构化裸数值不会被判为干净。遮蔽只发生在语料构建侧：入库轨迹、`GET /api/traces/{id}` 与 SSE 帧保留原值。
 
 ## 执行面与进化面
 
@@ -73,6 +73,7 @@ SSE 帧次序固定：
 - 新增 CLI 入口 `verify-langfuse <trace_id>`（轮询 Langfuse 公开 API，期望 `trace_found`、`trace_id_matches`、`observation_count`）；`verify-spans <trace_id>` 额外校验语义事件是否落在 Span 上，需 `events_complete`。
 - 候选镜像名带 Compose 项目名（`ontology-rsi-api:<项目名>`，`api` 与 `migrate` 共用同一值），并行任务不再互相覆盖同名镜像；干净克隆仍按 README 命令启动。
 - 种子版本 `demo-v1` 的 `seed` 由 `20261210` 升为 `20261211`：`q_compare_2026_regions` 增加一次 `resolve_semantics` 与修订节点，`q_full_event_coverage` 增加第二个 `spawn_member`、两处瞬时故障（其中一处带 `retry_with` 覆盖项）与修订节点，计划节点改为稳定可读 id。事件载荷字段为新增，向后兼容，前端无需改动即可继续渲染。
+- 经验语料的 `REDACTION_VERSION` 由 `redact-v3` 升为 `redact-v4`，新增按字段名的结构化金额遮蔽。变化只在 `ontology-rsi build-experience` 写出的 `corpus.jsonl` 与 `GET /api/demo/experience`：金额字段的值变为 `[已脱敏:金额]`，键、`check_id`、布尔与数量保留；`build-experience` 回执的 `leaks` 现在同时覆盖文本规则与结构化裸数值。入库轨迹、`POST /api/runs` 的 SSE 帧、`GET /api/traces/{trace_id}` 与前端均未变化。
 - 涉及迁移、API、事件、Demo 格式或前端容器对接时，在交付说明列出变化和受影响的已有入口。数据写入以版本化迁移与幂等种子为入口，持久化应用状态由 PostgreSQL 命名卷承载。
 - Demo 数据可在隔离 Compose 项目中重建。角色隔离测试需使用应用和 Worker 的实际容器身份，包含成功、拒绝及失败重试的路径。
 
