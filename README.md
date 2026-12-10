@@ -56,7 +56,7 @@ DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rs
 DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rsi build-experience --limit 20
 ```
 
-`verify-spans` 轮询 Tempo，期望 `trace_id_matches`、`root_span`、`anchors_complete`、`events_complete` 均为 `true`——后者表示八个语义事件确实落到了 Span 上。`verify-langfuse` 用同一条 `trace_id` 轮询 Langfuse 公开 API，期望 `trace_found`、`trace_id_matches` 为 `true` 且 `observation_count` 大于零（观测类型为 `SPAN`／`TOOL`／`GENERATION`／`AGENT`）。`replay-observations` 把导出失败落盘的 OTLP/JSON 批次重新推送，期望 `remaining: 0`。`build-experience` 追加脱敏语料到 `experience` 卷的 `corpus.jsonl`，期望 `leaks: []`。停止 `otel-collector` 后运行一次，`GET /api/demo/spool` 应看到 `pending` 行与失败原因；恢复 Collector 再执行补偿即可清零，被补偿的运行随后同样能通过 `verify-spans` 与 `verify-langfuse`。
+`verify-spans` 轮询 Tempo，期望 `trace_id_matches`、`root_span`、`anchors_complete`、`events_complete` 均为 `true`——后者表示八个语义事件确实落到了 Span 上。`verify-langfuse` 用同一条 `trace_id` 轮询 Langfuse 公开 API，期望 `trace_found`、`trace_id_matches` 为 `true` 且 `observation_count` 大于零（观测类型为 `SPAN`／`TOOL`／`GENERATION`／`AGENT`）。`replay-observations` 把导出失败落盘的 OTLP/JSON 批次重新推送，期望 `remaining: 0`。`build-experience` 追加脱敏语料到 `experience` 卷的 `corpus.jsonl`，期望 `leaks: []`——文本规则与金额字段名两条路径都不命中，事件载荷里的 `repaired_amount_wan` 一类读数替换为 `[已脱敏:金额]` 占位符。停止 `otel-collector` 后运行一次，`GET /api/demo/spool` 应看到 `pending` 行与失败原因；恢复 Collector 再执行补偿即可清零，被补偿的运行随后同样能通过 `verify-spans` 与 `verify-langfuse`。
 
 并行任务使用不同项目名和端口，随后 `exec`、`ps`、`logs`、`down` 沿用同一 `-p`。以下命令使用独立数据卷，不触碰默认环境。
 

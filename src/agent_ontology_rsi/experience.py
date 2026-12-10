@@ -2,13 +2,17 @@
 
 The corpus is the offline counterpart of the online run flow.  It keeps the
 interface deliberately narrow — :func:`append_experience` and
-:func:`read_experience` — and makes two decisions that a caller must not have to
+:func:`read_experience` — and makes three decisions that a caller must not have to
 repeat:
 
 * only a *field allowlist* survives, so a future tool that returns personal
   data cannot leak into the corpus merely because it started emitting an event;
 * every surviving string goes through :data:`REDACTION_VERSION` rules, and the
-  record states which kinds were hit so a reviewer can sample exactly those.
+  record states which kinds were hit so a reviewer can sample exactly those;
+* a field whose *name* says money is scrubbed by structure, because
+  ``{"repaired_amount_wan": "2450.00"}`` carries no currency unit for a text
+  rule to anchor on.  The key survives with a placeholder so the §5.1 event
+  shape and the sibling counts and booleans stay readable.
 """
 
 from __future__ import annotations
@@ -19,8 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-REDACTION_VERSION = "redact-v3"
+REDACTION_VERSION = "redact-v4"
 CORPUS_FILE = "corpus.jsonl"
+AMOUNT_PLACEHOLDER = "[已脱敏:金额]"
 
 _ENVELOPE_KEYS = {
     "enterprise.release_bundle_id": "release_bundle_id",
@@ -53,7 +58,7 @@ REDACTION_RULES: tuple[RedactionRule, ...] = (
     RedactionRule(
         "amount",
         re.compile(r"(?<![\d.])\d[\d,]*(?:\.\d+)?\s*(?:亿|千万|百万|万|美)?\s*元(?![素首年])"),
-        "[已脱敏:金额]",
+        AMOUNT_PLACEHOLDER,
     ),
     RedactionRule(
         "person_name",
@@ -71,6 +76,71 @@ def redact(text: str) -> tuple[str, list[str]]:
         if count and rule.kind not in hits:
             hits.append(rule.kind)
     return text, hits
+
+
+# Money-named fields are sensitive by name, not by spelling: the compliance
+# guard hands over an already-normalized reading such as "2450.00", which carries
+# no currency unit for the textual rule above to anchor on.  Words are matched as
+# whole tokens so `contract_count`, `latency_ms` and `task_count` stay untouched.
+_AMOUNT_KEY = re.compile(
+    r"(?:^|_)(?:amount|money|fee|price|cost|revenue|income|budget|principal"
+    r"|profit|discount|salary|wage)(?:_|$)|_(?:wan|yuan)$",
+    re.IGNORECASE,
+)
+
+
+def _is_amount_key(key: Any) -> bool:
+    return isinstance(key, str) and _AMOUNT_KEY.search(key) is not None
+
+
+def _is_recoverable_amount(value: Any, under_amount_key: bool) -> bool:
+    """Whether this leaf is a money reading that still has to be masked."""
+    return (
+        under_amount_key
+        and not isinstance(value, bool)
+        and isinstance(value, str | int | float)
+        and value != AMOUNT_PLACEHOLDER
+    )
+
+
+def _sanitize(value: Any, hits: list[str], *, amount: bool = False) -> Any:
+    """Copy one decoded payload node, masking money fields and scrubbing strings."""
+    if isinstance(value, dict):
+        return {
+            key: _sanitize(item, hits, amount=amount or _is_amount_key(key))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_sanitize(item, hits, amount=amount) for item in value]
+    if _is_recoverable_amount(value, amount):
+        hits.append("amount")
+        return AMOUNT_PLACEHOLDER
+    if isinstance(value, str):
+        safe, found = redact(value)
+        hits.extend(found)
+        return safe
+    return value
+
+
+def _raw_amount_paths(value: Any, *, amount: bool = False, path: str = "") -> list[str]:
+    """Where a document still keeps a recoverable amount under a money-named key."""
+    if isinstance(value, dict):
+        return [
+            spot
+            for key, item in value.items()
+            for spot in _raw_amount_paths(
+                item,
+                amount=amount or _is_amount_key(key),
+                path=f"{path}.{key}",
+            )
+        ]
+    if isinstance(value, (list, tuple)):
+        return [
+            spot
+            for index, item in enumerate(value)
+            for spot in _raw_amount_paths(item, amount=amount, path=f"{path}[{index}]")
+        ]
+    return [path] if _is_recoverable_amount(value, amount) else []
 
 
 def build_record(row: dict[str, Any]) -> dict[str, Any]:
@@ -96,9 +166,10 @@ def build_record(row: dict[str, Any]) -> dict[str, Any]:
         hits.extend(found)
     events: list[dict[str, Any]] = []
     for event in row.get("events") or []:
-        safe_text, found = redact(json.dumps(event.get("payload") or {}, ensure_ascii=False))
-        hits.extend(found)
-        events.append({"name": event.get("name"), "payload": json.loads(safe_text)})
+        payload_hits: list[str] = []
+        payload = _sanitize(event.get("payload") or {}, payload_hits)
+        hits.extend(payload_hits)
+        events.append({"name": event.get("name"), "payload": payload})
     record["events"] = events
     record["redacted_kinds"] = sorted(set(hits))
     return record
@@ -144,11 +215,17 @@ def read_experience(experience_dir: Path | str, limit: int = 20) -> list[dict[st
 
 
 def scan_for_leaks(records: Sequence[dict[str, Any]]) -> list[str]:
-    """Self-check helper: report corpus records that still match a rule."""
+    """Self-check helper: report corpus records that still match a rule.
+
+    The textual pass alone would call ``{"repaired_amount_wan": "2450.00"}``
+    clean, so the structured pass runs over the decoded record as well.
+    """
     flagged: list[str] = []
     for record in records:
         text = json.dumps(record, ensure_ascii=False)
         for rule in REDACTION_RULES:
             if rule.pattern.search(text):
                 flagged.append(f"{record.get('trace_id')}: {rule.kind}")
+        for path in _raw_amount_paths(record):
+            flagged.append(f"{record.get('trace_id')}: amount@{path.lstrip('.')}")
     return flagged
