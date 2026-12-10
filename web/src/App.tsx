@@ -13,6 +13,7 @@ import {
 } from './api';
 import { EventTimeline } from './components/EventTimeline';
 import { EvaluationWorkbench } from './components/EvaluationWorkbench';
+import { OntologyWorkbench } from './components/OntologyWorkbench';
 import { VersionAnchors } from './components/VersionAnchors';
 import { describeError } from './http';
 
@@ -95,7 +96,7 @@ function settleRun(state: RunState, outcome: RunOutcome): RunState {
 }
 
 export default function App() {
-  const [view, setView] = useState<'trajectory' | 'evaluation'>('trajectory');
+  const [view, setView] = useState<'trajectory' | 'evaluation' | 'ontology'>('trajectory');
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
   const [questionsStatus, setQuestionsStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [questionsMessage, setQuestionsMessage] = useState('');
@@ -194,10 +195,18 @@ export default function App() {
           >
             评测工作台
           </button>
+          <button
+            type="button"
+            aria-current={view === 'ontology' ? 'page' : undefined}
+            onClick={() => setView('ontology')}
+          >
+            本体工作台
+          </button>
         </nav>
       </header>
 
       {view === 'evaluation' && <EvaluationWorkbench />}
+      {view === 'ontology' && <OntologyWorkbench />}
 
       <section aria-labelledby="run-heading" hidden={view !== 'trajectory'}>
         <h2 id="run-heading">运行 Demo 问题</h2>
