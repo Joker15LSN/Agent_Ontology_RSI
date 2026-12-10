@@ -254,6 +254,15 @@ class EvaluationRun(BaseModel):
     error: str | None = None
 
 
+class EvaluationFrame(BaseModel):
+    """One SSE record of the evaluation stream: the aggregate, never per-question truth."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Literal["run"]
+    data: dict[str, JsonValue]
+
+
 class EvaluationOption(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

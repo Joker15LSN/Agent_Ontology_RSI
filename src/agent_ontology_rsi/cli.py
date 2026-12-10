@@ -11,17 +11,37 @@ import asyncio
 import dataclasses
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
-from .contracts import SemanticEventName, event_names, missing_core_fields
+from .contracts import (
+    SemanticEventName,
+    TERMINAL_EVALUATION_STATUSES,
+    event_names,
+    missing_core_fields,
+)
+from .evaluation.assets import ANNOTATION_FIELDS, build_bundle, registered_apis
+from .evaluation.ledger import (
+    AppEvaluationLedger,
+    EvaluationWorkerLedger,
+    InMemoryLedger,
+    freeze_status,
+    stored_oracle,
+    isolation_probe,
+    materialize,
+    snapshot_state,
+)
+from .evaluation.replay import SnapshotData
+from .evaluation.worker import STDDEV_DEFINITION, OracleUnavailable, ReplayWorker, rebuild_truth
 from .experience import append_experience, corpus_path, read_experience, scan_for_leaks
 from .harness import RunHarness
+from .identity import authenticate, demo_credentials, mint
 from .offline import summarize_trace
 from .online import generate_demo_trace
-from .runtime import Settings
+from .runtime import Settings, clock_now, parse_clock
 from .store import StoreUnavailable, build_store
 from .telemetry import (
     Observability,
@@ -35,9 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Work with Demo trajectories and runs.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo-trace", help="Print a synthetic trajectory as JSON.")
-    validate = commands.add_parser(
-        "validate-trace", help="Validate and summarize a trajectory."
-    )
+    validate = commands.add_parser("validate-trace", help="Validate and summarize a trajectory.")
     validate.add_argument("source", help="A UTF-8 JSON file or - for standard input.")
     commands.add_parser("bootstrap", help="Apply migrations and the idempotent Demo seed.")
     commands.add_parser("list-questions", help="List seeded Demo questions and covered events.")
@@ -60,11 +78,35 @@ def main(argv: list[str] | None = None) -> int:
         "replay-observations",
         help="Push spooled OTLP batches to the collector and resolve them.",
     )
-    experience = commands.add_parser(
-        "build-experience", help="Append desensitized records to the experience corpus."
-    )
+    experience = commands.add_parser("build-experience", help="Append desensitized records to the experience corpus.")
     experience.add_argument("--limit", type=int, default=50)
     commands.add_parser("selfcheck", help="Run the deterministic in-memory acceptance checks.")
+    commands.add_parser(
+        "eval-bootstrap",
+        help="Materialize the frozen snapshot, the question bank and the authorized aggregates.",
+    )
+    commands.add_parser(
+        "eval-credentials",
+        help="Mint the Demo bearer credentials the evaluation page asks for.",
+    )
+    commands.add_parser("eval-verify", help="Verify snapshot fingerprint, read-only proof and role isolation.")
+    freeze = commands.add_parser("eval-freeze", help="Report the rolling freeze windows for one clock reading.")
+    freeze.add_argument("--at", help="ISO-8601 instant, e.g. 2026-12-12T00:00:00+00:00.")
+    smoke = commands.add_parser("eval-smoke", help="Submit the smoke replay and wait for its report.")
+    smoke.add_argument("--no-wait", action="store_true")
+    full = commands.add_parser("eval-full", help="Submit the 554-question three-seed replay and wait.")
+    full.add_argument("--no-wait", action="store_true")
+    security = commands.add_parser("eval-security", help="Submit the security regression and wait.")
+    security.add_argument("--no-wait", action="store_true")
+    worker = commands.add_parser("eval-worker", help="Claim queued evaluation runs as the isolated worker role.")
+    worker.add_argument("--once", action="store_true", help="Drain the queue and exit.")
+    report = commands.add_parser("eval-report", help="Print one run's aggregate and eight-dimension baseline.")
+    report.add_argument("run_id")
+    report.add_argument("--role", default="evaluator", help="Demo role used to authorize the read.")
+    commands.add_parser(
+        "verify-eval",
+        help="Grade the smoke set through the in-memory ledger, without PostgreSQL.",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "demo-trace":
@@ -78,6 +120,13 @@ def main(argv: list[str] | None = None) -> int:
         report = _run(_selfcheck())
         return _echo(report, exit_code=0 if report["passed"] else 2)
 
+    if args.command == "verify-eval":
+        report = _verify_eval()
+        return _echo(report, exit_code=0 if report["passed"] else 2)
+
+    if args.command == "eval-credentials":
+        return _echo(demo_credentials(Settings.from_env()))
+
     try:
         settings = Settings.from_env()
         store = build_store(settings)
@@ -89,6 +138,24 @@ def main(argv: list[str] | None = None) -> int:
         return _bootstrap(store)
     if args.command == "list-questions":
         return _echo(store.questions())
+    if args.command == "eval-bootstrap":
+        return _echo(materialize(settings, build_bundle(settings)))
+    if args.command == "eval-verify":
+        return _eval_verify(settings)
+    if args.command == "eval-freeze":
+        moment = parse_clock(args.at) if args.at else clock_now(settings)
+        return _echo(freeze_status(settings, moment))
+    if args.command == "eval-report":
+        return _eval_report(settings, args.run_id, args.role)
+    if args.command in {"eval-smoke", "eval-full", "eval-security"}:
+        option = {
+            "eval-smoke": "opt-smoke",
+            "eval-full": "opt-full-554",
+            "eval-security": "opt-security",
+        }[args.command]
+        return _eval_submit(settings, option, wait=not args.no_wait)
+    if args.command == "eval-worker":
+        return _eval_worker(settings, once=args.once)
     if args.command == "show-trace":
         document = store.trace(args.trace_id)
         if document is None:
@@ -125,9 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             args.trace_id,
         )
         passed = bool(
-            report["trace_found"]
-            and report["trace_id_matches"]
-            and report["observation_count"],
+            report["trace_found"] and report["trace_id_matches"] and report["observation_count"],
         )
         return _echo(report, exit_code=0 if passed else 2)
     if args.command == "replay-observations":
@@ -154,11 +219,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _validate_trace(source: str) -> int:
     try:
-        document = (
-            sys.stdin.read()
-            if source == "-"
-            else Path(source).read_text(encoding="utf-8")
-        )
+        document = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
         summary = summarize_trace(document)
     except ValidationError as error:
         print(
@@ -192,8 +253,12 @@ def _build_experience(store: Any, settings: Settings, limit: int) -> dict[str, A
 
 
 def _echo(payload: Any, exit_code: int = 0) -> int:
-    dump = payload if isinstance(payload, str) else json.loads(
-        json.dumps(payload, default=_fallback, ensure_ascii=False),
+    dump = (
+        payload
+        if isinstance(payload, str)
+        else json.loads(
+            json.dumps(payload, default=_fallback, ensure_ascii=False),
+        )
     )
     print(json.dumps(dump, indent=2, ensure_ascii=False))
     return exit_code
@@ -211,6 +276,11 @@ def _run(coroutine: Any) -> Any:
     return asyncio.run(coroutine)
 
 
+def _worker_report_line(report: dict[str, Any]) -> dict[str, Any]:
+    """One drained run prints its authorized aggregate, or the reason it never produced one."""
+    return report["summary"] if report["status"] == "succeeded" else report
+
+
 async def _selfcheck() -> dict[str, Any]:
     """Exercise the whole interface against the in-memory adapter."""
     settings = dataclasses.replace(Settings.from_env(), store_backend="memory")
@@ -218,17 +288,15 @@ async def _selfcheck() -> dict[str, Any]:
     harness = RunHarness(
         settings=settings,
         store=store,
-        observability=Observability.install(enabled=False, endpoint=settings.otel_endpoint, service_name=settings.service_name),
+        observability=Observability.install(
+            enabled=False, endpoint=settings.otel_endpoint, service_name=settings.service_name
+        ),
     )
     checks: dict[str, Any] = {}
 
     business = await harness.collect("q_east_2026_signed")
     names = [frame["name"] for frame in business["frames"]]
-    events = [
-        frame["data"]["name"]
-        for frame in business["frames"]
-        if frame["name"] == "semantic_event"
-    ]
+    events = [frame["data"]["name"] for frame in business["frames"] if frame["name"] == "semantic_event"]
     checks["ordering"] = {
         "first": names[0],
         "last": names[-1],
@@ -240,11 +308,7 @@ async def _selfcheck() -> dict[str, Any]:
     checks["answer_is_grounded"] = "2450" in json.dumps(business["frames"], ensure_ascii=False)
 
     coverage = await harness.collect("q_full_event_coverage")
-    covered = {
-        frame["data"]["name"]
-        for frame in coverage["frames"]
-        if frame["name"] == "semantic_event"
-    }
+    covered = {frame["data"]["name"] for frame in coverage["frames"] if frame["name"] == "semantic_event"}
     checks["event_coverage"] = {
         "missing": sorted(set(event_names()) - covered),
         "names": sorted(covered),
@@ -252,8 +316,7 @@ async def _selfcheck() -> dict[str, Any]:
     checks["violation_payload"] = [
         frame["data"]["payload"]
         for frame in coverage["frames"]
-        if frame["name"] == "semantic_event"
-        and frame["data"]["name"] == SemanticEventName.RULE_VIOLATION.value
+        if frame["name"] == "semantic_event" and frame["data"]["name"] == SemanticEventName.RULE_VIOLATION.value
     ]
 
     compared = await harness.collect("q_compare_2026_regions")
@@ -306,6 +369,182 @@ async def _selfcheck() -> dict[str, Any]:
     return checks
 
 
+EVAL_TIMEOUT_SECONDS = 1800.0
+EVAL_POLL_SECONDS = 2.0
+
+
+def _eval_identity(settings: Settings, role: str) -> Any:
+    """The CLI walks the same credential path as the page: token in, roles out."""
+    identity = authenticate(settings, f"Bearer {mint(settings, role)}")
+    if identity is None:
+        raise ValueError(f"无法为角色 {role} 生成有效凭证")
+    return identity
+
+
+def _eval_submit(settings: Settings, option_id: str, *, wait: bool) -> int:
+    identity = _eval_identity(settings, "evaluator")
+    ledger = AppEvaluationLedger(settings=settings)
+    option = ledger.option(option_id)
+    if option is None:
+        print(f"option {option_id!r} not materialized", file=sys.stderr)
+        return 2
+    if not identity.may(option["allowed_roles"]):
+        print(f"role {identity.role} may not start {option_id}", file=sys.stderr)
+        return 2
+    run = ledger.submit(option, [identity.role], identity.subject)
+    if not wait:
+        return _echo(run)
+    deadline = time.monotonic() + EVAL_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        row = ledger.run(run["id"], [identity.role], identity.subject)
+        if row and row["status"] in TERMINAL_EVALUATION_STATUSES:
+            return _echo(row, exit_code=0 if row["status"] == "succeeded" else 2)
+        time.sleep(EVAL_POLL_SECONDS)
+    return _echo({"id": run["id"], "status": "timeout"}, exit_code=2)
+
+
+def _eval_worker(settings: Settings, *, once: bool) -> int:
+    """Isolated worker entrypoint: it is the only identity that advances run state."""
+    ledger = EvaluationWorkerLedger(settings=settings)
+    worker = ReplayWorker(settings, ledger)
+    failed = 0
+    try:
+        recovered = ledger.abandon_stale()
+        print(json.dumps({"abandoned_stale_runs": recovered}, ensure_ascii=False), flush=True)
+        if once:
+            for report in _run(worker.drain(idle_ticks=2)):
+                failed += int(report["status"] != "succeeded")
+                _echo(_worker_report_line(report))
+            return 2 if failed else 0
+        while True:
+            report = _run(worker.claim_once())
+            if report is None:
+                time.sleep(1.0)
+                continue
+            failed += int(report["status"] != "succeeded")
+            _echo(_worker_report_line(report))
+    finally:
+        worker.close()
+
+
+def _eval_verify(settings: Settings) -> int:
+    snapshot = snapshot_state(settings)
+    isolation = isolation_probe(settings)
+    guarded = {
+        "evaluation.question",
+        "evaluation.replay_item",
+        "evaluation.replay_trace",
+        "snapshot.metric_fact",
+        "update_run_status",
+        "delete_run",
+    }
+    leaks = [
+        f"{role}.{table}"
+        for role, probes in isolation.items()
+        for table, verdict in probes.items()
+        if table in guarded and verdict in {"READABLE", "WRITABLE"}
+    ]
+    passed = bool(
+        snapshot["fingerprint_matches"]
+        and snapshot["read_only"]["denied"]
+        and snapshot["question_counts"].get("core") == 200
+        and snapshot["question_counts"].get("dev") == 200
+        and snapshot["question_counts"].get("blind") == 154
+        and snapshot["question_counts"].get("security", 0) >= 100
+        and not leaks
+    )
+    return _echo(
+        {
+            "snapshot": snapshot,
+            "isolation": isolation,
+            "isolation_leaks": leaks,
+            "passed": passed,
+        },
+        exit_code=0 if passed else 2,
+    )
+
+
+def _eval_report(settings: Settings, run_id: str, role: str) -> int:
+    identity = _eval_identity(settings, role)
+    ledger = AppEvaluationLedger(settings=settings)
+    row = ledger.run(run_id, [identity.role], identity.subject)
+    if row is None:
+        print(f"run {run_id!r} not readable for role {role}", file=sys.stderr)
+        return 2
+    return _echo({"run": row, "baseline": ledger.baselines(run_id)})
+
+
+def _verify_eval() -> dict[str, Any]:
+    """Grades the smoke and security sets through the in-memory ledger: no database required."""
+    settings = Settings.from_env()
+    asset = build_bundle(settings)
+    ledger = InMemoryLedger(asset=asset)
+    identity = _eval_identity(settings, "evaluator")
+    for option_id in ("opt-smoke", "opt-security"):
+        ledger.submit(ledger.option(option_id), [identity.role], identity.subject)
+    data = SnapshotData(
+        facts=asset.facts,
+        terms=asset.terms,
+        mappings=asset.mappings,
+        constraints=asset.constraints,
+        identities=asset.identities,
+        scope_blocks=asset.scope_blocks,
+    )
+    rebuilt = 0
+    rebuild_errors: list[str] = []
+    for row in asset.questions:
+        try:
+            rebuilt += int(rebuild_truth(data, row) is not None)
+        except OracleUnavailable as error:
+            rebuild_errors.append(f"{row['question_id']}: {error}")
+    reports = _run(ReplayWorker(settings, ledger).drain(idle_ticks=1))
+    by_set = {report["set_key"]: report for report in reports}
+    smoke = by_set.get("smoke") or {}
+    security = by_set.get("security") or {}
+    expected_truths = sum(1 for row in asset.questions if row["oracle"]["kind"] != "policy")
+    annotations_missing = [
+        row["question_id"] for row in asset.questions if any(not row.get(name) for name in ANNOTATION_FIELDS)
+    ]
+    counts = asset.counts()
+    dimensions = {row["dimension"] for row in (smoke.get("baseline") or [])}
+    checks = {
+        "counts": counts,
+        "fixed_total": counts["core"] + counts["dev"] + counts["blind"],
+        "registered_apis": [row["name"] for row in registered_apis()],
+        "smoke_items": smoke.get("items", 0),
+        "smoke_status": smoke.get("status"),
+        "security_status": security.get("status"),
+        "security_redline": (security.get("summary") or {}).get("security_redline"),
+        "dimensions": sorted(dimensions),
+        "untested": sorted({item for row in (smoke.get("baseline") or []) for item in row["untested_items"]}),
+        "rebuilt_truths": rebuilt,
+        "expected_truths": expected_truths,
+        "rebuild_errors": rebuild_errors[:5],
+        "annotations_missing": annotations_missing[:5],
+        "truth_preview_stored": any("truth_preview" in stored_oracle(row["oracle"]) for row in asset.questions),
+        "stddev_definition": (smoke.get("summary") or {}).get("stddev_definition") == STDDEV_DEFINITION,
+    }
+    checks["passed"] = bool(
+        checks["fixed_total"] == 554
+        and counts["security"] >= 100
+        and counts["rolling"] >= 36
+        and smoke.get("items") == counts["smoke"]
+        and checks["smoke_status"] == "succeeded"
+        and checks["security_status"] == "succeeded"
+        and checks["security_redline"] == "pass"
+        and len(dimensions) == 8
+        and rebuilt == expected_truths
+        and not checks["rebuild_errors"]
+        and not checks["annotations_missing"]
+        and not checks["truth_preview_stored"]
+        and checks["stddev_definition"]
+        and len(ledger.items) == counts["smoke"] + counts["security"]
+        and len(ledger.traces) == len(ledger.items)
+        and all(row["run_id"] for row in ledger.traces)
+    )
+    return checks
+
+
 def _core_field_gaps(events: list[dict[str, Any]]) -> dict[str, list[str]]:
     """§5.1 core fields missing from the streamed payloads, by event name."""
     gaps: dict[str, set[str]] = {}
@@ -313,11 +552,7 @@ def _core_field_gaps(events: list[dict[str, Any]]) -> dict[str, list[str]]:
         gaps.setdefault(event["name"], set()).update(
             missing_core_fields(event["name"], event["payload"]),
         )
-    return {
-        name: sorted(missing)
-        for name, missing in sorted(gaps.items())
-        if missing
-    }
+    return {name: sorted(missing) for name, missing in sorted(gaps.items()) if missing}
 
 
 if __name__ == "__main__":

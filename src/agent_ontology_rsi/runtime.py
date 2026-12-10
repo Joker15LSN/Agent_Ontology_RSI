@@ -104,8 +104,7 @@ def load_seed_document(seed_file: Path) -> dict[str, Any]:
     document = json.loads(seed_file.read_text(encoding="utf-8"))
     if document.get("demo_version") != DEMO_VERSION:
         raise ValueError(
-            f"Seed file {seed_file} declares {document.get('demo_version')!r}, "
-            f"expected {DEMO_VERSION!r}.",
+            f"Seed file {seed_file} declares {document.get('demo_version')!r}, expected {DEMO_VERSION!r}.",
         )
     return document
 
@@ -132,4 +131,3 @@ def clock_now(settings: Settings) -> datetime:
     if settings.demo_clock:
         return parse_clock(settings.demo_clock)
     return datetime.now(timezone.utc)
-

@@ -116,9 +116,7 @@ def span_event_attributes(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         if isinstance(value, _PRIMITIVE):
             values[str(key)] = value
-        elif isinstance(value, (list, tuple)) and all(
-            isinstance(item, _PRIMITIVE) for item in value
-        ):
+        elif isinstance(value, (list, tuple)) and all(isinstance(item, _PRIMITIVE) for item in value):
             values[str(key)] = list(value)
         else:
             values[str(key)] = json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -181,7 +179,9 @@ def otlp_payload(spans: Sequence[ReadableSpan]) -> dict[str, Any]:
             key,
             {
                 "resource": {"attributes": _attributes(span.resource.attributes)},
-                "scopeSpans": [{"scope": {"name": key[0] or "", **({"version": key[1]} if key[1] else {})}, "spans": []}],
+                "scopeSpans": [
+                    {"scope": {"name": key[0] or "", **({"version": key[1]} if key[1] else {})}, "spans": []}
+                ],
             },
         )
         group["scopeSpans"][0]["spans"].append(span_to_otlp(span))
@@ -440,10 +440,7 @@ def verify_spans(
 
     anchor_keys = set(anchors)
     observed = {_trace_id_hex(span["traceId"]) for span in spans}
-    per_key = {
-        key: sum(1 for span in spans if key in _span_attributes(span))
-        for key in anchor_keys
-    }
+    per_key = {key: sum(1 for span in spans if key in _span_attributes(span)) for key in anchor_keys}
     span_events: set[str] = set()
     _span_event_names(document, span_events)
     expected = set(events)
@@ -513,7 +510,10 @@ def verify_langfuse(
     while time.monotonic() < deadline:
         try:
             status, trace = _langfuse_get(
-                host, f"/api/public/traces/{trace_id}", public_key, secret_key,
+                host,
+                f"/api/public/traces/{trace_id}",
+                public_key,
+                secret_key,
             )
             observations_status, listing = _langfuse_get(
                 host,

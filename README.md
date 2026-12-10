@@ -10,7 +10,7 @@
 docker compose up --build -d --wait
 ```
 
-工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
+工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。迭代 2 另有一次性 `eval-bootstrap`（以超级用户物化冻结快照与题库）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立评测容器，不对外提供端口）；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台仍照常启动。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
 
 启用观测 profile（Collector + Tempo + Langfuse v3 自托管栈）：
 
@@ -33,6 +33,57 @@ curl -N -s -X POST localhost:18080/api/runs \
 ```
 
 可见结果依次为 `event: started`（携带全部 `enterprise.*` 版本锚点）、若干 `event: text_delta` 与 `event: semantic_event`、`event: done`（携带 `trace_id`）。异常路径以 `event: run_error` 结束且不出现 `done`。
+
+## 评测入口（迭代 2）
+
+评测身份只从 `Authorization: Bearer <Demo 凭证>` 推导，请求体里的角色一律不读。四类 Demo 角色由 `eval-credentials` 现场签发（HS256，密钥为 `ONTOLOGY_DEMO_SECRET`，默认有效期 180 天，同一输入得到同一 token）：
+
+```bash
+DEMO_PORT=18172 docker compose -p ontology-d02-backend run -T --rm --no-deps api \
+  .venv/bin/ontology-rsi eval-credentials
+```
+
+| 角色 | subject | 可发起 | 可读取 |
+| --- | --- | --- | --- |
+| `operator` | `demo-operator` | `opt-smoke`、`opt-rolling` | 自己发起的运行，以及 `opt-smoke` 的汇总 |
+| `evaluator` | `demo-evaluator` | 四个入口全部 | 四个入口的汇总 |
+| `security_reviewer` | `demo-security-reviewer` | `opt-smoke`、`opt-security` | 自己发起的运行，以及 `opt-security` 的汇总 |
+| `evolution` | `demo-evolution-svc` | 无 | 仅 `opt-rolling` 的汇总（读不到逐题结果） |
+
+读取规则是"发起者本人 或 角色在该入口的 `reader_roles` 内"，两者都不满足时按不存在处理（`404`，不区分无权与不存在）。
+
+题库共 794 行、五个集合：Core 200／Dev 200／Blind 154（固定集合计 554）、Rolling Online 108、Security & Governance 120，外加 12 题冒烟。`app.evaluation_option` 只登记四个入口：`opt-smoke`、`opt-full-554`（固定全量三种子）、`opt-rolling`（当前冻结批次 2026-W49，36 题）、`opt-security`。
+
+HTTP 侧同源五个入口，返回的都是汇总，不含题干、oracle 与逐题判定：
+
+```bash
+TOKEN=$(DEMO_PORT=18172 docker compose -p ontology-d02-backend run -T --rm --no-deps api \
+  .venv/bin/ontology-rsi eval-credentials | python3 -c "import json,sys;print([r['token'] for r in json.load(sys.stdin) if r['role']=='evaluator'][0])")
+curl -s localhost:18172/api/evaluations/options -H "Authorization: Bearer $TOKEN"
+RUN=$(curl -s -X POST localhost:18172/api/evaluations/runs -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"option_id":"opt-smoke"}' | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
+curl -sN localhost:18172/api/evaluations/runs/$RUN/events -H "Authorization: Bearer $TOKEN"   # 进度帧 + 一个终态帧
+curl -s localhost:18172/api/evaluations/runs/$RUN -H "Authorization: Bearer $TOKEN"           # 断线后回读同一份汇总
+```
+
+无凭证或凭证无效为 `401`，角色无权发起该入口为 `403`，未知入口 id 与无权读取的运行 id 均为 `404`。
+
+跑一轮完整评测（提交在 `api` 容器，核验与 Worker 在 `eval-worker` 容器，因为只有后者持有 evaluator 连接串）：
+
+```bash
+P=ontology-d02-backend
+docker compose -p $P exec -T db psql -U demo_evaluator -d ontology_demo -tAc 'SELECT 1'   # 库已就绪
+docker compose -p $P run -T --rm --no-deps eval-worker .venv/bin/ontology-rsi eval-verify
+docker compose -p $P run -T --rm --no-deps eval-worker .venv/bin/ontology-rsi eval-freeze --at 2026-12-08T12:00:00+00:00
+docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-smoke
+docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-full
+docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-security
+docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-report <run_id>
+```
+
+预期可见结果：`eval-verify` 输出 `"passed": true`，含快照指纹（`stored_fingerprint` 与 `recomputed_fingerprint` 相等）、`read_only.denied: true`、各集合题数与 `isolation_leaks: []`；`eval-freeze --at` 按给定时刻返回 `frozen_now`／`open_now`（2026-12-08T12:00Z 落在 2026-W49 冻结窗内，`--at` 换成 12-05 或 12-10T19:20 分别给出窗口前／后）；`eval-smoke` 12 题、`eval-full` 1662 项（554×3 种子）、`eval-security` 120 项，均返回 `status: succeeded` 与一份汇总。基线口径见 [docs/architecture.md](docs/architecture.md)：`eval-full` 记 `pass_rate_stddev_pp: 0.9`、`within_two_pp: true`、`stddev_definition` 说明标准差取法，`eval-security` 记 `security_redline: "pass"`。不带 `--wait` 的等价写法是 `eval-smoke --no-wait`，随后由 `eval-worker` 容器（`docker compose -p $P logs -f eval-worker`）推进状态。
+
+`ontology-rsi verify-eval` 在 `ONTOLOGY_STORE=memory` 下跑同一条判分链，不接数据库：期望 `passed: true`、`rebuilt_truths: 674`、`rebuild_errors: []`、`annotations_missing: []`、`truth_preview_stored: false`、八个维度齐备。
 
 ## 验证基线
 
@@ -63,6 +114,8 @@ DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rs
 ```bash
 ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18071 docker compose -p ontology-d01-backend --profile observability up --build -d --wait
 ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18081 docker compose -p ontology-t01 --profile observability up --build -d --wait
+ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18172 DEMO_LANGFUSE_PORT=18272 \
+  docker compose -p ontology-d02-backend --profile observability up --build -d --wait
 ```
 
 ## 仓库入口

@@ -191,10 +191,7 @@ class InMemoryStore:
         return cls(load_seed_document(seed_file))
 
     def _bundles(self) -> dict[str, dict[str, Any]]:
-        return {
-            bundle["release_bundle_id"]: bundle
-            for bundle in self.seed_document.get("bundles", [])
-        }
+        return {bundle["release_bundle_id"]: bundle for bundle in self.seed_document.get("bundles", [])}
 
     def questions(self) -> list[DemoQuestion]:
         demo_version = self.seed_document.get("demo_version", "")
@@ -223,9 +220,7 @@ class InMemoryStore:
                 bundle_id=row["bundle_id"],
                 covers_events=tuple(row.get("covers_events", [])),
                 script=row["script"],
-                bundle={
-                    f"enterprise.{key}": value for key, value in bundle.items()
-                },
+                bundle={f"enterprise.{key}": value for key, value in bundle.items()},
             )
         return None
 
@@ -240,15 +235,9 @@ class InMemoryStore:
 
     def resolve_semantics(self, concept_ids: Sequence[str]) -> dict[str, Any]:
         wanted = set(concept_ids)
-        mappings = [
-            mapping
-            for mapping in self.seed_document.get("mappings", [])
-            if mapping["concept_id"] in wanted
-        ]
+        mappings = [mapping for mapping in self.seed_document.get("mappings", []) if mapping["concept_id"] in wanted]
         constraints = [
-            constraint
-            for constraint in self.seed_document.get("constraints", [])
-            if constraint["concept_id"] in wanted
+            constraint for constraint in self.seed_document.get("constraints", []) if constraint["concept_id"] in wanted
         ]
         return _resolved(mappings, constraints)
 
@@ -379,20 +368,11 @@ class InMemoryStore:
     def stats(self) -> dict[str, int]:
         return {
             "trajectories": len(self.trajectories),
-            "trajectory_events": sum(
-                len(entry["document"].get("events", []))
-                for entry in self.trajectories.values()
-            ),
-            "trajectory_partitions": len(
-                {entry["created_at"][:7] for entry in self.trajectories.values()}
-            ),
+            "trajectory_events": sum(len(entry["document"].get("events", [])) for entry in self.trajectories.values()),
+            "trajectory_partitions": len({entry["created_at"][:7] for entry in self.trajectories.values()}),
             "quarantined": len(self.quarantine),
-            "spool_pending": sum(
-                1 for entry in self.spool.values() if entry.status == "pending"
-            ),
-            "spool_flushed": sum(
-                1 for entry in self.spool.values() if entry.status == "flushed"
-            ),
+            "spool_pending": sum(1 for entry in self.spool.values() if entry.status == "pending"),
+            "spool_flushed": sum(1 for entry in self.spool.values() if entry.status == "flushed"),
             "questions": len(self.seed_document.get("questions", [])),
         }
 
@@ -587,10 +567,7 @@ class PostgresStore:
             bundle_id=row[4],
             covers_events=tuple(row[5]),
             script=script if isinstance(script, dict) else json.loads(script),
-            bundle={
-                f"enterprise.{column}": value
-                for column, value in zip(BUNDLE_COLUMNS, anchors)
-            },
+            bundle={f"enterprise.{column}": value for column, value in zip(BUNDLE_COLUMNS, anchors)},
         )
 
     def browse_terms(self, query: str) -> dict[str, Any]:
@@ -720,8 +697,7 @@ class PostgresStore:
                 ensure_ascii=False,
             )
             connection.execute(
-                "SELECT app.ensure_partition('trajectory', %s), "
-                "app.ensure_partition('trajectory_event', %s)",
+                "SELECT app.ensure_partition('trajectory', %s), app.ensure_partition('trajectory_event', %s)",
                 (created_at, created_at),
             )
             connection.execute(
@@ -748,7 +724,7 @@ class PostgresStore:
                 },
             )
             _execute_all(
-            connection,
+                connection,
                 """
                 INSERT INTO app.trajectory_event
                     (trace_id, created_at, seq, name, payload)
@@ -780,15 +756,12 @@ class PostgresStore:
             if head is None:
                 return None
             rows = connection.execute(
-                "SELECT name, payload FROM app.trajectory_event "
-                "WHERE trace_id = %s ORDER BY seq",
+                "SELECT name, payload FROM app.trajectory_event WHERE trace_id = %s ORDER BY seq",
                 (trace_id,),
             ).fetchall()
         return {
             "envelope": _as_dict(head[8]),
-            "events": [
-                {"name": row[0], "payload": _as_dict(row[1])} for row in rows
-            ],
+            "events": [{"name": row[0], "payload": _as_dict(row[1])} for row in rows],
             "trace_id": trace_id,
             "created_at": head[0].isoformat(),
             "question_id": head[1],
@@ -827,9 +800,7 @@ class PostgresStore:
                         "demo_version": head[7],
                         "duration_ms": int(head[8] or 0),
                         "envelope": _as_dict(head[9]),
-                        "events": [
-                            {"name": row[0], "payload": _as_dict(row[1])} for row in events
-                        ],
+                        "events": [{"name": row[0], "payload": _as_dict(row[1])} for row in events],
                     },
                 )
         return rows
@@ -837,8 +808,7 @@ class PostgresStore:
     def quarantined(self, limit: int = 20) -> list[QuarantinedTrace]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT id, trace_id, reason, document, created_at "
-                "FROM app.trace_quarantine ORDER BY id DESC LIMIT %s",
+                "SELECT id, trace_id, reason, document, created_at FROM app.trace_quarantine ORDER BY id DESC LIMIT %s",
                 (limit,),
             ).fetchall()
         return [
@@ -895,8 +865,7 @@ class PostgresStore:
             return
         with self._connect() as connection:
             connection.execute(
-                "UPDATE app.observation_spool "
-                "SET attempts = attempts + 1, last_error = %s WHERE id = ANY(%s)",
+                "UPDATE app.observation_spool SET attempts = attempts + 1, last_error = %s WHERE id = ANY(%s)",
                 (error[:500], list(ids)),
             )
 
@@ -905,8 +874,7 @@ class PostgresStore:
             return
         with self._connect() as connection:
             connection.execute(
-                "UPDATE app.observation_spool "
-                "SET status = 'flushed', flushed_at = now() WHERE id = ANY(%s)",
+                "UPDATE app.observation_spool SET status = 'flushed', flushed_at = now() WHERE id = ANY(%s)",
                 (list(ids),),
             )
 

@@ -106,10 +106,7 @@ def _is_recoverable_amount(value: Any, under_amount_key: bool) -> bool:
 def _sanitize(value: Any, hits: list[str], *, amount: bool = False) -> Any:
     """Copy one decoded payload node, masking money fields and scrubbing strings."""
     if isinstance(value, dict):
-        return {
-            key: _sanitize(item, hits, amount=amount or _is_amount_key(key))
-            for key, item in value.items()
-        }
+        return {key: _sanitize(item, hits, amount=amount or _is_amount_key(key)) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_sanitize(item, hits, amount=amount) for item in value]
     if _is_recoverable_amount(value, amount):

@@ -4,11 +4,17 @@ The interface a client must know is documented in ``docs/architecture.md``; this
 module only maps it.  ``/api/runs`` validates the question before any bytes are
 streamed so an invalid request yields ordinary JSON, and the stream itself is
 unbuffered so the browser receives frames in batches as the run progresses.
+
+``/api/evaluations/*`` is the only identity-bearing surface: the server derives
+who is calling from the bearer credential, never from a body, and answers only
+with the aggregate report the caller's role is entitled to read.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -16,9 +22,22 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .contracts import DemoQuestion, RunFrame, RunRequest, Trajectory
+from .contracts import (
+    DemoQuestion,
+    TERMINAL_EVALUATION_STATUSES,
+    EvaluationFrame,
+    EvaluationOptions,
+    EvaluationOption,
+    EvaluationRun,
+    EvaluationRunSubmit,
+    RunFrame,
+    RunRequest,
+    Trajectory,
+)
+from .evaluation.ledger import EVAL_RUN_EVENT, AppEvaluationLedger
 from .experience import corpus_path, read_experience
 from .harness import RunHarness
+from .identity import Identity, authenticate
 from .online import generate_demo_trace
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
@@ -29,6 +48,8 @@ SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+EVAL_POLL_SECONDS = 1.0
+EVAL_STREAM_HORIZON_SECONDS = 1800.0
 
 
 @asynccontextmanager
@@ -45,6 +66,7 @@ async def lifespan(app: FastAPI):
     app.state.store = store
     app.state.observability = observability
     app.state.harness = RunHarness(settings=settings, store=store, observability=observability)
+    app.state.evaluation = AppEvaluationLedger(settings=settings)
     try:
         yield
     finally:
@@ -56,6 +78,100 @@ app = FastAPI(title="Agent Ontology RSI Demo", lifespan=lifespan)
 
 def _store(request: Request) -> RuntimeData:
     return request.app.state.store
+
+
+def _identity(request: Request) -> Identity:
+    """Roles come from the verified token only: a self-reported role is never read."""
+    identity = authenticate(request.app.state.settings, request.headers.get("Authorization"))
+    if identity is None:
+        raise HTTPException(status_code=401, detail="需要有效的 Demo Bearer 凭证")
+    return identity
+
+
+def _evaluation(request: Request) -> AppEvaluationLedger:
+    return request.app.state.evaluation
+
+
+@app.get("/api/evaluations/options", response_model=EvaluationOptions)
+def evaluation_options(request: Request) -> EvaluationOptions:
+    """What this identity may start and may read, with counts only: no stems, no oracle."""
+    identity = _identity(request)
+    ledger = _evaluation(request)
+    roles = [identity.role]
+    rows = ledger.options(roles)
+    return EvaluationOptions(
+        identity={"subject": identity.subject, "label": identity.label, "role": identity.role},
+        can_start=any(identity.may(row["allowed_roles"]) for row in rows),
+        options=[
+            EvaluationOption(
+                id=row["id"],
+                label=row["label"],
+                mode=row["mode"],
+                question_count=int(row["question_count"]),
+            )
+            for row in rows
+        ],
+    )
+
+
+@app.post("/api/evaluations/runs", response_model=EvaluationRun, status_code=202)
+def evaluation_submit(request: Request, payload: EvaluationRunSubmit) -> EvaluationRun:
+    identity = _identity(request)
+    ledger = _evaluation(request)
+    option = ledger.option(payload.option_id)
+    if option is None:
+        raise HTTPException(status_code=404, detail=f"unknown option {payload.option_id!r}")
+    if not identity.may(option["allowed_roles"]):
+        raise HTTPException(status_code=403, detail=f"角色 {identity.role} 无权发起 {option['id']}")
+    return EvaluationRun.model_validate(ledger.submit(option, [identity.role], identity.subject))
+
+
+@app.get("/api/evaluations/runs", response_model=list[EvaluationRun])
+def evaluation_runs(request: Request, limit: int = 20) -> list[EvaluationRun]:
+    identity = _identity(request)
+    rows = _evaluation(request).runs([identity.role], identity.subject, max(1, min(limit, 50)))
+    return [EvaluationRun.model_validate(row) for row in rows]
+
+
+@app.get("/api/evaluations/runs/{run_id}", response_model=EvaluationRun)
+def evaluation_run(request: Request, run_id: str) -> EvaluationRun:
+    """Read-back after a dropped stream: the same aggregate the SSE frames carry."""
+    identity = _identity(request)
+    row = _evaluation(request).run(run_id, [identity.role], identity.subject)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"run {run_id!r} 不存在或无权读取")
+    return EvaluationRun.model_validate(row)
+
+
+@app.get("/api/evaluations/runs/{run_id}/events")
+async def evaluation_events(request: Request, run_id: str) -> StreamingResponse:
+    """Progress frames, ending with one terminal frame; late subscribers re-read the run."""
+    identity = _identity(request)
+    ledger = _evaluation(request)
+    roles = [identity.role]
+    subject = identity.subject
+    if ledger.run(run_id, roles, subject) is None:
+        raise HTTPException(status_code=404, detail=f"run {run_id!r} 不存在或无权读取")
+
+    async def frames() -> AsyncIterator[str]:
+        last: tuple[str, int] | None = None
+        deadline = time.monotonic() + EVAL_STREAM_HORIZON_SECONDS
+        while True:
+            row = ledger.run(run_id, roles, subject)
+            if row is None:
+                return
+            report = EvaluationRun.model_validate(row)
+            marker = (report.status, report.progress.completed)
+            if marker != last:
+                last = marker
+                yield _sse(EvaluationFrame(name=EVAL_RUN_EVENT, data=report.model_dump()))
+            if report.status in TERMINAL_EVALUATION_STATUSES:
+                return
+            if time.monotonic() >= deadline:
+                return
+            await asyncio.sleep(EVAL_POLL_SECONDS)
+
+    return StreamingResponse(frames(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @app.get("/api/health")
@@ -143,7 +259,7 @@ def stats(request: Request) -> dict[str, Any]:
     }
 
 
-def _sse(frame: RunFrame) -> str:
+def _sse(frame: RunFrame | EvaluationFrame) -> str:
     body = json.dumps(frame.data, ensure_ascii=False, separators=(",", ":"))
     return f"event: {frame.name}\ndata: {body}\n\n"
 

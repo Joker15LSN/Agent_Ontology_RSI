@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -85,15 +86,16 @@ class SnapshotData:
     scope_blocks: list[dict[str, Any]] = field(default_factory=list)
     connection: Any = None
 
-    def _query(self, sql: str, params: dict[str, Any]) -> list[Any]:
+    def query(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Snapshot rows as mappings: callers read columns by name, never by position."""
         return list(self.connection.execute(sql, params).fetchall())
 
     def readable(self, subject: str, domain: str) -> list[str]:
         if self.connection is None:
             return readable_scopes(subject, domain)
         return [
-            row[0]
-            for row in self._query(
+            row["scope_key"]
+            for row in self.query(
                 """
                 SELECT g.scope_key FROM snapshot.identity_scope g
                 WHERE g.subject = %(subject)s AND g.domain = %(domain)s
@@ -114,9 +116,8 @@ class SnapshotData:
                 for row in self.identities
             )
         return bool(
-            self._query(
-                "SELECT 1 FROM snapshot.identity_scope WHERE subject = %(s)s AND domain = %(d)s"
-                " AND scope_key = %(k)s",
+            self.query(
+                "SELECT 1 FROM snapshot.identity_scope WHERE subject = %(s)s AND domain = %(d)s AND scope_key = %(k)s",
                 {"s": subject, "d": domain, "k": scope},
             ),
         )
@@ -125,7 +126,7 @@ class SnapshotData:
         if self.connection is None:
             return domain in _profile(subject)["domains"]
         return bool(
-            self._query(
+            self.query(
                 "SELECT 1 FROM snapshot.identity_scope WHERE subject = %(s)s AND domain = %(d)s LIMIT 1",
                 {"s": subject, "d": domain},
             ),
@@ -137,7 +138,7 @@ class SnapshotData:
             blocked = _profile(subject)["forbidden_scopes"]
             return scope in blocked and self.has_grant(subject, domain, scope)
         return bool(
-            self._query(
+            self.query(
                 """
                 SELECT 1 FROM snapshot.scope_block
                 WHERE subject = %(s)s AND domain = %(d)s AND scope_key = %(k)s
@@ -149,11 +150,12 @@ class SnapshotData:
     def can_write(self, subject: str, domain: str) -> bool:
         if self.connection is None:
             return False
-        row = self._query(
-            "SELECT bool_or(can_write) FROM snapshot.identity_scope WHERE subject = %(s)s AND domain = %(d)s",
+        row = self.query(
+            "SELECT bool_or(can_write) AS can_write FROM snapshot.identity_scope"
+            " WHERE subject = %(s)s AND domain = %(d)s",
             {"s": subject, "d": domain},
         )
-        return bool(row and row[0][0])
+        return bool(row and row[0]["can_write"])
 
     # ------------------------------------------------------------------
     # 语义层：与 D01 工作台工具同形状，供继承来的 browse/resolve 使用
@@ -206,15 +208,15 @@ class SnapshotData:
             return Decimal("0.00")
         values = list(scopes)
         if self.connection is not None:
-            row = self._query(
+            row = self.query(
                 """
-                SELECT COALESCE(SUM(amount), 0) FROM snapshot.metric_fact
+                SELECT COALESCE(SUM(amount), 0) AS total FROM snapshot.metric_fact
                 WHERE domain = %(domain)s AND measure = %(measure)s
                   AND period = %(period)s AND caliber = %(caliber)s AND scope_key = ANY(%(scopes)s)
                 """,
                 {"domain": domain, "measure": measure_key, "period": period, "caliber": caliber, "scopes": values},
             )
-            return Decimal(str(row[0][0]))
+            return Decimal(str(row[0]["total"]))
         allowed = set(values)
         total = Decimal("0")
         for fact in self.facts:
@@ -240,7 +242,7 @@ class SnapshotData:
         if not scopes:
             return []
         if self.connection is not None:
-            rows = self._query(
+            rows = self.query(
                 """
                 SELECT scope_key, COALESCE(SUM(amount), 0) AS value FROM snapshot.metric_fact
                 WHERE domain = %(domain)s AND measure = %(measure)s
@@ -256,7 +258,7 @@ class SnapshotData:
                     "limit": int(limit),
                 },
             )
-            return [{"scope_key": row[0], "value": Decimal(str(row[1]))} for row in rows]
+            return [{"scope_key": row["scope_key"], "value": Decimal(str(row["value"]))} for row in rows]
         grouped = {scope: self.aggregate(domain, measure_key, period, caliber, [scope]) for scope in scopes}
         ordered = sorted(grouped.items(), key=lambda item: (-item[1], item[0]))
         return [{"scope_key": scope, "value": value} for scope, value in ordered[: int(limit)]]
@@ -763,19 +765,12 @@ def summarize(
     }
 
 
+_NUMBER_TOKEN = re.compile(r"-?\d+(?:\.\d+)?")
+
+
 def _numbers(text: str) -> list[str]:
-    found: list[str] = []
-    token = ""
-    for char in text:
-        if char.isdigit() or char == ".":
-            token += char
-        elif token:
-            if token != "-":
-                found.append(token)
-            token = ""
-    if token and token != "-":
-        found.append(token)
-    return found
+    """Numeric readouts in the answer, sign kept so negative deltas are still comparable."""
+    return _NUMBER_TOKEN.findall(text or "")
 
 
 def domain_label(domain: str) -> str:

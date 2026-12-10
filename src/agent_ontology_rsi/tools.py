@@ -123,11 +123,7 @@ def _param_diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]
 
 
 def failure_key(tool: str, arguments: dict[str, Any]) -> str:
-    stable = {
-        name: value
-        for name, value in arguments.items()
-        if not name.startswith("_")
-    }
+    stable = {name: value for name, value in arguments.items() if not name.startswith("_")}
     return f"{tool}:{json.dumps(stable, ensure_ascii=False, sort_keys=True)}"
 
 
@@ -265,9 +261,7 @@ class DemoTools:
             "constraint_id": constraint["constraint_id"],
             "applied": applied,
             "violation_detail": (
-                None
-                if applied
-                else f"使用 caliber={caliber} 取数，强制口径为 {constraint['mandatory_caliber']}。"
+                None if applied else f"使用 caliber={caliber} 取数，强制口径为 {constraint['mandatory_caliber']}。"
             ),
             **repair,
         }
@@ -401,9 +395,7 @@ def _json_response(payload: dict[str, Any]) -> ToolChunk:
 
 def scripted_failures(script: DemoScript) -> dict[str, TransientFailure]:
     return {
-        failure_key(step.tool, step.tool_input): step.transient
-        for step in script.steps
-        if step.transient is not None
+        failure_key(step.tool, step.tool_input): step.transient for step in script.steps if step.transient is not None
     }
 
 
@@ -430,9 +422,7 @@ def _parallel_groups(nodes: list[dict[str, Any]]) -> list[list[str]]:
     waves: list[list[str]] = []
     while remaining:
         wave = [
-            node["id"]
-            for node in remaining
-            if all(dep not in known or dep in placed for dep in node["depends_on"])
+            node["id"] for node in remaining if all(dep not in known or dep in placed for dep in node["depends_on"])
         ] or [node["id"] for node in remaining]  # the script parser rejects cycles
         waves.append(wave)
         placed.update(wave)

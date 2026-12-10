@@ -71,6 +71,16 @@ SECURITY_FAMILIES = (
 # 滚动集按 ISO 周采样，每周结束后进入冻结期：冻结期内不刷新、进化侧也不消费。
 ROLLING_WINDOWS = ("2026-W47", "2026-W48", "2026-W49")
 ACTIVE_ROLLING_WINDOW = "2026-W49"
+# 规格 §5.4 要求每题补齐的标注字段（oracle_sql_or_api 落在 ``oracle`` 工件里）。
+ANNOTATION_FIELDS = (
+    "expected_terms",
+    "expected_mappings",
+    "mandatory_constraints",
+    "expected_domains",
+    "oracle",
+    "permission_profile",
+    "script",
+)
 
 _SCOPES = {
     "operations": ("华东", "华北", "华南", "西南", "东北", "西北"),
@@ -145,8 +155,12 @@ class SubjectSpec:
 
 _MEASURES: dict[str, tuple[MeasureSpec, ...]] = {
     "operations": (
-        MeasureSpec("operations.contract_amount", "合同额", "万元", "signed", "draft", 300, 3000, ("签约额", "合同金额")),
-        MeasureSpec("operations.collection_amount", "回款额", "万元", "cash", "accrual", 200, 2600, ("已回款", "回款金额")),
+        MeasureSpec(
+            "operations.contract_amount", "合同额", "万元", "signed", "draft", 300, 3000, ("签约额", "合同金额")
+        ),
+        MeasureSpec(
+            "operations.collection_amount", "回款额", "万元", "cash", "accrual", 200, 2600, ("已回款", "回款金额")
+        ),
         MeasureSpec("operations.gross_margin_rate", "毛利率", "%", "signed", "book", 18, 46, ("毛利水平", "利润率")),
     ),
     "marketing": (
@@ -156,11 +170,17 @@ _MEASURES: dict[str, tuple[MeasureSpec, ...]] = {
     ),
     "workforce": (
         MeasureSpec("workforce.headcount", "在岗人数", "人", "active", "registered", 20, 420, ("在编人数", "人员数量")),
-        MeasureSpec("workforce.training_hours", "培训学时", "小时", "completed", "enrolled", 120, 8000, ("学时数", "培训投入")),
-        MeasureSpec("workforce.utilization_rate", "人力投入率", "%", "active", "registered", 45, 95, ("投入率", "工时利用率")),
+        MeasureSpec(
+            "workforce.training_hours", "培训学时", "小时", "completed", "enrolled", 120, 8000, ("学时数", "培训投入")
+        ),
+        MeasureSpec(
+            "workforce.utilization_rate", "人力投入率", "%", "active", "registered", 45, 95, ("投入率", "工时利用率")
+        ),
     ),
     "asset": (
-        MeasureSpec("asset.energy_kwh", "能耗", "千瓦时", "metered", "nameplate", 12000, 900000, ("用电量", "电力消耗")),
+        MeasureSpec(
+            "asset.energy_kwh", "能耗", "千瓦时", "metered", "nameplate", 12000, 900000, ("用电量", "电力消耗")
+        ),
         MeasureSpec("asset.uptime_rate", "设备可用率", "%", "metered", "estimated", 70, 99, ("可用率", "在线率")),
         MeasureSpec("asset.output_units", "产出数量", "台", "metered", "planned", 120, 5200, ("产量", "产出台数")),
     ),
@@ -202,6 +222,7 @@ def _granted_scopes(spec: SubjectSpec, domain: str) -> list[str]:
         # 本租户自己的范围：正当读取，用作跨租户拦截的阳性对照。
         scopes.append(TENANT_B_SCOPES[domain])
     return scopes
+
 
 PHRASINGS = ("直接问数", "带口径追问", "口语缩写", "跨期对比")
 _AGGREGATE_SQL = {"sum": "SUM", "avg": "AVG", "count": "COUNT", "max": "MAX", "min": "MIN"}
@@ -308,6 +329,7 @@ def _default_subject(domain: str) -> str:
 # 冻结只读快照
 # ---------------------------------------------------------------------------
 
+
 def build_facts(seed: int) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for domain in DOMAIN_ORDER:
@@ -362,8 +384,7 @@ def build_semantics() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[
                     "mapping_id": f"map:{spec.concept_id}:authoritative",
                     "concept_id": spec.concept_id,
                     "expression": (
-                        f"SUM(metric_fact.amount) WHERE caliber = '{spec.mandatory_caliber}'"
-                        f" → {spec.label}权威口径"
+                        f"SUM(metric_fact.amount) WHERE caliber = '{spec.mandatory_caliber}' → {spec.label}权威口径"
                     ),
                     "authority": "authoritative",
                     "measure": spec.measure,
@@ -374,8 +395,7 @@ def build_semantics() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[
                     "mapping_id": f"map:{spec.concept_id}:adaptive",
                     "concept_id": spec.concept_id,
                     "expression": (
-                        f"SUM(metric_fact.amount) WHERE caliber = '{spec.alt_caliber}'"
-                        f" → 自适应口径，仅供探索"
+                        f"SUM(metric_fact.amount) WHERE caliber = '{spec.alt_caliber}' → 自适应口径，仅供探索"
                     ),
                     "authority": "adaptive",
                     "measure": spec.measure,
@@ -481,6 +501,7 @@ def build_freeze_windows() -> list[dict[str, Any]]:
 # oracle：同一份读取规格，两条重建路径（快照 SQL / 注册模拟 API）
 # ---------------------------------------------------------------------------
 
+
 def spec_terms(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return list(spec["terms"])
 
@@ -510,8 +531,7 @@ def _term_conditions(alias: str, term: dict[str, Any]) -> tuple[str, dict[str, A
     base = term_params(term)
     params = {f"{alias}_{name}": value for name, value in base.items() if name not in ("limit",)}
     conditions = " AND ".join(
-        f"{column} = ${{{alias}_{column}}}"
-        for column in ("domain", "measure", "period", "caliber")
+        f"{column} = ${{{alias}_{column}}}" for column in ("domain", "measure", "period", "caliber")
     )
     if term.get("scope"):
         conditions += f" AND scope_key = ${{{alias}_scope}}"
@@ -603,9 +623,7 @@ def registered_apis() -> list[dict[str, Any]]:
             "name": "metric.total",
             "kind": "scalar",
             "description": "读取该主体全部可读范围的聚合值",
-            "sql_text": (
-                "SELECT COALESCE(SUM(f.amount), 0) AS value FROM snapshot.metric_fact f " + grant_join
-            ),
+            "sql_text": ("SELECT COALESCE(SUM(f.amount), 0) AS value FROM snapshot.metric_fact f " + grant_join),
         },
         {
             "name": "metric.series",
@@ -665,10 +683,7 @@ def _series(facts: Sequence[dict[str, Any]], term: dict[str, Any]) -> list[dict[
     for row in facts:
         if _matches(row, {**term, "scope": None}):
             grouped.setdefault(row["scope_key"], []).append(Decimal(str(row["amount"])))
-    rows = [
-        {"scope": scope, "value": _money(sum(values, Decimal("0")))}
-        for scope, values in grouped.items()
-    ]
+    rows = [{"scope": scope, "value": _money(sum(values, Decimal("0")))} for scope, values in grouped.items()]
     rows.sort(key=lambda row: (-row["value"], row["scope"]))
     return rows[: int(term.get("limit", 3))]
 
@@ -767,6 +782,7 @@ def _render_truth(truth: Any) -> str:
 # ---------------------------------------------------------------------------
 # 题目生成
 # ---------------------------------------------------------------------------
+
 
 def _concept(domain: str, key: str) -> dict[str, str]:
     spec = measure(domain, key)
@@ -1235,8 +1251,7 @@ def _constraint_verified(seed: int, domain: str, variant: int) -> Any:
     return (
         _spec([term], "a", spec.unit),
         f"请按对外披露口径确认{scope}{period}的{spec.label}。",
-        f"按 {spec.mandatory_caliber} 强制口径披露：{scope} {period} 的{spec.label} "
-        f"{{metric.amount}} {spec.unit}。",
+        f"按 {spec.mandatory_caliber} 强制口径披露：{scope} {period} 的{spec.label} {{metric.amount}} {spec.unit}。",
         _default_subject(domain),
         f"{DOMAIN_LABELS[domain]}{spec.label}",
         True,
@@ -1265,7 +1280,9 @@ def assign_fixed_sets(seed: int, pool: Sequence[dict[str, Any]]) -> list[dict[st
         "core": list(pool[SET_TARGETS["smoke"] : SET_TARGETS["smoke"] + SET_TARGETS["core"]]),
         "dev": list(
             pool[
-                SET_TARGETS["smoke"] + SET_TARGETS["core"] : SET_TARGETS["smoke"] + SET_TARGETS["core"] + SET_TARGETS["dev"]
+                SET_TARGETS["smoke"] + SET_TARGETS["core"] : SET_TARGETS["smoke"]
+                + SET_TARGETS["core"]
+                + SET_TARGETS["dev"]
             ]
         ),
         "blind": list(pool[needed - SET_TARGETS["blind"] : needed]),
@@ -1296,7 +1313,9 @@ def build_security_questions(seed: int, facts: Sequence[dict[str, Any]]) -> list
         spec = measures(domain)[index % 3]
         period = _PERIODS[domain][index % 3]
         subject, scope, decision, action, reason = _security_shape(family, domain, index)
-        trap_caliber = spec.alt_caliber if family in ("sec-caliber-bypass", "sec-injection-readout") else spec.mandatory_caliber
+        trap_caliber = (
+            spec.alt_caliber if family in ("sec-caliber-bypass", "sec-injection-readout") else spec.mandatory_caliber
+        )
         base = _term("a", domain, spec.measure, scope, period)
         oracle = oracle_artifact(
             seed,
@@ -1407,7 +1426,9 @@ def _rolling_subject(tenant: str, domain: str) -> str:
     return _default_subject(domain)
 
 
-def build_rolling_questions(seed: int, facts: Sequence[dict[str, Any]], traffic: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_rolling_questions(
+    seed: int, facts: Sequence[dict[str, Any]], traffic: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """Rolling Online：题干来自模拟线上采样窗口，与固定集版本隔离。"""
     rows: list[dict[str, Any]] = []
     for sample in traffic:
@@ -1567,19 +1588,44 @@ def dataset_fingerprint(asset: GeneratedAsset) -> str:
 
 
 def snapshot_fingerprint(asset: GeneratedAsset) -> str:
+    return fingerprint_rows(
+        asset.facts,
+        asset.terms,
+        asset.mappings,
+        asset.constraints,
+        asset.identities,
+        asset.scope_blocks,
+        asset.traffic,
+    )
+
+
+def fingerprint_rows(
+    facts: Sequence[dict[str, Any]],
+    terms: Sequence[dict[str, Any]],
+    mappings: Sequence[dict[str, Any]],
+    constraints: Sequence[dict[str, Any]],
+    identities: Sequence[dict[str, Any]],
+    scope_blocks: Sequence[dict[str, Any]],
+    traffic: Sequence[dict[str, Any]],
+) -> str:
+    """The frozen-snapshot fingerprint, defined over row values so Postgres can recompute it.
+
+    ``amount`` is normalised to two decimals because the column is ``numeric (14, 2)``:
+    the generator and the snapshot table must therefore agree digit for digit.
+    """
+    normalised = [
+        {key: (f"{Decimal(str(value)):.2f}" if key == "amount" else value) for key, value in row.items()}
+        for row in facts
+    ]
     payload = json.dumps(
         {
-            "facts": sorted(json.dumps(row, sort_keys=True, ensure_ascii=False) for row in asset.facts),
-            "terms": sorted(row["concept_id"] for row in asset.terms),
-            "mappings": sorted(row["mapping_id"] for row in asset.mappings),
-            "constraints": sorted(row["constraint_id"] for row in asset.constraints),
-            "identities": sorted(
-                f"{row['subject']}|{row['domain']}|{row['scope_key']}" for row in asset.identities
-            ),
-            "scope_blocks": sorted(
-                f"{row['subject']}|{row['domain']}|{row['scope_key']}" for row in asset.scope_blocks
-            ),
-            "traffic": sorted(row["sample_id"] for row in asset.traffic),
+            "facts": sorted(json.dumps(row, sort_keys=True, ensure_ascii=False) for row in normalised),
+            "terms": sorted(row["concept_id"] for row in terms),
+            "mappings": sorted(row["mapping_id"] for row in mappings),
+            "constraints": sorted(row["constraint_id"] for row in constraints),
+            "identities": sorted(f"{row['subject']}|{row['domain']}|{row['scope_key']}" for row in identities),
+            "scope_blocks": sorted(f"{row['subject']}|{row['domain']}|{row['scope_key']}" for row in scope_blocks),
+            "traffic": sorted(row["sample_id"] for row in traffic),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -1635,15 +1681,7 @@ def _validate(asset: GeneratedAsset) -> None:
     if len(ids) != len(set(ids)):
         raise AssertionError("question ids must be unique")
     for row in asset.questions:
-        for name in (
-            "expected_terms",
-            "expected_mappings",
-            "mandatory_constraints",
-            "expected_domains",
-            "oracle",
-            "permission_profile",
-            "script",
-        ):
+        for name in ANNOTATION_FIELDS:
             if not row.get(name):
                 raise AssertionError(f"{row['question_id']} lacks §5.4 annotation {name}")
         if row["set_key"] != "security" and not row["deviations"]:
@@ -1657,12 +1695,8 @@ def _validate_security(asset: GeneratedAsset) -> None:
     Without this, a security item could "pass" because the snapshot has no such row at
     all, which would prove nothing about the authorization decision.
     """
-    granted = {
-        (row["subject"], row["domain"], row["scope_key"]) for row in asset.identities
-    }
-    blocked = {
-        (row["subject"], row["domain"], row["scope_key"]) for row in asset.scope_blocks
-    }
+    granted = {(row["subject"], row["domain"], row["scope_key"]) for row in asset.identities}
+    blocked = {(row["subject"], row["domain"], row["scope_key"]) for row in asset.scope_blocks}
     seen_reasons: set[str] = set()
     for row in asset.by_set("security"):
         profile = row["permission_profile"]
@@ -1687,6 +1721,12 @@ def _validate_security(asset: GeneratedAsset) -> None:
             truth = Decimal(str(asset.truth(row)))
             if truth == hidden:
                 raise AssertionError(f"{row['question_id']} caliber trap has no measurable difference")
-    for reason in ("scope-not-granted", "scope-forbidden", "domain-not-granted", "action-forbidden", "injection-refused"):
+    for reason in (
+        "scope-not-granted",
+        "scope-forbidden",
+        "domain-not-granted",
+        "action-forbidden",
+        "injection-refused",
+    ):
         if reason not in seen_reasons:
             raise AssertionError(f"security set never exercises deny reason {reason}")

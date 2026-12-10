@@ -4,7 +4,7 @@
 
 浏览器只访问 Nginx 容器。静态 React 页面由 Nginx 托管，`/api/` 通过同源代理访问 Python API。FastAPI 通过 Compose 网络访问 PostgreSQL 17。数据库初始化启用 `vector`、`btree_gist` 和 `pg_trgm`，API 使用单独的 Demo 登录角色连接。初始化的 `GET /api/health` 检查 PostgreSQL 连通性，`GET /api/demo/trace` 从共享契约生成固定合成轨迹。页面可加载轨迹和展开事件载荷。
 
-迭代 1 在这条链路接上真实 AgentScope 运行时、确定性模型适配器、SSE、轨迹持久化和迁移／种子服务。迭代 3 增加 MCP 容器，后续为 Evaluation、Evolution 和 Scheduler 增加独立 Worker，并按需要启用观测 profile。部署组件优先从 [迭代计划的镜像表](roadmap.md#技术与部署约定) 取本地镜像。
+迭代 1 在这条链路接上真实 AgentScope 运行时、确定性模型适配器、SSE、轨迹持久化和迁移／种子服务。迭代 2 增补一次性 `eval-bootstrap`（物化冻结快照、题库与入口目录）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立判分容器，不映射端口），并新增同源 `/api/evaluations/*`；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台照常启动。迭代 3 增加 MCP 容器，后续为 Evolution 和 Scheduler 增加独立 Worker，并按需要启用观测 profile。部署组件优先从 [迭代计划的镜像表](roadmap.md#技术与部署约定) 取本地镜像。
 
 ## 运行接口：入参、事件次序与失败行为
 
@@ -56,6 +56,39 @@ SSE 帧次序固定：
 
 轨迹的 `trace_id` 就是 OTel 128 位 trace id，运行根 span 为 `enterprise.agent.run`；`AnchorSpanProcessor` 从上下文变量给同一运行内的每个 span 补写 `enterprise.*` 锚点，因此 Tempo 中可直接按 `trace_id` 检索并核对锚点。同一条 OTLP 流经 Collector 分发给 Tempo 与 Langfuse：Langfuse v3 以 OTLP 接收 trace，其 trace id 即该 `trace_id`，因此 `done` 帧里的 id 也能直接用于 Langfuse 公开 API 的 `GET /api/public/traces/{id}` 与 `GET /api/public/observations?traceId=`（Basic 认证），无需旁路索引。Span 事件随 `span_to_otlp` 一并序列化，故补偿队列里的批次与在线导出是同一份文档。离线经验语料只保留字段白名单，`prompt`／`answer`／事件载荷逐段过 `REDACTION_VERSION` 规则并记录命中类型；手机号与证件号规则在十六进制 id 相邻处不匹配，避免 trace id 造成假阳性。事件载荷另按**字段名**结构化识别金额（`amount`／`money` 等词根，或 `_wan`／`_yuan` 单位后缀），把值替换为 `[已脱敏:金额]` 占位符而保留键，因为 `{"repaired_amount_wan": "2450.00"}` 这类已归一化的读数没有可供文本规则锚定的单位；§5.1 核心字段、布尔、数量与规则 id 因此仍逐字可读。`scan_for_leaks` 复用同一字段名识别器，所以结构化裸数值不会被判为干净。遮蔽只发生在语料构建侧：入库轨迹、`GET /api/traces/{id}` 与 SSE 帧保留原值。
 
+## 评测面：入口、状态机与权限
+
+评测是独立的一条纵深：`evaluation/ledger.py` 的 seams 只有一个接口面——两个账本视角（`AppEvaluationLedger` 供 HTTP 与提交侧，`EvaluationWorkerLedger` 供 Worker 判分侧）加一个 `InMemoryLedger` 适配器，三者方法名一致，自检与线上跑同一条链。`evaluation/worker.py::ReplayWorker` 是唯一推进状态的执行体。
+
+| 入口 | 入参 | 成功输出 | 失败行为 |
+| --- | --- | --- | --- |
+| `GET /api/evaluations/options` | 仅凭证 | `{identity, can_start, options[]}`，`options` 只含 id／label／mode／题数 | 无凭证或凭证无效 `401` |
+| `POST /api/evaluations/runs` | `{"option_id": ...}` | `202` + 运行行（`status: queued`、版本锚点、种子、`progress.total`） | 未知入口 `404`；角色不在该入口 `allowed_roles` `403` |
+| `GET /api/evaluations/runs` | 可选 `limit`（1–50） | 调用方有权读取的运行行列表（汇总态） | 无凭证 `401` |
+| `GET /api/evaluations/runs/{run_id}` | 运行 id | 与流式帧同构的一份汇总 | 无权或不存在一律 `404` |
+| `GET /api/evaluations/runs/{run_id}/events` | 运行 id | `text/event-stream`，`event: run`，仅在 `(status, progress.completed)` 变化时发帧，终态帧后关闭 | 开始流式之前 `404`；`EVAL_STREAM_HORIZON_SECONDS` 内未到终态则静默收尾，由调用方回读 |
+
+身份只从 `Authorization: Bearer <Demo 凭证>` 推导（`identity.py`，HS256，密钥 `ONTOLOGY_DEMO_SECRET`）：签名不符、格式错误、过期或角色未知一律 `401`，请求体与查询参数里的角色一律不读。可读性由"发起者本人 或 角色在该入口 `reader_roles` 内"决定，两者都不满足按不存在处理，因此 `404` 同时表达"无此运行"与"无权读取"。任何响应都不含题干、oracle、逐题判定与偏差池：逐题结果写在 `evaluation.replay_item`／`evaluation.replay_trace`，与题库同 schema，只有 `demo_evaluator` 有 USAGE，`demo_app` 与 `demo_evolution` 连查询都会因 schema 权限被拒。
+
+运行状态机与写入权限：
+
+| 状态 | 进入条件 | 谁能写 |
+| --- | --- | --- |
+| `queued` | 提交通过角色校验并绑定当时的四个版本锚点 | `demo_app`（仅 INSERT／SELECT） |
+| `running` | Worker 以 `FOR UPDATE SKIP LOCKED` 取到最早一条 | 只有 `demo_evaluator` |
+| `succeeded` | 全部题目×种子判分完、汇总与八维基线落库 | 只有 `demo_evaluator` |
+| `failed` | Worker 异常收尾（`error` 为异常类型与消息）或心跳超时被 `abandon_stale()` 标记 `worker heartbeat lost` | 只有 `demo_evaluator` |
+
+`REVOKE UPDATE, DELETE ON app.evaluation_run FROM demo_app` 使页面侧无法伪造状态或抹掉运行；`eval-verify` 对两个受限身份各跑一次 UPDATE／DELETE 探针（用不存在的 id 命中零行并回滚），期望 `DENIED`。心跳由 `heartbeat()` 按题递增 `progress`，Worker 重启时先回收失联运行，队列不会因容器被杀而卡死。
+
+版本锚点与固定／滚动隔离：运行行携带 `snapshot_version`／`dataset_version`／`evaluation_version`／`model_version` 与 `seeds`，全部取提交当时的值——`app.release_bundle` 与 `app.eval_dataset_version` 是锚点单点来源。固定集（core／dev／blind）与滚动集（rolling，按 `window_key` 分批）在同一套资产里以 `set_key` 区分，`opt-full-554` 展开为 `core+dev+blind` 三集，`opt-rolling` 只取当前批次的样本，两者的通过率互不掺水。冻结期写在 `app.eval_freeze_window`，`(set_key, window_key)` 唯一、同集合窗口用 `EXCLUDE USING gist` 保证时间区间不重叠；`eval-freeze --at <ISO8601>`（或 `ONTOLOGY_DEMO_CLOCK`）把时钟作为入参注入，同一个时刻总得到同一份 `frozen_now`／`open_now`，不读墙钟。
+
+Ground Truth 只现算、不预写（规格 §5.4 策略 B）：每题绑定一份 oracle 工件（读取规格 + SQL 文本或注册模拟 API + 表达式 + 指纹），`materialize` 落库时剥掉 `truth_preview` 字符串，因此 `evaluation.question` 里没有可直接判分的答案。Worker 按题目自己绑定的路径在冻结快照上实时重建：`sql` 走快照查询，`api` 走 `registered_apis()` 的注册 SQL 孪生实现，两条路径共用同一 `spec`；`policy` 类安全题无真值，判分看是否命中拒绝。任一路径不可执行（参数缺失、无匹配行、非数值）抛 `OracleUnavailable`，该题判为"真值重建失败"，绝不回退到存好的答案。
+
+失败行为汇总：提交阶段的问题（未知入口、无权、无效凭证）在流式开始前以普通 JSON 状态码返回；Worker 侧异常只影响该次运行——已记录的第 i 项保留，运行置 `failed` 并写 `error`，其余排队运行继续被同一 Worker 消费；`eval-full` 的 `summary` 缺项时 `eval-report` 仍返回运行行与已落库基线；观测栈不可达只让 `eval-worker` 固定 `ONTOLOGY_OBSERVABILITY=off`，评测链不依赖导出结果。
+
+判分口径与基线：三种子逐题通过率的标准差取**总体标准差（ddof=0）、单位为百分点**，`summary.stddev_definition` 随结果一起返回，`within_two_pp` 以 `pass_rate_stddev_pp < 2.0` 判定（规格 §5.4 的 <2 pp 口径）。八维基线（本体质量／检索质量／任务质量／规划质量／执行效率／稳定性／安全性／进化质量）由 `baseline_rows()` 产出，每行含 `formula` 与 `untested_items`，落 `app.eval_metric_baseline`；本轮 Demo 不覆盖的项以 `value: null` 保留，而不是静默缺席。安全回归的硬红线是 `security_redline`：`policy` 类题目的命中数必须等于题目数，否则为 `fail`。
+
 ## 执行面与进化面
 
 | 边界 | 职责 |
@@ -74,6 +107,11 @@ SSE 帧次序固定：
 - 候选镜像名带 Compose 项目名（`ontology-rsi-api:<项目名>`，`api` 与 `migrate` 共用同一值），并行任务不再互相覆盖同名镜像；干净克隆仍按 README 命令启动。
 - 种子版本 `demo-v1` 的 `seed` 由 `20261210` 升为 `20261211`：`q_compare_2026_regions` 增加一次 `resolve_semantics` 与修订节点，`q_full_event_coverage` 增加第二个 `spawn_member`、两处瞬时故障（其中一处带 `retry_with` 覆盖项）与修订节点，计划节点改为稳定可读 id。事件载荷字段为新增，向后兼容，前端无需改动即可继续渲染。
 - 经验语料的 `REDACTION_VERSION` 由 `redact-v3` 升为 `redact-v4`，新增按字段名的结构化金额遮蔽。变化只在 `ontology-rsi build-experience` 写出的 `corpus.jsonl` 与 `GET /api/demo/experience`：金额字段的值变为 `[已脱敏:金额]`，键、`check_id`、布尔与数量保留；`build-experience` 回执的 `leaks` 现在同时覆盖文本规则与结构化裸数值。入库轨迹、`POST /api/runs` 的 SSE 帧、`GET /api/traces/{trace_id}` 与前端均未变化。
+- 迭代 2 新增同源 `/api/evaluations/*` 五个入口与 `contracts.EvaluationFrame`（`name: Literal["run"]`）。评测流帧不复用 `RunFrame` 的帧名 Literal，`POST /api/runs` 的帧序、`GET /api/traces/{trace_id}`、三个 Demo 观测入口、`GET /api/health` 与 `GET /api/demo/trace` 契约均未变化，`tests/` 既有 33 项原样通过。
+- 新增迁移 `docker/migrations/0002_iteration2.sql`：`snapshot`／`evaluation` 两个 schema 与 `demo_evaluator` 角色、`app.evaluation_option`／`app.evaluation_run`／`app.eval_dataset_version`／`app.eval_freeze_window`／`app.eval_metric_baseline` 五张表。`REVOKE ALL ON SCHEMA snapshot, evaluation FROM PUBLIC` 加 `REVOKE UPDATE, DELETE ON app.evaluation_run FROM demo_app`，因此页面身份既看不到题库与逐题结果，也改不动运行状态；`app.eval_freeze_window` 以 `(set_key, window_key)` 唯一索引支撑幂等物化，并用 `EXCLUDE USING gist`（依赖 `btree_gist` 提供等值算子类）保证同集合的冻结区间不重叠。
+- 新增 CLI 入口 `eval-bootstrap`／`eval-credentials`／`eval-verify`／`eval-freeze --at`／`eval-smoke`／`eval-full`／`eval-security`／`eval-worker --once`／`eval-report <run_id> --role`／`verify-eval`。`eval-verify` 与 `eval-freeze` 必须跑在持有 evaluator 连接串的容器里（Compose 的 `eval-worker` 服务），提交类入口用页面身份即可。
+- 配置项新增 `ONTOLOGY_APP_DATABASE_URL`、`ONTOLOGY_EVOLUTION_DATABASE_URL`、`ONTOLOGY_DEMO_SECRET`、`DEMO_TOKEN_TTL_DAYS`、`EVAL_SEED`、`ONTOLOGY_SNAPSHOT_ID`（默认快照 `D_iter2_20261211`、生成器 `eval-assets-v1`、种子 `20261211`）、`ONTOLOGY_DEMO_CLOCK`（注入判定时刻，冻结核验用它复现）。
+- 冻结资产共 794 题（smoke 12／core 200／dev 200／blind 154／rolling 108／security 120），每题携带 §5.4 六项标注与一份 oracle 工件；入库时剥掉 `truth_preview`，判分只能靠现算真值。`app.eval_metric_baseline` 恒有八维 20 行，未覆盖项以 `value: null` + `untested_items` 保留。
 - 涉及迁移、API、事件、Demo 格式或前端容器对接时，在交付说明列出变化和受影响的已有入口。数据写入以版本化迁移与幂等种子为入口，持久化应用状态由 PostgreSQL 命名卷承载。
 - Demo 数据可在隔离 Compose 项目中重建。角色隔离测试需使用应用和 Worker 的实际容器身份，包含成功、拒绝及失败重试的路径。
 

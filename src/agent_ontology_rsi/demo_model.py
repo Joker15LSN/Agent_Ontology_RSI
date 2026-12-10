@@ -233,11 +233,7 @@ def _parse_tool_output(output: Any) -> dict[str, Any] | None:
     if isinstance(output, str):
         candidates: list[str] = [output]
     elif isinstance(output, list):
-        candidates = [
-            block.text
-            for block in output
-            if isinstance(block, TextBlock) and block.text
-        ]
+        candidates = [block.text for block in output if isinstance(block, TextBlock) and block.text]
     else:
         return None
     for candidate in candidates:

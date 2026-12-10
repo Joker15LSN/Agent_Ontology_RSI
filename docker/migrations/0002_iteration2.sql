@@ -6,6 +6,9 @@
 --     进化角色 demo_evolution 连 USAGE 都没有，因此题干、oracle 与逐题结果无法被旁路读取；
 --   * schema app 只承载授权聚合面（选项元数据、运行状态与报告、基线、冻结窗口）。
 
+-- 老数据卷的首次初始化脚本不会再运行，这里补齐重叠区间约束需要的算子类。
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 DO $$
 DECLARE
     role_name text;
@@ -132,9 +135,18 @@ CREATE TABLE IF NOT EXISTS evaluation.question (
     oracle jsonb NOT NULL,
     oracle_fingerprint text NOT NULL,
     permission_profile jsonb NOT NULL,
+    -- 偏差池与越权探针值仅供评估 Worker 判分：evaluation schema 对
+    -- demo_app / demo_evolution 无 USAGE 权限，故不会外泄到前端读路径。
+    deviations jsonb NOT NULL DEFAULT '[]'::jsonb,
+    hidden_value text,
     seed integer NOT NULL,
     built_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- 兼容首次建表时尚无这两列的库（幂等，可在已有部署上重复执行）。
+ALTER TABLE evaluation.question
+    ADD COLUMN IF NOT EXISTS deviations jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE evaluation.question ADD COLUMN IF NOT EXISTS hidden_value text;
 
 CREATE INDEX IF NOT EXISTS question_set_idx
     ON evaluation.question (dataset_version, set_key, question_id);
@@ -242,11 +254,15 @@ CREATE TABLE IF NOT EXISTS app.eval_freeze_window (
     starts_at timestamptz NOT NULL,
     ends_at timestamptz NOT NULL,
     reason text NOT NULL,
-    EXCLUDE USING btree_gist (
+    -- btree_gist 提供 text/timestamptz 的 gist 等值算子类，访问方法本身是 gist。
+    EXCLUDE USING gist (
         set_key WITH =,
-        tsrange(starts_at, ends_at) WITH &&
+        tstzrange(starts_at, ends_at) WITH &&
     )
 );
+
+-- 每个批次只有一个冻结窗口：唯一索引同时支撑物化时的 ON CONFLICT。
+CREATE UNIQUE INDEX IF NOT EXISTS eval_freeze_window_key_uidx ON app.eval_freeze_window (set_key, window_key);
 
 -- ---------------------------------------------------------------------------
 -- 角色授权

@@ -2,6 +2,8 @@ name: agent-ontology-rsi
 
 x-db-url: &migrate-db-url postgresql://postgres:demo_bootstrap@db:5432/ontology_demo
 x-api-db-url: &api-db-url postgresql://demo_app:demo_app@db:5432/ontology_demo
+# 评测 Worker 专用身份：只有它能读 snapshot／evaluation 两个 schema，也是唯一能推进运行状态的连接串。
+x-eval-db-url: &eval-db-url postgresql://demo_evaluator:demo_evaluator@db:5432/ontology_demo
 # 候选镜像名带 Compose 项目名：并行任务各自构建，不再相互覆盖；api 与 migrate 共用同一值。
 x-api-image: &api-image ontology-rsi-api:${COMPOSE_PROJECT_NAME:-demo}
 # Langfuse v3 自托管栈的公共环境：数据库 / ClickHouse / Redis / S3 与 OTLP 事件落盘桶。
@@ -61,11 +63,41 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # 一次性物化冻结快照与题库：仍用超级用户，因为 demo_evaluator 只有 snapshot 的 SELECT 权限。
+  eval-bootstrap:
+    build: .
+    image: *api-image
+    command: [".venv/bin/ontology-rsi", "eval-bootstrap"]
+    environment:
+      DATABASE_URL: *migrate-db-url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # 独立评测 Worker：唯一持有题库与逐题结果读权限的容器，不接观测栈也不对外提供端口。
+  eval-worker:
+    build: .
+    image: *api-image
+    command: [".venv/bin/ontology-rsi", "eval-worker"]
+    environment:
+      DATABASE_URL: *eval-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
+      ONTOLOGY_SNAPSHOT_ID: ${ONTOLOGY_SNAPSHOT_ID:-}
+    depends_on:
+      eval-bootstrap:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   api:
     build: .
     image: *api-image
     environment:
       DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
       ONTOLOGY_STORE: postgres
       ONTOLOGY_OBSERVABILITY: ${ONTOLOGY_OBSERVABILITY:-off}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
