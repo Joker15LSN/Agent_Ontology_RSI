@@ -66,19 +66,33 @@ def new_trace_id() -> str:
     return f"{random.getrandbits(128) or 1:032x}"
 
 
-def _attribute(key: str, value: Any) -> dict[str, Any] | None:
+def _any_value(value: Any) -> dict[str, Any] | None:
+    """One OTLP ``AnyValue``, as opposed to the ``KeyValue`` wrapper of :func:`_attribute`.
+
+    The two shapes are not interchangeable: ``arrayValue.values`` is a repeated
+    ``AnyValue``, so reusing :func:`_attribute` here nests a key/value pair inside
+    every element and readers see a blank value.  Dicts and other composites have
+    no ``AnyValue`` form and are canonicalized by :func:`span_event_attributes`.
+    """
     if isinstance(value, bool):
-        return {"key": key, "value": {"boolValue": value}}
+        return {"boolValue": value}
     if isinstance(value, int):
-        return {"key": key, "value": {"intValue": str(value)}}
+        return {"intValue": str(value)}
     if isinstance(value, float):
-        return {"key": key, "value": {"doubleValue": value}}
+        return {"doubleValue": value}
     if isinstance(value, str):
-        return {"key": key, "value": {"stringValue": value}}
+        return {"stringValue": value}
     if isinstance(value, (list, tuple)):
-        values = [item for raw in value if (item := _attribute("", raw)) is not None]
-        return {"key": key, "value": {"arrayValue": {"values": values}}}
+        values = [item for raw in value if (item := _any_value(raw)) is not None]
+        return {"arrayValue": {"values": values}}
     return None
+
+
+def _attribute(key: str, value: Any) -> dict[str, Any] | None:
+    any_value = _any_value(value)
+    if any_value is None:
+        return None
+    return {"key": key, "value": any_value}
 
 
 def _attributes(mapping: Any) -> list[dict[str, Any]]:
@@ -92,8 +106,9 @@ def _attributes(mapping: Any) -> list[dict[str, Any]]:
 def span_event_attributes(payload: dict[str, Any]) -> dict[str, Any]:
     """Project a semantic-event payload onto OTLP span-event attributes.
 
-    OTLP attributes hold scalars only, so containers become canonical JSON text
-    and nulls are dropped: the trajectory document stays the authoritative copy.
+    OTLP ``AnyValue`` has no composite form, so dict-carrying containers become
+    canonical JSON text while an all-scalar list is kept as a real OTLP array and
+    nulls are dropped: the trajectory document stays the authoritative copy.
     """
     values: dict[str, Any] = {}
     for key, value in payload.items():
