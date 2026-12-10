@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-REDACTION_VERSION = "redact-v2"
+REDACTION_VERSION = "redact-v3"
 CORPUS_FILE = "corpus.jsonl"
 
 _ENVELOPE_KEYS = {
@@ -47,6 +47,14 @@ REDACTION_RULES: tuple[RedactionRule, ...] = (
     # identity number when neither neighbour is a hex character.
     RedactionRule("phone", re.compile(r"(?<![\da-fA-F])1[3-9]\d{9}(?![\da-fA-F])"), "[已脱敏:手机号]"),
     RedactionRule("id_card", re.compile(r"(?<![\da-fA-F])\d{17}[0-9Xx](?![\da-fA-F])"), "[已脱敏:证件号]"),
+    # Anchored on a currency-unit tail so bare years, counts, ids and hex
+    # anchors stay; the unit is consumed with the number so no digit-unit
+    # fragment reads back as a still-sensitive amount.
+    RedactionRule(
+        "amount",
+        re.compile(r"(?<![\d.])\d[\d,]*(?:\.\d+)?\s*(?:亿|千万|百万|万|美)?\s*元(?![素首年])"),
+        "[已脱敏:金额]",
+    ),
     RedactionRule(
         "person_name",
         re.compile(r"[张李王赵孙周吴郑钱陈褚卫蒋沈韩杨朱秦尤许何吕施][一-龥]{1,2}"),
