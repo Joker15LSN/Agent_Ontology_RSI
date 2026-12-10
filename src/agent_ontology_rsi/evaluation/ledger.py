@@ -25,12 +25,42 @@ from ..contracts import (
     EvaluationSummary,
     FailureCluster,
 )
-from ..runtime import Settings
+from ..runtime import EVAL_DATASET_VERSION, Settings, clock_now
 from ..store import StoreUnavailable
-from .assets import GeneratedAsset, fingerprint_rows
+from .assets import ROLLING_WINDOWS, GeneratedAsset, fingerprint_rows, window_bounds
 
 EVAL_RUN_EVENT = "run"
 RELEASE_BUNDLE_ID = "R_demo"
+
+
+class EvalAnchorUnavailable(RuntimeError):
+    """题库版本没有登记锚点：宁可拒绝提交，也不悄悄回退到"最新数据"。"""
+
+
+class RollingBatchUnavailable(RuntimeError):
+    """注入的时钟之前没有任何已闭合的滚动批次：这批没有可评测的对象。"""
+
+
+def closed_rolling_window(moment: datetime) -> str | None:
+    """The newest rolling batch whose sampling week ended at or before ``moment``."""
+    closed = [
+        window_key
+        for window_key in ROLLING_WINDOWS
+        if window_bounds(window_key)[1] <= moment.astimezone(timezone.utc)
+    ]
+    return closed[-1] if closed else None
+
+
+def frozen_window_keys(freeze_rows: Sequence[dict[str, Any]], moment: datetime) -> set[str]:
+    """Window keys whose freeze interval contains ``moment`` (ISO strings accepted)."""
+    now = moment.astimezone(timezone.utc)
+
+    def instant(value: Any) -> datetime:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return value.astimezone(timezone.utc)
+
+    return {row["window_key"] for row in freeze_rows if instant(row["starts_at"]) <= now < instant(row["ends_at"])}
 
 
 def _connect(database_url: str) -> Any:
@@ -388,6 +418,106 @@ def _write_attempt(connection: Any) -> dict[str, Any]:
     return {"denied": False, "error": "snapshot accepted a write"}
 
 
+def fixed_overlap(settings: Settings) -> dict[str, Any]:
+    """The duplication-construction entry point: how stored sets overlap, group by group.
+
+    Read through the evaluator identity so an acceptance run can rebuild the same
+    judgement the generator asserted in memory, straight from ``evaluation.question``.
+    The grouping matches :meth:`GeneratedAsset.fixed_overlaps`: the constructed sets are
+    compared pairwise, and the rolling batch only has to be distinct inside its own window.
+    """
+    pairs = _rows(
+        settings.database_url,
+        """
+        SELECT a.set_key AS left, b.set_key AS right, count(DISTINCT a.prompt) AS shared
+        FROM evaluation.question a
+        JOIN evaluation.question b ON b.prompt = a.prompt AND b.set_key > a.set_key
+        WHERE a.set_key IN ('smoke', 'core', 'dev', 'blind', 'security')
+          AND b.set_key IN ('smoke', 'core', 'dev', 'blind', 'security')
+        GROUP BY a.set_key, b.set_key
+        """,
+    )
+    inside = _rows(
+        settings.database_url,
+        """
+        SELECT set_key AS grp, count(*) AS rows, count(DISTINCT prompt) AS distinct_prompts
+        FROM evaluation.question WHERE set_key <> 'rolling' GROUP BY set_key
+        UNION ALL
+        SELECT 'rolling@' || window_key, count(*), count(DISTINCT prompt)
+        FROM evaluation.question WHERE set_key = 'rolling' GROUP BY window_key
+        ORDER BY 1
+        """,
+    )
+    overlap = {f"{row['left']}/{row['right']}": int(row["shared"]) for row in pairs}
+    for row in inside:
+        overlap[f"{row['grp']}/self"] = int(row["rows"]) - int(row["distinct_prompts"])
+    return {"overlap": overlap, "per_set": inside}
+
+
+def anchor_report(settings: Settings) -> dict[str, Any]:
+    """Version-comparison entry point: registration vs snapshot head vs recent runs."""
+    registrations = _rows(
+        settings.database_url,
+        """
+        SELECT dataset_version, snapshot_id, evaluation_version, model_version,
+               generator_version, seed, dataset_hash
+        FROM app.eval_dataset_version ORDER BY dataset_version
+        """,
+    )
+    heads = _rows(
+        settings.database_url,
+        "SELECT snapshot_id, generator_version, seed FROM snapshot.meta ORDER BY built_at DESC LIMIT 1",
+    )
+    runs = _rows(
+        settings.database_url,
+        """
+        SELECT id, option_id, snapshot_version, dataset_version, evaluation_version,
+               model_version, window_key, status
+        FROM app.evaluation_run ORDER BY created_at DESC LIMIT 5
+        """,
+    )
+    head = heads[0] if heads else {}
+    # 当前版本由生成器自己声明：登记表里可能还留着历史版本行，按排序取第一条会把旧版本当成现值。
+    current = EVAL_DATASET_VERSION
+    current_registration = next((row for row in registrations if row["dataset_version"] == current), None)
+    aligned = []
+    for run in runs:
+        registration = next(
+            (row for row in registrations if row["dataset_version"] == run["dataset_version"]),
+            None,
+        )
+        legacy = run["dataset_version"] != current
+        aligned.append(
+            {
+                "run_id": run["id"],
+                "status": run["status"],
+                "dataset_version": run["dataset_version"],
+                "legacy": legacy,
+                "matches_registration": bool(
+                    registration
+                    and registration["snapshot_id"] == run["snapshot_version"]
+                    and registration["evaluation_version"] == run["evaluation_version"]
+                    and registration["model_version"] == run["model_version"]
+                ),
+                "matches_snapshot_head": bool(head) and head["snapshot_id"] == run["snapshot_version"],
+            }
+        )
+    judged = [row for row in aligned if not row["legacy"]]
+    registration_coherent = bool(
+        current_registration is not None and current_registration["snapshot_id"] == head.get("snapshot_id")
+    )
+    return {
+        "current_dataset_version": current,
+        "current_registered": current_registration is not None,
+        "registration_coherent": registration_coherent,
+        "registrations": registrations,
+        "snapshot_head": head,
+        "recent_runs": aligned,
+        "judged_runs": len(judged),
+        "all_runs_aligned": all(row["matches_registration"] and row["matches_snapshot_head"] for row in judged),
+    }
+
+
 def isolation_probe(settings: Settings) -> dict[str, Any]:
     """Show that neither the UI role nor the evolution role can reach the blind assets.
 
@@ -399,6 +529,7 @@ def isolation_probe(settings: Settings) -> dict[str, Any]:
         "SELECT count(*) FROM evaluation.run_item",
         "SELECT count(*) FROM evaluation.replay_trace",
         "SELECT count(*) FROM snapshot.metric_fact",
+        "SELECT count(*) FROM app.evaluation_run",
     )
     writes = (
         ("update_run_status", "UPDATE app.evaluation_run SET status = 'succeeded' WHERE id = 'probe-no-such-run'"),
@@ -429,6 +560,18 @@ def isolation_probe(settings: Settings) -> dict[str, Any]:
                     probes["app.evaluation_option"] = f"READABLE ({row[0]})"
                 except Exception as error:
                     probes["app.evaluation_option"] = f"DENIED ({_short(error)})"
+                if name == "demo_evolution":
+                    # 投影视图是进化侧唯一的运行读面，且按注入时钟隐藏冻结批次。
+                    try:
+                        moment = _iso(clock_now(settings))
+                        connection.execute(
+                            "SELECT set_config('ontology.demo_clock', %(clock)s, false)", {"clock": moment}
+                        )
+                        row = connection.execute("SELECT count(*) FROM app.evaluation_run_authorized").fetchone()
+                        probes["app.evaluation_run_authorized"] = f"READABLE ({row[0]} @ clock={moment})"
+                    except Exception as error:
+                        connection.rollback()
+                        probes["app.evaluation_run_authorized"] = f"DENIED ({_short(error)})"
         except StoreUnavailable as error:
             probes["error"] = str(error)
         report[name] = probes
@@ -509,26 +652,34 @@ class AppEvaluationLedger:
 
     def submit(self, option: dict[str, Any], identity_roles: Sequence[str], subject: str) -> dict[str, Any]:
         run_id = _run_id(option["id"], subject)
-        anchors = _rows(
+        # ``app.eval_dataset_version`` 是评测运行锚点的唯一来源：题库没登记就失败，
+        # 绝不回退 release_bundle —— 那是 D01 在线工作台的锚点，与评测快照无关。
+        registration = _rows(
             self.settings.app_database_url,
             """
-            SELECT data_snapshot, evaluation_version, model_version FROM app.release_bundle
-            WHERE release_bundle_id = %(id)s
+            SELECT snapshot_id, evaluation_version, model_version FROM app.eval_dataset_version
+            WHERE dataset_version = %(version)s
             """,
-            {"id": RELEASE_BUNDLE_ID},
+            {"version": option["dataset_version"]},
         )
-        anchor = anchors[0] if anchors else {}
-        snapshot = anchor.get("data_snapshot") or self.settings.snapshot_id
+        if not registration:
+            raise EvalAnchorUnavailable(f"题库版本 {option['dataset_version']} 未登记锚点，拒绝提交")
+        anchor = registration[0]
+        window_key = None
+        if option["set_key"] == "rolling":
+            window_key = closed_rolling_window(clock_now(self.settings))
+            if window_key is None:
+                raise RollingBatchUnavailable("当前时钟之前没有已闭合的滚动批次")
         _execute(
             self.settings.app_database_url,
             """
             INSERT INTO app.evaluation_run (
                 id, option_id, created_by, created_role, status, progress_completed, progress_total,
-                snapshot_version, dataset_version, evaluation_version, model_version, seeds
+                snapshot_version, dataset_version, evaluation_version, model_version, seeds, window_key
             )
             VALUES (
                 %(id)s, %(option_id)s, %(created_by)s, %(created_role)s, 'queued', 0, %(total)s,
-                %(snapshot)s, %(dataset)s, %(evaluation)s, %(model)s, %(seeds)s
+                %(snapshot)s, %(dataset)s, %(evaluation)s, %(model)s, %(seeds)s, %(window)s
             )
             """,
             {
@@ -537,14 +688,15 @@ class AppEvaluationLedger:
                 "created_by": subject,
                 "created_role": identity_roles[0] if identity_roles else "",
                 "total": option["question_count"] * len(option["seeds"]),
-                "snapshot": snapshot,
+                "snapshot": anchor["snapshot_id"],
                 "dataset": option["dataset_version"],
-                "evaluation": anchor.get("evaluation_version") or "eval-v1",
-                "model": anchor.get("model_version") or "M_demo",
+                "evaluation": anchor["evaluation_version"],
+                "model": anchor["model_version"],
                 "seeds": option["seeds"],
+                "window": window_key,
             },
         )
-        return self.run(run_id, identity_roles, subject) or _missing_run(run_id, option)
+        return self.run(run_id, identity_roles, subject) or _missing_run(run_id, option, anchor)
 
     def baselines(self, run_id: str) -> list[dict[str, Any]]:
         """The eight-dimension baseline rows recorded for one finished run."""
@@ -557,6 +709,13 @@ class AppEvaluationLedger:
             {"id": run_id},
         )
 
+    def _frozen_windows(self) -> set[str]:
+        rows = _rows(
+            self.settings.app_database_url,
+            "SELECT window_key, starts_at, ends_at FROM app.eval_freeze_window",
+        )
+        return frozen_window_keys(rows, clock_now(self.settings))
+
     def runs(self, identity_roles: Sequence[str], subject: str, limit: int = 20) -> list[dict[str, Any]]:
         rows = _rows(
             self.settings.app_database_url,
@@ -564,7 +723,8 @@ class AppEvaluationLedger:
             SELECT run.id, run.option_id, run.created_by, run.created_role, run.status,
                    run.progress_completed, run.progress_total, run.snapshot_version,
                    run.dataset_version, run.evaluation_version, run.model_version, run.seeds,
-                   run.summary, run.error, option.reader_roles
+                   run.window_key, run.summary, run.error,
+                   option.reader_roles, option.set_key
             FROM app.evaluation_run run
             JOIN app.evaluation_option option ON option.id = run.option_id
             ORDER BY run.created_at DESC
@@ -572,7 +732,8 @@ class AppEvaluationLedger:
             """,
             {"limit": int(limit)},
         )
-        return [_run(row, identity_roles, subject) for row in rows if _may_read(row, identity_roles, subject)]
+        frozen = self._frozen_windows()
+        return [_run(row, identity_roles, subject) for row in rows if _may_read(row, identity_roles, subject, frozen)]
 
     def run(self, run_id: str, identity_roles: Sequence[str], subject: str) -> dict[str, Any] | None:
         row = _rows(
@@ -581,20 +742,28 @@ class AppEvaluationLedger:
             SELECT run.id, run.option_id, run.created_by, run.created_role, run.status,
                    run.progress_completed, run.progress_total, run.snapshot_version,
                    run.dataset_version, run.evaluation_version, run.model_version, run.seeds,
-                   run.summary, run.error, option.reader_roles
+                   run.window_key, run.summary, run.error,
+                   option.reader_roles, option.set_key
             FROM app.evaluation_run run
             JOIN app.evaluation_option option ON option.id = run.option_id
             WHERE run.id = %(id)s
             """,
             {"id": run_id},
         )
-        if not row or not _may_read(row[0], identity_roles, subject):
+        if not row or not _may_read(row[0], identity_roles, subject, self._frozen_windows()):
             return None
         return _run(row[0], identity_roles, subject)
 
 
-def _may_read(row: dict[str, Any], roles: Sequence[str], subject: str) -> bool:
-    return row["created_by"] == subject or _allows(row["reader_roles"], roles)
+def _may_read(row: dict[str, Any], roles: Sequence[str], subject: str, frozen: set[str] = frozenset()) -> bool:
+    if not (row["created_by"] == subject or _allows(row["reader_roles"], roles)):
+        return False
+    # 冻结窗口内进化侧不得消费该批次（历史/详情/流共用此判定）；解冻后按授权恢复可读。
+    # 缺 window_key 的滚动运行无法归因到批次，与 DB 投影视图一样按 fail-closed 处理。
+    if "evolution" in roles and row.get("set_key") == "rolling":
+        window = row.get("window_key")
+        return window is not None and window not in frozen
+    return True
 
 
 def _allows(roles: Sequence[str] | None, wanted: Sequence[str]) -> bool:
@@ -606,7 +775,7 @@ def _run_id(option_id: str, subject: str) -> str:
     return f"er-{digest[:12]}"
 
 
-def _missing_run(run_id: str, option: dict[str, Any], snapshot_version: str) -> dict[str, Any]:
+def _missing_run(run_id: str, option: dict[str, Any], anchor: dict[str, Any]) -> dict[str, Any]:
     return _run(
         {
             "id": run_id,
@@ -615,10 +784,10 @@ def _missing_run(run_id: str, option: dict[str, Any], snapshot_version: str) -> 
             "status": "queued",
             "progress_completed": 0,
             "progress_total": option["question_count"] * len(option["seeds"]),
-            "snapshot_version": snapshot_version,
+            "snapshot_version": anchor["snapshot_id"],
             "dataset_version": option["dataset_version"],
-            "evaluation_version": "eval-v1",
-            "model_version": "M_demo",
+            "evaluation_version": anchor["evaluation_version"],
+            "model_version": anchor["model_version"],
             "seeds": option["seeds"],
             "summary": None,
             "error": None,
@@ -719,6 +888,10 @@ class EvaluationWorkerLedger:
 
         connection = _connect(self.settings.database_url)
         connection.row_factory = dict_row
+        # Worker 常驻复用这条连接，而 SnapshotData 只做读取。不打开 autocommit 的话，每次
+        # SELECT 之后连接都停在 idle in transaction 上，把 snapshot 的 ACCESS SHARE 锁一直
+        # 攥着，后续 eval-bootstrap 重建快照会被它无限期堵住。
+        connection.autocommit = True
         anchors = connection.execute(
             """
             SELECT release_bundle_id, ontology_version, harness_version, model_version,
@@ -731,6 +904,14 @@ class EvaluationWorkerLedger:
         data = SnapshotData(connection=connection)
         return data, dict(anchors or {})
 
+    def snapshot_head(self) -> dict[str, Any] | None:
+        """The newest materialized snapshot row: the batch the worker may actually read."""
+        rows = _rows(
+            self.settings.database_url,
+            "SELECT snapshot_id, fingerprint FROM snapshot.meta ORDER BY built_at DESC LIMIT 1",
+        )
+        return rows[0] if rows else None
+
     def claim(self) -> dict[str, Any] | None:
         """Take the oldest queued run exactly once, even with several workers attached."""
         with _dict_connect(self.settings.database_url) as connection:
@@ -738,7 +919,7 @@ class EvaluationWorkerLedger:
                 """
                 SELECT run.id, run.option_id, run.snapshot_version, run.dataset_version,
                        run.evaluation_version, run.model_version, run.seeds, run.progress_total,
-                       option.set_key, option.dataset_version AS option_dataset
+                       run.window_key, option.set_key, option.dataset_version AS option_dataset
                 FROM app.evaluation_run run
                 JOIN app.evaluation_option option ON option.id = run.option_id
                 WHERE run.status = 'queued'
@@ -915,6 +1096,7 @@ class InMemoryLedger:
     items: list[dict[str, Any]] = field(default_factory=list)
     traces: list[dict[str, Any]] = field(default_factory=list)
     baselines: list[dict[str, Any]] = field(default_factory=list)
+    clock: datetime | None = None
     _counter: int = 0
 
     def options(self, roles: Sequence[str]) -> list[dict[str, Any]]:
@@ -927,9 +1109,20 @@ class InMemoryLedger:
     def option(self, option_id: str) -> dict[str, Any] | None:
         return next((row for row in self.asset.options if row["id"] == option_id), None)
 
+    def _now(self) -> datetime:
+        return self.clock or datetime.now(timezone.utc)
+
+    def _frozen_windows(self) -> set[str]:
+        return frozen_window_keys(self.asset.freeze_windows, self._now())
+
     def submit(self, option: dict[str, Any], identity_roles: Sequence[str], subject: str) -> dict[str, Any]:
         self._counter += 1
         run_id = f"er-mem-{self._counter:04d}"
+        window_key = None
+        if option["set_key"] == "rolling":
+            window_key = closed_rolling_window(self._now())
+            if window_key is None:
+                raise RollingBatchUnavailable("当前时钟之前没有已闭合的滚动批次")
         self.run_rows[run_id] = {
             "id": run_id,
             "option_id": option["id"],
@@ -942,6 +1135,7 @@ class InMemoryLedger:
             "evaluation_version": self.asset.evaluation_version,
             "model_version": self.asset.model_version,
             "seeds": list(option["seeds"]),
+            "window_key": window_key,
             "summary": None,
             "error": None,
             "reader_roles": option["reader_roles"],
@@ -951,13 +1145,31 @@ class InMemoryLedger:
 
     def runs(self, roles: Sequence[str], subject: str, limit: int = 20) -> list[dict[str, Any]]:
         ordered = sorted(self.run_rows.values(), key=lambda row: row["id"], reverse=True)
-        return [_run(row, roles, subject) for row in ordered if _may_read(row, roles, subject)][:limit]
+        frozen = self._frozen_windows()
+        return [_run(row, roles, subject) for row in ordered if _may_read(row, roles, subject, frozen)][:limit]
 
     def run(self, run_id: str, roles: Sequence[str], subject: str) -> dict[str, Any] | None:
         row = self.run_rows.get(run_id)
-        if row is None or not _may_read(row, roles, subject):
+        if row is None or not _may_read(row, roles, subject, self._frozen_windows()):
             return None
         return _run(row, roles, subject)
+
+    def dataset_version(self, dataset_version: str) -> dict[str, Any] | None:
+        if dataset_version != self.asset.dataset_version:
+            return None
+        return {
+            "dataset_version": self.asset.dataset_version,
+            "snapshot_id": self.asset.snapshot_id,
+            "evaluation_version": self.asset.evaluation_version,
+            "model_version": self.asset.model_version,
+            "dataset_hash": self.asset.dataset_hash,
+            "question_counts": self.asset.counts(),
+            "generator_version": self.asset.generator_version,
+            "seed": self.asset.seed,
+        }
+
+    def snapshot_head(self) -> dict[str, Any] | None:
+        return {"snapshot_id": self.asset.snapshot_id, "fingerprint": self.asset.snapshot_fingerprint}
 
     def claim(self) -> dict[str, Any] | None:
         for row in self.run_rows.values():
@@ -971,6 +1183,7 @@ class InMemoryLedger:
                     "evaluation_version": row["evaluation_version"],
                     "model_version": row["model_version"],
                     "snapshot_version": row["snapshot_version"],
+                    "window_key": row.get("window_key"),
                     "seeds": list(row["seeds"]),
                     "progress_total": row["progress_total"],
                 }

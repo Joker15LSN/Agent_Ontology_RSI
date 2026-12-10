@@ -34,7 +34,12 @@ from .contracts import (
     RunRequest,
     Trajectory,
 )
-from .evaluation.ledger import EVAL_RUN_EVENT, AppEvaluationLedger
+from .evaluation.ledger import (
+    EVAL_RUN_EVENT,
+    AppEvaluationLedger,
+    EvalAnchorUnavailable,
+    RollingBatchUnavailable,
+)
 from .experience import corpus_path, read_experience
 from .harness import RunHarness
 from .identity import Identity, authenticate
@@ -123,7 +128,13 @@ def evaluation_submit(request: Request, payload: EvaluationRunSubmit) -> Evaluat
         raise HTTPException(status_code=404, detail=f"unknown option {payload.option_id!r}")
     if not identity.may(option["allowed_roles"]):
         raise HTTPException(status_code=403, detail=f"角色 {identity.role} 无权发起 {option['id']}")
-    return EvaluationRun.model_validate(ledger.submit(option, [identity.role], identity.subject))
+    try:
+        submitted = ledger.submit(option, [identity.role], identity.subject)
+    except EvalAnchorUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except RollingBatchUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return EvaluationRun.model_validate(submitted)
 
 
 @app.get("/api/evaluations/runs", response_model=list[EvaluationRun])

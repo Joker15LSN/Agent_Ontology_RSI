@@ -78,10 +78,13 @@ docker compose -p $P run -T --rm --no-deps eval-worker .venv/bin/ontology-rsi ev
 docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-smoke
 docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-full
 docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-security
+ONTOLOGY_DEMO_CLOCK=2026-12-08T12:00:00Z docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-rolling
 docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-report <run_id>
 ```
 
-预期可见结果：`eval-verify` 输出 `"passed": true`，含快照指纹（`stored_fingerprint` 与 `recomputed_fingerprint` 相等）、`read_only.denied: true`、各集合题数与 `isolation_leaks: []`；`eval-freeze --at` 按给定时刻返回 `frozen_now`／`open_now`（2026-12-08T12:00Z 落在 2026-W49 冻结窗内，`--at` 换成 12-05 或 12-10T19:20 分别给出窗口前／后）；`eval-smoke` 12 题、`eval-full` 1662 项（554×3 种子）、`eval-security` 120 项，均返回 `status: succeeded` 与一份汇总。基线口径见 [docs/architecture.md](docs/architecture.md)：`eval-full` 记 `pass_rate_stddev_pp: 0.9`、`within_two_pp: true`、`stddev_definition` 说明标准差取法，`eval-security` 记 `security_redline: "pass"`。不带 `--wait` 的等价写法是 `eval-smoke --no-wait`，随后由 `eval-worker` 容器（`docker compose -p $P logs -f eval-worker`）推进状态。
+预期可见结果：`eval-verify` 输出 `"passed": true`，含快照指纹（`stored_fingerprint` 与 `recomputed_fingerprint` 相等）、`read_only.denied: true`、各集合题数与 `isolation_leaks: []`；`overlap.overlap` 每项为 0（`smoke/self`、`core/self`、`dev/self`、`blind/self`、`security/self`、`rolling@<周>/self` 与固定集两两跨集），这是题库侧重复构造的核验入口；`anchors.registration_coherent: true` 且 `recent_runs` 里 `ds-iter2-v2` 的运行 `matches_registration`／`matches_snapshot_head` 皆为 `true`（补修前的 `ds-iter2-v1` 运行标为 `legacy`，不参与判定），这是版本锚点的对照入口；`evolution_base_denied: true` 与 `evolution_view_readable: true` 表示进化身份只能走 `app.evaluation_run_authorized` 投影视图。`eval-freeze --at` 按给定时刻返回 `frozen_now`／`open_now`（2026-12-08T12:00Z 落在 2026-W49 冻结窗内，`--at` 换成 12-05 或 12-10T19:20 分别给出窗口前／后）；`eval-rolling` 用同一个注入时钟解析已闭合批次并把 `window_key` 钉在运行行上，冻结窗内进化侧读不到该批，`eval-smoke` 12 题、`eval-full` 1662 项（554×3 种子）、`eval-security` 120 项，均返回 `status: succeeded` 与一份汇总。基线口径见 [docs/architecture.md](docs/architecture.md)：`eval-full` 记 `pass_rate_stddev_pp: 0.9`、`within_two_pp: true`、`stddev_definition` 说明标准差取法，`eval-security` 记 `security_redline: "pass"`。不带 `--wait` 的等价写法是 `eval-smoke --no-wait`，随后由 `eval-worker` 容器（`docker compose -p $P logs -f eval-worker`）推进状态。
+
+`api` 与 `eval-worker` 共用 `ONTOLOGY_DEMO_CLOCK`：前者把它注入滚动批次解析与进化侧冻结门控的真实读路径，后者用它复现同一判定。旧数据卷（补修前建的）需要重放一次性任务才能拿到新列、投影视图与 v2 题库，`docker compose -p $P run -T --rm migrate && docker compose -p $P run -T --rm eval-bootstrap` 即可，二者幂等；重放前先 `stop eval-worker`，避免常驻读取堵住快照重建。
 
 `ontology-rsi verify-eval` 在 `ONTOLOGY_STORE=memory` 下跑同一条判分链，不接数据库：期望 `passed: true`、`rebuilt_truths: 674`、`rebuild_errors: []`、`annotations_missing: []`、`truth_preview_stored: false`、八个维度齐备。
 

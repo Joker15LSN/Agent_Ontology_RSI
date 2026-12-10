@@ -26,8 +26,12 @@ from .contracts import (
 from .evaluation.assets import ANNOTATION_FIELDS, build_bundle, registered_apis
 from .evaluation.ledger import (
     AppEvaluationLedger,
+    EvalAnchorUnavailable,
     EvaluationWorkerLedger,
     InMemoryLedger,
+    RollingBatchUnavailable,
+    anchor_report,
+    fixed_overlap,
     freeze_status,
     stored_oracle,
     isolation_probe,
@@ -98,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     full.add_argument("--no-wait", action="store_true")
     security = commands.add_parser("eval-security", help="Submit the security regression and wait.")
     security.add_argument("--no-wait", action="store_true")
+    rolling = commands.add_parser(
+        "eval-rolling",
+        help="Submit the rolling batch replay under the injected clock and wait.",
+    )
+    rolling.add_argument("--no-wait", action="store_true")
     worker = commands.add_parser("eval-worker", help="Claim queued evaluation runs as the isolated worker role.")
     worker.add_argument("--once", action="store_true", help="Drain the queue and exit.")
     report = commands.add_parser("eval-report", help="Print one run's aggregate and eight-dimension baseline.")
@@ -147,11 +156,12 @@ def main(argv: list[str] | None = None) -> int:
         return _echo(freeze_status(settings, moment))
     if args.command == "eval-report":
         return _eval_report(settings, args.run_id, args.role)
-    if args.command in {"eval-smoke", "eval-full", "eval-security"}:
+    if args.command in {"eval-smoke", "eval-full", "eval-security", "eval-rolling"}:
         option = {
             "eval-smoke": "opt-smoke",
             "eval-full": "opt-full-554",
             "eval-security": "opt-security",
+            "eval-rolling": "opt-rolling",
         }[args.command]
         return _eval_submit(settings, option, wait=not args.no_wait)
     if args.command == "eval-worker":
@@ -391,7 +401,11 @@ def _eval_submit(settings: Settings, option_id: str, *, wait: bool) -> int:
     if not identity.may(option["allowed_roles"]):
         print(f"role {identity.role} may not start {option_id}", file=sys.stderr)
         return 2
-    run = ledger.submit(option, [identity.role], identity.subject)
+    try:
+        run = ledger.submit(option, [identity.role], identity.subject)
+    except (EvalAnchorUnavailable, RollingBatchUnavailable) as error:
+        print(f"{type(error).__name__}: {error}", file=sys.stderr)
+        return 2
     if not wait:
         return _echo(run)
     deadline = time.monotonic() + EVAL_TIMEOUT_SECONDS
@@ -438,12 +452,22 @@ def _eval_verify(settings: Settings) -> int:
         "update_run_status",
         "delete_run",
     }
+    # demo_evolution 的宽表运行面与投影视图是本轮补修的核心断言。
+    guarded_by_role = {
+        "demo_app": guarded,
+        "demo_evolution": guarded | {"app.evaluation_run"},
+    }
     leaks = [
         f"{role}.{table}"
         for role, probes in isolation.items()
         for table, verdict in probes.items()
-        if table in guarded and verdict in {"READABLE", "WRITABLE"}
+        if table in guarded_by_role.get(role, guarded) and verdict in {"READABLE", "WRITABLE"}
     ]
+    overlap = fixed_overlap(settings)
+    anchors = anchor_report(settings)
+    evolution = isolation.get("demo_evolution", {})
+    base_denied = str(evolution.get("app.evaluation_run", "")).startswith("DENIED")
+    view_readable = str(evolution.get("app.evaluation_run_authorized", "")).startswith("READABLE")
     passed = bool(
         snapshot["fingerprint_matches"]
         and snapshot["read_only"]["denied"]
@@ -452,12 +476,21 @@ def _eval_verify(settings: Settings) -> int:
         and snapshot["question_counts"].get("blind") == 154
         and snapshot["question_counts"].get("security", 0) >= 100
         and not leaks
+        and not any(count for count in overlap["overlap"].values())
+        and base_denied
+        and view_readable
+        and anchors["registration_coherent"]
+        and anchors["all_runs_aligned"]
     )
     return _echo(
         {
             "snapshot": snapshot,
             "isolation": isolation,
             "isolation_leaks": leaks,
+            "overlap": overlap,
+            "anchors": anchors,
+            "evolution_base_denied": base_denied,
+            "evolution_view_readable": view_readable,
             "passed": passed,
         },
         exit_code=0 if passed else 2,
@@ -506,10 +539,21 @@ def _verify_eval() -> dict[str, Any]:
         row["question_id"] for row in asset.questions if any(not row.get(name) for name in ANNOTATION_FIELDS)
     ]
     counts = asset.counts()
+    overlaps = asset.fixed_overlaps()
     dimensions = {row["dimension"] for row in (smoke.get("baseline") or [])}
     checks = {
         "counts": counts,
         "fixed_total": counts["core"] + counts["dev"] + counts["blind"],
+        "fixed_overlaps": {key: value for key, value in overlaps.items() if value},
+        "versions": {
+            "dataset_version": asset.dataset_version,
+            "generator_version": asset.generator_version,
+            "snapshot_id": asset.snapshot_id,
+            "evaluation_version": asset.evaluation_version,
+            "model_version": asset.model_version,
+            "seed": asset.seed,
+            "dataset_hash": asset.dataset_hash,
+        },
         "registered_apis": [row["name"] for row in registered_apis()],
         "smoke_items": smoke.get("items", 0),
         "smoke_status": smoke.get("status"),
@@ -526,6 +570,7 @@ def _verify_eval() -> dict[str, Any]:
     }
     checks["passed"] = bool(
         checks["fixed_total"] == 554
+        and not checks["fixed_overlaps"]
         and counts["security"] >= 100
         and counts["rolling"] >= 36
         and smoke.get("items") == counts["smoke"]
