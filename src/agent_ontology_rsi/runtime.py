@@ -17,8 +17,10 @@ DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
 # ``D_demo``／``E_demo``，评测回放绑定冻结快照与题库版本，互不覆盖。
-EVAL_DATASET_VERSION = "ds-iter2-v1"
-EVAL_ASSETS_VERSION = "eval-assets-v1"
+# ds-iter2-v2 重造了固定集：五个 family 改为独立输入叉乘枚举，
+# smoke/core/dev/blind 的题干两两互异（快照事实与 D_iter2_20261211 不变）。
+EVAL_DATASET_VERSION = "ds-iter2-v2"
+EVAL_ASSETS_VERSION = "eval-assets-v2"
 EVALUATION_VERSION = "eval-v1"
 EVAL_MODEL_VERSION = "M_demo"
 EVAL_SNAPSHOT_ID = "D_iter2_20261211"

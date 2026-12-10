@@ -20,7 +20,7 @@ from typing import Any, Sequence
 
 from ..runtime import Settings
 from .assets import DOMAIN_LABELS, evaluate_expr, read_spec, registered_apis, spec_terms
-from .ledger import summary_from_parts
+from .ledger import EvalAnchorUnavailable, summary_from_parts
 from .replay import EvaluationReplay, SnapshotData, active_deviations
 
 STABLE_SPREAD_PP = 2.0
@@ -488,9 +488,40 @@ class ReplayWorker:
     engine: EvaluationReplay | None = None
     data: SnapshotData | None = None
 
+    def _verify_anchors(self, run: dict[str, Any]) -> None:
+        """运行、题库登记与快照头必须同锚：对不上就失败，不回退到最新数据。"""
+        registration = self.ledger.dataset_version(run["dataset_version"])
+        if registration is None:
+            raise EvalAnchorUnavailable(f"题库版本 {run['dataset_version']} 未登记锚点")
+        mismatches = [
+            f"{name}: run={run_value} 登记={registration[key]}"
+            for name, key, run_value in (
+                ("snapshot", "snapshot_id", run["snapshot_version"]),
+                ("evaluation", "evaluation_version", run["evaluation_version"]),
+                ("model", "model_version", run["model_version"]),
+            )
+            if registration[key] != run_value
+        ]
+        head = self.ledger.snapshot_head() if hasattr(self.ledger, "snapshot_head") else None
+        if head and head["snapshot_id"] != run["snapshot_version"]:
+            mismatches.append(f"snapshot: run={run['snapshot_version']} 快照头={head['snapshot_id']}")
+        if mismatches:
+            raise EvalAnchorUnavailable("执行锚点不一致 · " + " · ".join(mismatches))
+
     def _ensure_engine(self, run: dict[str, Any]) -> EvaluationReplay:
-        if self.engine is not None:
+        # 包络锚点一律来自运行行（提交时由题库登记解析）：release_bundle 只补 D01 的
+        # harness/tool-registry 字段，不得再决定 data_snapshot/evaluation_version。
+        anchors = {
+            "snapshot_id": run["snapshot_version"],
+            "data_snapshot": run["snapshot_version"],
+            "evaluation_version": run["evaluation_version"],
+            "model_version": run["model_version"],
+            "dataset_version": run["dataset_version"],
+        }
+        if self.engine is not None and all(self.engine.bundle.get(key) == value for key, value in anchors.items()):
             return self.engine
+        if self.engine is not None:
+            self.close()
         asset = getattr(self.ledger, "asset", None)
         if asset is not None:
             data = SnapshotData(
@@ -501,18 +532,11 @@ class ReplayWorker:
                 identities=asset.identities,
                 scope_blocks=asset.scope_blocks,
             )
-            anchors = {
-                "snapshot_id": asset.snapshot_id,
-                "model_version": asset.model_version,
-                "evaluation_version": asset.evaluation_version,
-            }
+            release: dict[str, Any] = {}
         else:
-            data, anchors = self.ledger.snapshot()
+            data, release = self.ledger.snapshot()
         self.data = data
-        bundle = dict(anchors)
-        bundle["dataset_version"] = run["dataset_version"]
-        bundle.setdefault("snapshot_id", run["snapshot_version"])
-        self.engine = EvaluationReplay(self.settings, data, bundle)
+        self.engine = EvaluationReplay(self.settings, data, {**release, **anchors})
         return self.engine
 
     def close(self) -> None:
@@ -536,14 +560,13 @@ class ReplayWorker:
     async def _process(self, run: dict[str, Any]) -> dict[str, Any]:
         run_id = run["id"]
         set_key = run["set_key"]
-        questions = self.ledger.questions(run["dataset_version"], set_key)
-        window = None
-        if set_key == _ROLLING_SET:
-            windows = sorted({row.get("window_key") for row in questions if row.get("window_key")})
-            if not windows:
-                raise OracleUnavailable("滚动集没有可用批次")
-            window = windows[-1]
-            questions = [row for row in questions if row.get("window_key") == window]
+        self._verify_anchors(run)
+        window = run.get("window_key")
+        if set_key == _ROLLING_SET and not window:
+            raise EvalAnchorUnavailable("滚动运行缺少 window_key，拒绝猜测批次")
+        questions = self.ledger.questions(run["dataset_version"], set_key, window if set_key == _ROLLING_SET else None)
+        if set_key == _ROLLING_SET and not questions:
+            raise EvalAnchorUnavailable(f"滚动批次 {window} 没有题目")
         seeds = [int(seed) for seed in run["seeds"]] or [self.settings.seed]
         total = len(questions) * len(seeds)
         engine = self._ensure_engine(run)

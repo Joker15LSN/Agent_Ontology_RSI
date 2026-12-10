@@ -99,6 +99,8 @@ services:
       DATABASE_URL: *api-db-url
       ONTOLOGY_APP_DATABASE_URL: *api-db-url
       ONTOLOGY_STORE: postgres
+      # 演示时钟注入真实读路径（滚动批次解析与进化侧冻结门控），与 eval-worker 同源。
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
       ONTOLOGY_OBSERVABILITY: ${ONTOLOGY_OBSERVABILITY:-off}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
       TEMPO_URL: http://tempo:3200
