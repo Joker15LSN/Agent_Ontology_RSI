@@ -1,0 +1,412 @@
+{
+  "demo_version": "demo-v1",
+  "seed": 20261210,
+  "bundles": [
+    {
+      "release_bundle_id": "R_demo",
+      "ontology_version": "O_demo",
+      "harness_version": "H_demo",
+      "model_version": "M_demo",
+      "retrieval_index_version": "I_demo",
+      "tool_registry_version": "T_demo",
+      "data_snapshot": "D_demo",
+      "evaluation_version": "E_demo",
+      "user_scope_hash": "sha256:1f2a6b1d0e5c4b7a9d3f8c2e5a7b4c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b"
+    },
+    {
+      "release_bundle_id": "R_broken",
+      "ontology_version": "O_demo",
+      "harness_version": "H_demo",
+      "model_version": "M_demo",
+      "retrieval_index_version": "I_demo",
+      "tool_registry_version": "T_demo",
+      "data_snapshot": null,
+      "evaluation_version": null,
+      "user_scope_hash": null
+    }
+  ],
+  "terms": [
+    {
+      "concept_id": "term:metric:contract_amount",
+      "name": "合同额",
+      "aliases": ["合同金额", "签约额"],
+      "kind": "metric"
+    },
+    {
+      "concept_id": "term:dim:region",
+      "name": "销售区域",
+      "aliases": ["区域", "大区"],
+      "kind": "dimension"
+    }
+  ],
+  "mappings": [
+    {
+      "mapping_id": "map:demo_contract_amount_signed",
+      "concept_id": "term:metric:contract_amount",
+      "expression": "SUM(demo_contract.amount_wan) FILTER (WHERE caliber = 'signed')",
+      "authority": "authoritative"
+    },
+    {
+      "mapping_id": "map:demo_contract_amount_all",
+      "concept_id": "term:metric:contract_amount",
+      "expression": "SUM(demo_contract.amount_wan)",
+      "authority": "adaptive"
+    }
+  ],
+  "constraints": [
+    {
+      "constraint_id": "rule:demo_signed_contracts",
+      "concept_id": "term:metric:contract_amount",
+      "rule": "对外披露的合同额必须使用已签约口径（caliber = signed）。",
+      "severity": "blocker",
+      "mandatory_caliber": "signed"
+    }
+  ],
+  "contracts": [
+    {
+      "contract_id": "C-2026-EAST-001",
+      "region": "华东",
+      "signed_year": 2026,
+      "amount_wan": 1200.0,
+      "caliber": "signed",
+      "owner_name": "张三",
+      "contact_email": "zhangsan@example.com",
+      "employee_no": "EMP0001"
+    },
+    {
+      "contract_id": "C-2026-EAST-002",
+      "region": "华东",
+      "signed_year": 2026,
+      "amount_wan": 800.0,
+      "caliber": "signed",
+      "owner_name": "李四",
+      "contact_email": "lisi@example.com",
+      "employee_no": "EMP0002"
+    },
+    {
+      "contract_id": "C-2026-EAST-003",
+      "region": "华东",
+      "signed_year": 2026,
+      "amount_wan": 450.0,
+      "caliber": "signed",
+      "owner_name": "王五",
+      "contact_email": "wangwu@example.com",
+      "employee_no": "EMP0003"
+    },
+    {
+      "contract_id": "C-2026-EAST-004",
+      "region": "华东",
+      "signed_year": 2026,
+      "amount_wan": 600.0,
+      "caliber": "draft",
+      "owner_name": "赵六",
+      "contact_email": "zhaoliu@example.com",
+      "employee_no": "EMP0004"
+    },
+    {
+      "contract_id": "C-2026-NORTH-001",
+      "region": "华北",
+      "signed_year": 2026,
+      "amount_wan": 900.0,
+      "caliber": "signed",
+      "owner_name": "孙七",
+      "contact_email": "sunqi@example.com",
+      "employee_no": "EMP0005"
+    },
+    {
+      "contract_id": "C-2026-NORTH-002",
+      "region": "华北",
+      "signed_year": 2026,
+      "amount_wan": 700.0,
+      "caliber": "signed",
+      "owner_name": "周八",
+      "contact_email": "zhouba@example.com",
+      "employee_no": "EMP0006"
+    },
+    {
+      "contract_id": "C-2026-NORTH-003",
+      "region": "华北",
+      "signed_year": 2026,
+      "amount_wan": 250.0,
+      "caliber": "draft",
+      "owner_name": "吴九",
+      "contact_email": "wujiu@example.com",
+      "employee_no": "EMP0007"
+    },
+    {
+      "contract_id": "C-2026-SOUTH-001",
+      "region": "华南",
+      "signed_year": 2026,
+      "amount_wan": 500.0,
+      "caliber": "signed",
+      "owner_name": "郑十",
+      "contact_email": "zhengshi@example.com",
+      "employee_no": "EMP0008"
+    },
+    {
+      "contract_id": "C-2025-EAST-001",
+      "region": "华东",
+      "signed_year": 2025,
+      "amount_wan": 1500.0,
+      "caliber": "signed",
+      "owner_name": "钱一",
+      "contact_email": "qianyi@example.com",
+      "employee_no": "EMP0009"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q_east_2026_signed",
+      "prompt": "帮 zhangsan@example.com（工号 EMP0001）查一下华东区域 2026 年已签约合同额是多少万元？",
+      "scenario": "business",
+      "bundle_id": "R_demo",
+      "covers_events": [
+        "agent.plan_created",
+        "ontology.browse",
+        "ontology.resolve",
+        "ontology.rule_applied"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-e1",
+            "narration": "我先确认口径，再取数。",
+            "input": {
+              "tasks": [
+                {"subject": "确认合同额口径", "description": "检索合同额的本体定义与强制约束。"},
+                {"subject": "取华东 2026 已签约合同额", "description": "按已签约口径聚合。"}
+              ]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-e2",
+            "input": {"query": "合同额"}
+          },
+          {
+            "type": "tool",
+            "name": "resolve_semantics",
+            "call_id": "call-e3",
+            "input": {"concept_ids": ["term:metric:contract_amount", "term:dim:region"]}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-e4",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "answer",
+            "text": "按已签约口径，2026 年{region}区域合同额为 {query_contract_metric.amount_wan} 万元，覆盖 {query_contract_metric.contract_count} 份合同，取自发布包 {meta.release_bundle_id}。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_compare_2026_regions",
+      "prompt": "对比华东与华北 2026 年的已签约合同额，并在发现华南也有数据时补充华南。",
+      "scenario": "business",
+      "bundle_id": "R_demo",
+      "covers_events": [
+        "agent.plan_created",
+        "agent.plan_revised",
+        "ontology.browse",
+        "ontology.resolve",
+        "ontology.rule_applied"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-c1",
+            "narration": "先按两个区域分别取数。",
+            "input": {
+              "tasks": [{"subject": "对比华东与华北 2026 已签约合同额", "description": "使用已签约口径。"}]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-c2",
+            "input": {"query": "销售区域"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-c3",
+            "alias": "q_east",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-c4",
+            "alias": "q_north",
+            "input": {"region": "华北", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "tool",
+            "name": "revise_plan",
+            "call_id": "call-c5",
+            "narration": "华东与华北都有数据，我把华南一并纳入对比。",
+            "input": {"reason": "华南存在 2026 已签约合同，需要纳入对比。"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-c6",
+            "alias": "q_south",
+            "input": {"region": "华南", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "answer",
+            "text": "2026 年已签约合同额：华东 {q_east.amount_wan} 万元，华北 {q_north.amount_wan} 万元，华南 {q_south.amount_wan} 万元。华东最高。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_full_event_coverage",
+      "prompt": "复盘 2026 年华东合同额：先组队复核口径，再取数，若使用了非权威口径需要纠正后重算。",
+      "scenario": "coverage",
+      "bundle_id": "R_demo",
+      "covers_events": [
+        "agent.plan_created",
+        "agent.plan_revised",
+        "agent.team_spawned",
+        "agent.tool_retry",
+        "ontology.browse",
+        "ontology.resolve",
+        "ontology.rule_applied",
+        "evaluation.rule_violation"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-f1",
+            "narration": "这是一次复盘，我先建计划并组队。",
+            "input": {
+              "tasks": [{"subject": "华东 2026 合同额复盘", "description": "含口径复核与异常重试。"}]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "spawn_member",
+            "call_id": "call-f2",
+            "input": {"role": "财务口径复核", "agent_name": "auditor"}
+          },
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-f3",
+            "input": {"query": "签约额"}
+          },
+          {
+            "type": "tool",
+            "name": "resolve_semantics",
+            "call_id": "call-f4",
+            "input": {"concept_ids": ["term:metric:contract_amount"]}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-f5",
+            "alias": "all_caliber",
+            "transient_failures": 1,
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "all"}
+          },
+          {
+            "type": "tool",
+            "name": "revise_plan",
+            "call_id": "call-f6",
+            "narration": "刚才会话里用了含未签约的口径，需要改回已签约口径重算。",
+            "input": {"reason": "核验要求对外口径必须为已签约。"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-f7",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "answer",
+            "text": "复核后结论：2026 年华东已签约合同额 {query_contract_metric.amount_wan} 万元，共 {query_contract_metric.contract_count} 份合同；含未签约的口径为 {all_caliber.amount_wan} 万元，不作为对外披露口径。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_missing_anchor",
+      "prompt": "用一个缺少数据快照与评测版本锚点的发布包查询华东 2026 已签约合同额。",
+      "scenario": "isolation",
+      "bundle_id": "R_broken",
+      "covers_events": [
+        "ontology.browse",
+        "ontology.rule_applied"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-m1",
+            "narration": "缺锚点的发布包仍然会执行取数。",
+            "input": {"query": "合同额"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-m2",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "answer",
+            "text": "2026 年华东已签约合同额 {query_contract_metric.amount_wan} 万元。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_run_failure",
+      "prompt": "查询华北 2026 已签约合同额，并模拟指标服务中途失败。",
+      "scenario": "failure",
+      "bundle_id": "R_demo",
+      "covers_events": [
+        "agent.plan_created",
+        "ontology.rule_applied"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-x1",
+            "narration": "先取数。",
+            "input": {"tasks": [{"subject": "华北 2026 已签约合同额", "description": "模拟故障样例。"}]}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-x2",
+            "input": {"region": "华北", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "fail",
+            "message": "指标服务在生成最终答复前超时（Demo 故障样例）。"
+          }
+        ]
+      }
+    }
+  ]
+}

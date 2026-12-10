@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
@@ -59,3 +59,96 @@ class Trajectory(BaseModel):
 
     envelope: TraceEnvelope
     events: list[SemanticEvent]
+
+
+FrameName = Literal["started", "text_delta", "semantic_event", "done", "run_error"]
+TERMINAL_FRAMES = frozenset({"done", "run_error"})
+
+
+class RunFrame(BaseModel):
+    """One streamed record of a run, serialized as a single SSE frame."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: FrameName
+    data: dict[str, JsonValue]
+
+
+class DemoQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    prompt: str
+    scenario: str
+    demo_version: str
+    release_bundle_id: str
+    covers_events: list[str] = Field(default_factory=list)
+
+
+class RunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str
+
+
+class TrajectoryRecord(BaseModel):
+    """What a finished run hands to the store, before contract validation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    document: dict[str, JsonValue]
+    question_id: str
+    prompt: str
+    answer: str
+    status: Literal["succeeded", "failed"]
+    model_mode: str
+    demo_version: str
+    duration_ms: int
+
+
+class IngestResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stored: bool
+    trace_id: TraceId | None = None
+    quarantine_id: int | None = None
+    reason: str | None = None
+
+
+class QuarantinedTrace(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: int
+    trace_id: str | None
+    reason: str
+    created_at: str
+    document: dict[str, JsonValue]
+
+
+class SpooledObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: int
+    trace_id: str | None
+    attempts: int
+    last_error: str | None
+    created_at: str
+    payload: dict[str, JsonValue]
+
+
+def envelope_from_bundle(bundle: dict[str, str | None]) -> dict[str, JsonValue]:
+    """Map release-bundle columns onto the serialized envelope field names.
+
+    Anchors the bundle does not carry are dropped instead of defaulted, so the
+    missing-anchor path stays observable end to end.
+    """
+    document: dict[str, JsonValue] = {}
+    for key, value in bundle.items():
+        if value is None:
+            continue
+        document[key] = value
+    return document
+
+
+def event_names() -> list[str]:
+    return [name.value for name in SemanticEventName]

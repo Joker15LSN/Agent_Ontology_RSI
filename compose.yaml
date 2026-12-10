@@ -1,5 +1,8 @@
 name: agent-ontology-rsi
 
+x-db-url: &migrate-db-url postgresql://postgres:demo_bootstrap@db:5432/ontology_demo
+x-api-db-url: &api-db-url postgresql://demo_app:demo_app@db:5432/ontology_demo
+
 services:
   db:
     image: pgvector/pgvector:0.8.7-pg17-bookworm
@@ -16,13 +19,35 @@ services:
       timeout: 3s
       retries: 15
 
-  api:
+  # 一次性迁移与幂等种子：以超级用户运行，完成后退出。
+  migrate:
     build: .
+    image: ontology-rsi-api:demo
+    command: [".venv/bin/ontology-rsi", "bootstrap"]
     environment:
-      DATABASE_URL: postgresql://demo_app:demo_app@db:5432/ontology_demo
+      DATABASE_URL: *migrate-db-url
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    image: ontology-rsi-api:demo
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: ${ONTOLOGY_OBSERVABILITY:-off}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+      TEMPO_URL: http://tempo:3200
+      DEMO_FRAME_PACING_MS: ${DEMO_FRAME_PACING_MS:-12}
+    volumes:
+      - experience:/app/data/experience
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 3s
@@ -38,5 +63,27 @@ services:
       api:
         condition: service_healthy
 
+  # docker compose --profile observability up -d --wait 启用。两个镜像为 distroless，
+  # 没有可用的健康检查二进制；观测面未就绪时导出会落补偿队列，由 replay-observations 补齐，
+  # 因此 api 不依赖它们，验收用 verify-spans 轮询 Tempo。
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.144.0
+    pull_policy: missing
+    profiles: ["observability"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./docker/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+
+  tempo:
+    image: grafana/tempo:2.7.1
+    pull_policy: missing
+    profiles: ["observability"]
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./docker/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+
 volumes:
   database:
+  experience:
+  tempo-data:

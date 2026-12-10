@@ -5,8 +5,12 @@ RUN pip install --no-cache-dir uv==0.11.7
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --extra server --no-install-project --no-managed-python
 COPY src ./src
+COPY docker ./docker
 RUN uv sync --locked --no-dev --extra server --no-editable --no-managed-python
 COPY tests ./tests
+ENV MIGRATION_DIR=/app/docker/migrations \
+    SEED_FILE=/app/docker/seed/demo-v1.json \
+    EXPERIENCE_DIR=/app/data/experience
 
 EXPOSE 8000
 CMD [".venv/bin/uvicorn", "agent_ontology_rsi.api:app", "--host", "0.0.0.0", "--port", "8000"]
