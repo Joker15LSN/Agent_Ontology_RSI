@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  describeError,
   fetchDemoQuestions,
   fetchDemoTrace,
   fetchPersistedTrace,
@@ -13,7 +12,9 @@ import {
   type Trajectory,
 } from './api';
 import { EventTimeline } from './components/EventTimeline';
+import { EvaluationWorkbench } from './components/EvaluationWorkbench';
 import { VersionAnchors } from './components/VersionAnchors';
+import { describeError } from './http';
 
 type RunStatus = 'idle' | 'submitting' | 'streaming' | 'completed' | 'failed' | 'cancelled';
 
@@ -94,6 +95,7 @@ function settleRun(state: RunState, outcome: RunOutcome): RunState {
 }
 
 export default function App() {
+  const [view, setView] = useState<'trajectory' | 'evaluation'>('trajectory');
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
   const [questionsStatus, setQuestionsStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [questionsMessage, setQuestionsMessage] = useState('');
@@ -177,9 +179,27 @@ export default function App() {
       <header>
         <h1>Agent Ontology RSI</h1>
         <p>提交服务端 Demo 问题，查看流式回复、语义事件、版本锚点与持久化轨迹。</p>
+        <nav aria-label="工作台视图">
+          <button
+            type="button"
+            aria-current={view === 'trajectory' ? 'page' : undefined}
+            onClick={() => setView('trajectory')}
+          >
+            轨迹工作台
+          </button>
+          <button
+            type="button"
+            aria-current={view === 'evaluation' ? 'page' : undefined}
+            onClick={() => setView('evaluation')}
+          >
+            评测工作台
+          </button>
+        </nav>
       </header>
 
-      <section aria-labelledby="run-heading">
+      {view === 'evaluation' && <EvaluationWorkbench />}
+
+      <section aria-labelledby="run-heading" hidden={view !== 'trajectory'}>
         <h2 id="run-heading">运行 Demo 问题</h2>
 
         {questionsStatus === 'loading' && <p role="status">正在加载 Demo 问题…</p>}
@@ -242,7 +262,7 @@ export default function App() {
       </section>
 
       {run.status !== 'idle' && (
-        <section aria-labelledby="session-heading" aria-busy={running}>
+        <section aria-labelledby="session-heading" aria-busy={running} hidden={view !== 'trajectory'}>
           <h2 id="session-heading">当前会话</h2>
           <p>问题：{submittedPrompt ?? run.questionId}</p>
 
@@ -267,7 +287,7 @@ export default function App() {
         </section>
       )}
 
-      <section aria-labelledby="stored-heading">
+      <section aria-labelledby="stored-heading" hidden={view !== 'trajectory'}>
         <h2 id="stored-heading">轨迹检索</h2>
         <form
           onSubmit={(event) => {
