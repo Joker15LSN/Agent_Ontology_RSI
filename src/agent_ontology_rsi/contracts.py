@@ -186,6 +186,97 @@ class SpooledObservation(BaseModel):
     payload: dict[str, JsonValue]
 
 
+# ---------------------------------------------------------------------------
+# 迭代 2 · 评测回放：HTTP 契约的唯一来源
+#
+# ``EvaluationRun`` 是页面、SSE 帧与 CLI 报告共用的同一个形状；服务端只往
+# ``summary`` 写授权聚合，盲测题干、oracle 与逐题结果不参与序列化。
+# ---------------------------------------------------------------------------
+
+EvaluationStatus = Literal["queued", "running", "succeeded", "failed"]
+TERMINAL_EVALUATION_STATUSES = frozenset({"succeeded", "failed"})
+
+
+class EvaluationProgress(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    completed: int = Field(ge=0)
+    total: int = Field(ge=0)
+
+
+class EvaluationVersions(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    snapshot: VersionId
+    dataset: VersionId
+    evaluation: VersionId
+    model: VersionId
+
+
+class FailureCluster(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str
+    count: int = Field(ge=0)
+
+
+class EvaluationMetric(BaseModel):
+    """One cell of the §5.4 eight-dimension matrix; ``value`` stays null if untested."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dimension: str
+    label: str
+    value: float | None
+    unit: str
+
+
+class EvaluationSummary(BaseModel):
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    pass_rate: float = Field(ge=0.0, le=1.0)
+    duration_ms: int = Field(ge=0)
+    pass_rate_stddev_pp: float | None = Field(default=None, ge=0.0)
+    failure_clusters: list[FailureCluster] = Field(default_factory=list)
+    metrics: list[EvaluationMetric] = Field(default_factory=list)
+
+
+class EvaluationRun(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    option_id: str
+    status: EvaluationStatus
+    progress: EvaluationProgress
+    versions: EvaluationVersions
+    seeds: list[int]
+    summary: EvaluationSummary | None = None
+    error: str | None = None
+
+
+class EvaluationOption(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    label: str
+    mode: Literal["smoke", "full"]
+    question_count: int = Field(ge=0)
+
+
+class EvaluationOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    identity: dict[str, str]
+    can_start: bool
+    options: list[EvaluationOption]
+
+
+class EvaluationRunSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    option_id: str
+
+
 def envelope_from_bundle(bundle: dict[str, str | None]) -> dict[str, JsonValue]:
     """Map release-bundle columns onto the serialized envelope field names.
 

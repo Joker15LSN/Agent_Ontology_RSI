@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,22 @@ PROJECT_ROOT = PACKAGE_ROOT.parents[1]
 DEFAULT_MIGRATION_DIR = PROJECT_ROOT / "docker" / "migrations"
 DEFAULT_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "demo-v1.json"
 DEMO_VERSION = "demo-v1"
+
+# 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
+# ``D_demo``／``E_demo``，评测回放绑定冻结快照与题库版本，互不覆盖。
+EVAL_DATASET_VERSION = "ds-iter2-v1"
+EVAL_ASSETS_VERSION = "eval-assets-v1"
+EVALUATION_VERSION = "eval-v1"
+EVAL_MODEL_VERSION = "M_demo"
+EVAL_SNAPSHOT_ID = "D_iter2_20261211"
+EVAL_SEED = 20261211
+
+# Demo 凭据是本机隔离资产：签发用的密钥与有效期都写在 README，便于独立复验。
+DEMO_SECRET = "ontology-rsi-demo-bearer-secret"
+DEMO_TOKEN_IAT = 1796947200  # 2026-12-11T00:00:00Z，固定值使文档里的令牌可复现
+DEMO_TOKEN_TTL_DAYS = 180
+DEMO_APP_DATABASE_URL = "postgresql://demo_app:demo_app@db:5432/ontology_demo"
+DEMO_EVOLUTION_DATABASE_URL = "postgresql://demo_evolution:demo_evolution@db:5432/ontology_demo"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -35,7 +52,14 @@ class Settings:
     langfuse_host: str = ""
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
-    seed: int = 20261211
+    seed: int = EVAL_SEED
+    demo_secret: str = DEMO_SECRET
+    demo_token_iat: int = DEMO_TOKEN_IAT
+    demo_token_ttl_days: int = DEMO_TOKEN_TTL_DAYS
+    app_database_url: str = DEMO_APP_DATABASE_URL
+    evolution_database_url: str = DEMO_EVOLUTION_DATABASE_URL
+    snapshot_id: str = EVAL_SNAPSHOT_ID
+    demo_clock: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -59,6 +83,17 @@ class Settings:
             langfuse_host=_env("LANGFUSE_HOST"),
             langfuse_public_key=_env("LANGFUSE_PUBLIC_KEY"),
             langfuse_secret_key=_env("LANGFUSE_SECRET_KEY"),
+            # 评测侧配置：种子与快照锚点决定题库能否复现，容器身份决定能读到什么。
+            seed=int(_env("EVAL_SEED", str(EVAL_SEED))),
+            demo_secret=_env("ONTOLOGY_DEMO_SECRET", DEMO_SECRET),
+            demo_token_ttl_days=int(_env("DEMO_TOKEN_TTL_DAYS", str(DEMO_TOKEN_TTL_DAYS))),
+            app_database_url=_env("ONTOLOGY_APP_DATABASE_URL", DEMO_APP_DATABASE_URL),
+            evolution_database_url=_env(
+                "ONTOLOGY_EVOLUTION_DATABASE_URL",
+                DEMO_EVOLUTION_DATABASE_URL,
+            ),
+            snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),
+            demo_clock=_env("ONTOLOGY_DEMO_CLOCK"),
         )
 
     def langfuse_configured(self) -> bool:
@@ -77,3 +112,24 @@ def load_seed_document(seed_file: Path) -> dict[str, Any]:
 
 def read_migrations(migration_dir: Path) -> list[tuple[str, str]]:
     return [(path.name, path.read_text(encoding="utf-8")) for path in sorted(migration_dir.glob("*.sql"))]
+
+
+def parse_clock(value: str) -> datetime:
+    """Parse a Demo clock value; a bare date means midnight UTC on that day."""
+    text = value.strip().replace("Z", "+00:00")
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def clock_now(settings: Settings) -> datetime:
+    """The time the Demo reasons about: an injected clock, or the real wall clock.
+
+    Freeze-window checks take their time from here so an acceptance run can pin
+    the clock and replay the same decision in any container.
+    """
+    if settings.demo_clock:
+        return parse_clock(settings.demo_clock)
+    return datetime.now(timezone.utc)
+
