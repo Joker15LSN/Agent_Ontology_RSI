@@ -1,0 +1,42 @@
+name: agent-ontology-rsi
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    pull_policy: missing
+    environment:
+      POSTGRES_DB: ontology_demo
+      POSTGRES_PASSWORD: demo_bootstrap
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./docker/init-demo.sql:/docker-entrypoint-initdb.d/001-demo.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "ontology_demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://demo_app:demo_app@db:5432/ontology_demo
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 3s
+      timeout: 4s
+      retries: 15
+
+  web:
+    build:
+      context: ./web
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  database:

@@ -1,0 +1,12 @@
+FROM python:3.12-slim-bookworm
+
+WORKDIR /app
+RUN pip install --no-cache-dir uv==0.11.7
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --extra server --no-install-project --no-managed-python
+COPY src ./src
+RUN uv sync --locked --no-dev --extra server --no-editable --no-managed-python
+COPY tests ./tests
+
+EXPOSE 8000
+CMD [".venv/bin/uvicorn", "agent_ontology_rsi.api:app", "--host", "0.0.0.0", "--port", "8000"]

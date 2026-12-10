@@ -1,0 +1,9 @@
+.git
+.venv
+.artifacts
+dist
+**/__pycache__
+**/node_modules
+**/dist
+.env
+.env.*
