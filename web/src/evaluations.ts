@@ -14,6 +14,10 @@
  *   收到终态帧即结束。流在终态之前结束（正常收尾或传输中断）返回 `closed`，调用方用 `readRun`
  *   读回最新状态作为补偿。
  *
+ * 媒体类型
+ * - 只有带 JSON 正文的提交请求声明 `Content-Type: application/json`；读取与事件流请求不带该头，
+ *   否则服务端会把正文按字符串拒绝（422）。Authorization 与 Accept 在所有入口保持不变。
+ *
  * 版本锚点
  * - `versions`（snapshot／dataset／evaluation／model）与 `seeds` 在启动时由服务端选定，页面只展示。
  *
@@ -301,10 +305,12 @@ export function openEvaluationSession(credential: string): EvaluationSession {
     init: { method?: string; body?: string; accept: string },
     signal?: AbortSignal,
   ): Promise<Response> {
+    const headers: Record<string, string> = { Accept: init.accept, ...authorization };
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
     try {
       return await fetch(path, {
         method: init.method ?? 'GET',
-        headers: { Accept: init.accept, ...authorization },
+        headers,
         body: init.body,
         signal,
       });
