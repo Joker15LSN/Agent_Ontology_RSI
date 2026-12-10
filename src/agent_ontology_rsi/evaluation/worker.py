@@ -18,10 +18,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Sequence
 
-from ..runtime import Settings, clock_now
-from ..store import StoreUnavailable
+from ..runtime import Settings
 from .assets import DOMAIN_LABELS, evaluate_expr, read_spec, registered_apis, spec_terms
-from .ledger import freeze_status, summary_from_parts
+from .ledger import summary_from_parts
 from .replay import EvaluationReplay, SnapshotData, active_deviations
 
 STABLE_SPREAD_PP = 2.0
@@ -635,10 +634,3 @@ class ReplayWorker:
                 quiet = 0
                 reports.append(report)
             await asyncio.sleep(poll_seconds)
-
-    def freeze_note(self) -> dict[str, Any] | None:
-        """Reproducible clock check: which rolling batches the injected Demo clock freezes."""
-        try:
-            return freeze_status(self.settings, clock_now(self.settings))
-        except StoreUnavailable:
-            return None
