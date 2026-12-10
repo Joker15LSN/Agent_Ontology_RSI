@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from .contracts import DemoQuestion, RunFrame, RunRequest, Trajectory
 from .experience import corpus_path, read_experience
-from .harness import RunHarness, UnknownQuestion
+from .harness import RunHarness
 from .online import generate_demo_trace
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
@@ -89,11 +89,10 @@ async def run(request: Request, payload: RunRequest) -> Any:
 
     async def frames() -> AsyncIterator[str]:
         try:
-            async for frame in harness.stream(payload.question_id):
+            async for frame in harness.stream(question.id):
                 yield _sse(frame)
         except Exception as error:  # the stream already started: report, never raise
-            message = error if isinstance(error, UnknownQuestion) else f"{type(error).__name__}: {error}"
-            yield _sse(RunFrame(name="run_error", data={"message": str(message)}))
+            yield _sse(RunFrame(name="run_error", data={"message": f"{type(error).__name__}: {error}"}))
 
     return StreamingResponse(frames(), media_type="text/event-stream", headers=SSE_HEADERS)
 

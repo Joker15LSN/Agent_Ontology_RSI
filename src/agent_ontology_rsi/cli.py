@@ -16,14 +16,19 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .contracts import SemanticEventName, event_names
+from .contracts import SemanticEventName, event_names, missing_core_fields
 from .experience import append_experience, corpus_path, read_experience, scan_for_leaks
 from .harness import RunHarness
 from .offline import summarize_trace
 from .online import generate_demo_trace
 from .runtime import Settings
 from .store import StoreUnavailable, build_store
-from .telemetry import Observability, replay_observations, verify_spans
+from .telemetry import (
+    Observability,
+    replay_observations,
+    verify_langfuse,
+    verify_spans,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,9 +47,15 @@ def main(argv: list[str] | None = None) -> int:
     show = commands.add_parser("show-trace", help="Fetch one persisted trajectory.")
     show.add_argument("trace_id")
     verify = commands.add_parser(
-        "verify-spans", help="Poll Tempo for a run's spans and check anchor propagation."
+        "verify-spans",
+        help="Poll Tempo for a run's spans, anchors and semantic span events.",
     )
     verify.add_argument("trace_id")
+    langfuse = commands.add_parser(
+        "verify-langfuse",
+        help="Poll the Langfuse API for the trace and observations of one run.",
+    )
+    langfuse.add_argument("trace_id")
     commands.add_parser(
         "replay-observations",
         help="Push spooled OTLP batches to the collector and resolve them.",
@@ -85,14 +96,38 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return _echo(document)
     if args.command == "verify-spans":
-        envelope = (store.trace(args.trace_id) or {}).get("envelope") or {}
+        document = store.trace(args.trace_id) or {}
+        envelope = document.get("envelope") or {}
         anchors = [key for key in envelope if key.startswith("enterprise.")]
-        report = verify_spans(settings.tempo_url, args.trace_id, anchors)
+        events = sorted({event["name"] for event in document.get("events") or []})
+        report = verify_spans(settings.tempo_url, args.trace_id, anchors, events)
         passed = bool(
             report["span_count"]
             and report["trace_id_matches"]
             and report["root_span"]
-            and report["anchors_complete"],
+            and report["anchors_complete"]
+            and report["events_complete"],
+        )
+        return _echo(report, exit_code=0 if passed else 2)
+    if args.command == "verify-langfuse":
+        if not settings.langfuse_configured():
+            return _echo(
+                {
+                    "reachable": False,
+                    "last_error": "缺少 LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY",
+                },
+                exit_code=2,
+            )
+        report = verify_langfuse(
+            settings.langfuse_host,
+            settings.langfuse_public_key,
+            settings.langfuse_secret_key,
+            args.trace_id,
+        )
+        passed = bool(
+            report["trace_found"]
+            and report["trace_id_matches"]
+            and report["observation_count"],
         )
         return _echo(report, exit_code=0 if passed else 2)
     if args.command == "replay-observations":
@@ -221,6 +256,25 @@ async def _selfcheck() -> dict[str, Any]:
         and frame["data"]["name"] == SemanticEventName.RULE_VIOLATION.value
     ]
 
+    compared = await harness.collect("q_compare_2026_regions")
+    coverage_events = [
+        {"name": frame["data"]["name"], "payload": frame["data"]["payload"]}
+        for frame in coverage["frames"]
+        if frame["name"] == "semantic_event"
+    ]
+    checks["core_event_fields"] = _core_field_gaps(
+        coverage_events
+        + [
+            {"name": frame["data"]["name"], "payload": frame["data"]["payload"]}
+            for frame in compared["frames"]
+            if frame["name"] == "semantic_event"
+        ],
+    )
+    stored = store.trace(coverage["trace_id"]) or {}
+    checks["projections"] = {
+        "stream_equals_trajectory": stored.get("events") == coverage_events,
+    }
+
     quarantine = await harness.collect("q_missing_anchor")
     checks["missing_anchor"] = {
         "terminal": quarantine["terminal"],
@@ -239,6 +293,9 @@ async def _selfcheck() -> dict[str, Any]:
         checks["ordering"]["first"] == "started"
         and checks["ordering"]["terminal_unique"]
         and not checks["event_coverage"]["missing"]
+        and not checks["core_event_fields"]
+        and checks["projections"]["stream_equals_trajectory"]
+        and checks["violation_payload"][0]["auto_repaired"]
         and checks["missing_anchor"]["terminal"] == "run_error"
         and checks["missing_anchor"]["quarantined"]
         and not checks["missing_anchor"]["persisted_trace_readable"]
@@ -247,6 +304,20 @@ async def _selfcheck() -> dict[str, Any]:
         and checks["violation_payload"]
     )
     return checks
+
+
+def _core_field_gaps(events: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """§5.1 core fields missing from the streamed payloads, by event name."""
+    gaps: dict[str, set[str]] = {}
+    for event in events:
+        gaps.setdefault(event["name"], set()).update(
+            missing_core_fields(event["name"], event["payload"]),
+        )
+    return {
+        name: sorted(missing)
+        for name, missing in sorted(gaps.items())
+        if missing
+    }
 
 
 if __name__ == "__main__":

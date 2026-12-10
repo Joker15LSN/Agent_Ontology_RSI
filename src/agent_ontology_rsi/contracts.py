@@ -54,6 +54,56 @@ class SemanticEvent(BaseModel):
     payload: dict[str, JsonValue]
 
 
+# Technical spec §5.1: the core fields every payload of a semantic event must
+# carry.  Events keep their additional fields, and a new key is only ever added
+# here once the producers fill it in.
+CORE_EVENT_FIELDS: dict[str, tuple[str, ...]] = {
+    SemanticEventName.ONTOLOGY_BROWSE.value: ("query", "returned_ids"),
+    SemanticEventName.ONTOLOGY_RESOLVE.value: (
+        "concept_ids",
+        "returned_mappings",
+        "returned_constraints",
+    ),
+    SemanticEventName.ONTOLOGY_RULE_APPLIED.value: ("constraint_id", "applied"),
+    SemanticEventName.PLAN_CREATED.value: (
+        "plan_id",
+        "plan_dag",
+        "parallel_groups",
+        "task_count",
+        "revision",
+    ),
+    SemanticEventName.PLAN_REVISED.value: (
+        "plan_id",
+        "plan_dag",
+        "parallel_groups",
+        "revision",
+        "revision_reason",
+    ),
+    SemanticEventName.TEAM_SPAWNED.value: (
+        "team_id",
+        "spawned_roles",
+        "domains_covered",
+        "policy_rule_id",
+    ),
+    SemanticEventName.TOOL_RETRY.value: (
+        "tool_name",
+        "error_type",
+        "attempt_num",
+        "param_diff",
+    ),
+    SemanticEventName.RULE_VIOLATION.value: (
+        "check_id",
+        "constraint_id",
+        "auto_repaired",
+    ),
+}
+
+
+def missing_core_fields(name: str, payload: dict[str, JsonValue]) -> list[str]:
+    """The §5.1 core fields this payload does not carry yet."""
+    return [key for key in CORE_EVENT_FIELDS.get(name, ()) if key not in payload]
+
+
 class Trajectory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

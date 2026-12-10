@@ -1,6 +1,6 @@
 {
   "demo_version": "demo-v1",
-  "seed": 20261210,
+  "seed": 20261211,
   "bundles": [
     {
       "release_bundle_id": "R_demo",
@@ -176,8 +176,8 @@
             "narration": "我先确认口径，再取数。",
             "input": {
               "tasks": [
-                {"subject": "确认合同额口径", "description": "检索合同额的本体定义与强制约束。"},
-                {"subject": "取华东 2026 已签约合同额", "description": "按已签约口径聚合。"}
+                {"id": "confirm-caliber", "subject": "确认合同额口径", "description": "检索合同额的本体定义与强制约束。"},
+                {"id": "fetch-east-2026", "subject": "取华东 2026 已签约合同额", "description": "按已签约口径聚合。", "depends_on": ["confirm-caliber"]}
               ]
             }
           },
@@ -227,7 +227,11 @@
             "call_id": "call-c1",
             "narration": "先按两个区域分别取数。",
             "input": {
-              "tasks": [{"subject": "对比华东与华北 2026 已签约合同额", "description": "使用已签约口径。"}]
+              "tasks": [
+                {"id": "resolve-caliber", "subject": "确认合同额权威口径", "description": "读取本体映射与强制约束。"},
+                {"id": "fetch-east", "subject": "取华东 2026 已签约合同额", "description": "使用已签约口径。", "depends_on": ["resolve-caliber"]},
+                {"id": "fetch-north", "subject": "取华北 2026 已签约合同额", "description": "使用已签约口径。", "depends_on": ["resolve-caliber"]}
+              ]
             }
           },
           {
@@ -235,6 +239,12 @@
             "name": "browse_terms",
             "call_id": "call-c2",
             "input": {"query": "销售区域"}
+          },
+          {
+            "type": "tool",
+            "name": "resolve_semantics",
+            "call_id": "call-c2b",
+            "input": {"concept_ids": ["term:metric:contract_amount", "term:dim:region"]}
           },
           {
             "type": "tool",
@@ -255,7 +265,12 @@
             "name": "revise_plan",
             "call_id": "call-c5",
             "narration": "华东与华北都有数据，我把华南一并纳入对比。",
-            "input": {"reason": "华南存在 2026 已签约合同，需要纳入对比。"}
+            "input": {
+              "reason": "华南存在 2026 已签约合同，需要纳入对比。",
+              "add_tasks": [
+                {"id": "fetch-south", "subject": "补取华南 2026 已签约合同额", "description": "沿用已签约口径。", "depends_on": ["resolve-caliber"]}
+              ]
+            }
           },
           {
             "type": "tool",
@@ -295,20 +310,42 @@
             "call_id": "call-f1",
             "narration": "这是一次复盘，我先建计划并组队。",
             "input": {
-              "tasks": [{"subject": "华东 2026 合同额复盘", "description": "含口径复核与异常重试。"}]
+              "tasks": [
+                {"id": "review-caliber", "subject": "复核合同额口径", "description": "确认强制口径与本体映射。"},
+                {"id": "fetch-east-2026", "subject": "取华东 2026 合同额", "description": "含未签约口径的对照。", "depends_on": ["review-caliber"]},
+                {"id": "audit-amount", "subject": "抽样复核合同金额", "description": "由数据质量成员抽查。", "depends_on": ["review-caliber"]}
+              ]
             }
           },
           {
             "type": "tool",
             "name": "spawn_member",
             "call_id": "call-f2",
-            "input": {"role": "财务口径复核", "agent_name": "auditor"}
+            "input": {
+              "role": "财务口径复核",
+              "agent_name": "auditor",
+              "domains": ["口径治理", "合同经营"]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "spawn_member",
+            "call_id": "call-f2b",
+            "narration": "复盘需要两名成员：口径与数据质量各自覆盖。",
+            "input": {
+              "role": "数据质量抽样",
+              "agent_name": "sampler",
+              "domains": ["数据质量"]
+            }
           },
           {
             "type": "tool",
             "name": "browse_terms",
             "call_id": "call-f3",
-            "input": {"query": "签约额"}
+            "transient_failures": 1,
+            "transient_error_type": "ontology_index_stale",
+            "retry_with": {"query": "合同额"},
+            "input": {"query": "华东签约额"}
           },
           {
             "type": "tool",
@@ -322,6 +359,7 @@
             "call_id": "call-f5",
             "alias": "all_caliber",
             "transient_failures": 1,
+            "transient_error_type": "upstream_timeout",
             "input": {"region": "华东", "signed_year": 2026, "caliber": "all"}
           },
           {
@@ -329,7 +367,12 @@
             "name": "revise_plan",
             "call_id": "call-f6",
             "narration": "刚才会话里用了含未签约的口径，需要改回已签约口径重算。",
-            "input": {"reason": "核验要求对外口径必须为已签约。"}
+            "input": {
+              "reason": "核验要求对外口径必须为已签约。",
+              "add_tasks": [
+                {"id": "recheck-signed", "subject": "按已签约口径重算华东 2026", "description": "替换非权威口径的结果。", "depends_on": ["review-caliber", "fetch-east-2026"]}
+              ]
+            }
           },
           {
             "type": "tool",
@@ -393,7 +436,7 @@
             "name": "create_plan",
             "call_id": "call-x1",
             "narration": "先取数。",
-            "input": {"tasks": [{"subject": "华北 2026 已签约合同额", "description": "模拟故障样例。"}]}
+            "input": {"tasks": [{"id": "fetch-north-2026", "subject": "华北 2026 已签约合同额", "description": "模拟故障样例。"}]}
           },
           {
             "type": "tool",

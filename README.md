@@ -12,14 +12,16 @@ docker compose up --build -d --wait
 
 工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
 
-启用观测 profile（Collector + Tempo）：
+启用观测 profile（Collector + Tempo + Langfuse v3 自托管栈）：
 
 ```bash
 ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18080 \
   docker compose -p ontology-d01 --profile observability up --build -d --wait
 ```
 
-观测服务不阻塞基础 Demo：导出失败只落盘补偿队列，不影响运行结果。
+`observability` profile 新增 `s3`（RustFS 1.0.0，命名卷持久化）、一次性 `s3-init`（用 S3 API 建 `langfuse` 桶）、`langfuse-postgres`、`langfuse-redis`、`langfuse-clickhouse`、`langfuse-worker`、`langfuse-web`，默认环境仍不启动它们。Langfuse 界面为 `http://127.0.0.1:${DEMO_LANGFUSE_PORT:-3001}`（账号 `demo@ontology.local` / `ontology_demo_pw`，仅本 Demo 隔离凭据）。候选镜像名带 Compose 项目名（`ontology-rsi-api:<项目名>`），并行任务不再互相覆盖同名镜像。
+
+观测服务不阻塞基础 Demo：导出失败只落盘补偿队列，不影响运行结果。重新构建并替换 `api` 后，若 `/api` 返回 `502`，执行 `docker compose -p <项目名> restart web` 让 Nginx 重新解析上游地址。
 
 ## 提交一次运行
 
@@ -49,17 +51,18 @@ DEMO_PORT=18080 docker compose -p ontology-d01 exec -T web wget -qO- http://127.
 ```bash
 DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rsi show-trace <trace_id>
 DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rsi verify-spans <trace_id>
+DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rsi verify-langfuse <trace_id>
 DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rsi replay-observations
 DEMO_PORT=18080 docker compose -p ontology-d01 exec -T api .venv/bin/ontology-rsi build-experience --limit 20
 ```
 
-`verify-spans` 轮询 Tempo，期望 `trace_id_matches`、`root_span`、`anchors_complete` 均为 `true`。`replay-observations` 把导出失败落盘的 OTLP/JSON 批次重新推送，期望 `remaining: 0`。`build-experience` 追加脱敏语料到 `experience` 卷的 `corpus.jsonl`，期望 `leaks: []`。停止 `otel-collector` 后运行一次，`GET /api/demo/spool` 应看到 `pending` 行与失败原因；恢复 Collector 再执行补偿即可清零。
+`verify-spans` 轮询 Tempo，期望 `trace_id_matches`、`root_span`、`anchors_complete`、`events_complete` 均为 `true`——后者表示八个语义事件确实落到了 Span 上。`verify-langfuse` 用同一条 `trace_id` 轮询 Langfuse 公开 API，期望 `trace_found`、`trace_id_matches` 为 `true` 且 `observation_count` 大于零（观测类型为 `SPAN`／`TOOL`／`GENERATION`／`AGENT`）。`replay-observations` 把导出失败落盘的 OTLP/JSON 批次重新推送，期望 `remaining: 0`。`build-experience` 追加脱敏语料到 `experience` 卷的 `corpus.jsonl`，期望 `leaks: []`。停止 `otel-collector` 后运行一次，`GET /api/demo/spool` 应看到 `pending` 行与失败原因；恢复 Collector 再执行补偿即可清零，被补偿的运行随后同样能通过 `verify-spans` 与 `verify-langfuse`。
 
 并行任务使用不同项目名和端口，随后 `exec`、`ps`、`logs`、`down` 沿用同一 `-p`。以下命令使用独立数据卷，不触碰默认环境。
 
 ```bash
-DEMO_PORT=18071 docker compose -p ontology-d01-backend --profile observability up --build -d --wait
-DEMO_PORT=18081 docker compose -p ontology-t01 --profile observability up --build -d --wait
+ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18071 docker compose -p ontology-d01-backend --profile observability up --build -d --wait
+ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18081 docker compose -p ontology-t01 --profile observability up --build -d --wait
 ```
 
 ## 仓库入口

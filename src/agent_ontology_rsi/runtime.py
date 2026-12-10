@@ -32,7 +32,10 @@ class Settings:
     migration_dir: Path
     seed_file: Path
     frame_pacing_ms: int
-    seed: int = 20261210
+    langfuse_host: str = ""
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    seed: int = 20261211
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -52,7 +55,14 @@ class Settings:
             migration_dir=Path(_env("MIGRATION_DIR", str(DEFAULT_MIGRATION_DIR))),
             seed_file=Path(_env("SEED_FILE", str(DEFAULT_SEED_FILE))),
             frame_pacing_ms=int(_env("DEMO_FRAME_PACING_MS", "12")),
+            # Demo credentials only: they bootstrap the local Langfuse project.
+            langfuse_host=_env("LANGFUSE_HOST"),
+            langfuse_public_key=_env("LANGFUSE_PUBLIC_KEY"),
+            langfuse_secret_key=_env("LANGFUSE_SECRET_KEY"),
         )
+
+    def langfuse_configured(self) -> bool:
+        return bool(self.langfuse_host and self.langfuse_public_key and self.langfuse_secret_key)
 
 
 def load_seed_document(seed_file: Path) -> dict[str, Any]:

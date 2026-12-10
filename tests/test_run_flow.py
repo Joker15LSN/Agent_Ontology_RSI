@@ -10,8 +10,8 @@ import asyncio
 import dataclasses
 import unittest
 
-from agent_ontology_rsi.contracts import event_names
-from agent_ontology_rsi.harness import RunHarness, UnknownQuestion
+from agent_ontology_rsi.contracts import event_names, missing_core_fields
+from agent_ontology_rsi.harness import CALIBER_CHECK_ID, RunHarness, UnknownQuestion
 from agent_ontology_rsi.runtime import Settings
 from agent_ontology_rsi.store import build_store
 from agent_ontology_rsi.telemetry import Observability
@@ -31,6 +31,14 @@ def make_harness() -> RunHarness:
         service_name=settings.service_name,
     )
     return RunHarness(settings=settings, store=store, observability=observability)
+
+
+def _semantic_events(result: dict) -> list[dict]:
+    return [frame["data"] for frame in result["frames"] if frame["name"] == "semantic_event"]
+
+
+def _payloads(events: list[dict], name: str) -> list[dict]:
+    return [event["payload"] for event in events if event["name"] == name]
 
 
 class StreamContractTest(unittest.TestCase):
@@ -115,22 +123,96 @@ class StreamContractTest(unittest.TestCase):
         ]
         self.assertEqual(stored[0]["status"], "failed")
 
-    def test_plan_events_reflect_agent_state(self) -> None:
-        events = [
-            frame["data"]
-            for frame in self._frames("q_compare_2026_regions")["frames"]
-            if frame["name"] == "semantic_event"
-        ]
-        created = next(event["payload"] for event in events if event["name"] == "agent.plan_created")
-        revised = next(event["payload"] for event in events if event["name"] == "agent.plan_revised")
+    def test_plan_events_describe_the_real_dag(self) -> None:
+        events = _semantic_events(self._frames("q_compare_2026_regions"))
+        created = _payloads(events, "agent.plan_created")[0]
+        revised = _payloads(events, "agent.plan_revised")[0]
         self.assertEqual(created["plan_id"], revised["plan_id"])
+        self.assertEqual((created["revision"], revised["revision"]), (1, 2))
         self.assertGreaterEqual(created["task_count"], 1)
         self.assertEqual(
-            revised["task_count"],
-            created["task_count"],
-            "both counts are read from the same agent state",
+            created["parallel_groups"],
+            [["resolve-caliber"], ["fetch-east", "fetch-north"]],
+            "nodes without mutual dependencies share one parallel wave",
         )
-        self.assertGreater(revised["revision"], created["revision"])
+        self.assertEqual(
+            created["plan_dag"]["edges"],
+            [
+                {"from": "resolve-caliber", "to": "fetch-east"},
+                {"from": "resolve-caliber", "to": "fetch-north"},
+            ],
+        )
+        self.assertEqual(
+            [node["id"] for node in created["plan_dag"]["nodes"]],
+            ["resolve-caliber", "fetch-east", "fetch-north"],
+        )
+        self.assertEqual(created["task_count"], 3)
+        self.assertEqual(revised["task_count"], 4, "a real revision adds a node")
+        self.assertIn("fetch-south", [node["id"] for node in revised["plan_dag"]["nodes"]])
+        self.assertEqual(
+            revised["parallel_groups"],
+            [["resolve-caliber"], ["fetch-east", "fetch-north", "fetch-south"]],
+        )
+        self.assertTrue(revised["revision_reason"])
+        self.assertEqual(revised["revision_reason"], revised["reason"])
+
+    def test_team_and_retry_events_report_real_observations(self) -> None:
+        events = _semantic_events(self._frames("q_full_event_coverage"))
+        spawned = _payloads(events, "agent.team_spawned")
+        self.assertEqual(len(spawned), 2, "the script spawns two review members")
+        self.assertEqual(spawned[0]["spawned_roles"], ["财务口径复核"])
+        self.assertEqual(spawned[1]["spawned_roles"], ["财务口径复核", "数据质量抽样"])
+        self.assertEqual(spawned[1]["member_count"], 2)
+        self.assertEqual(spawned[0]["team_id"], spawned[1]["team_id"])
+        self.assertEqual(
+            spawned[1]["domains_covered"],
+            sorted({"口径治理", "合同经营", "数据质量"}),
+        )
+        self.assertEqual(spawned[0]["policy_rule_id"], "rule:demo_signed_contracts")
+
+        retries = _payloads(events, "agent.tool_retry")
+        self.assertEqual(
+            [retry["error_type"] for retry in retries],
+            ["ontology_index_stale", "upstream_timeout"],
+        )
+        self.assertEqual(
+            retries[0]["param_diff"],
+            {"query": {"from": "华东签约额", "to": "合同额"}},
+            "the retry that changed an argument reports the change",
+        )
+        self.assertEqual(
+            retries[1]["param_diff"],
+            {},
+            "a retry with identical arguments really changes nothing",
+        )
+        self.assertEqual([retry["attempt_num"] for retry in retries], [1, 1])
+        self.assertEqual(
+            [retry["tool_name"] for retry in retries],
+            ["browse_terms", "query_contract_metric"],
+        )
+
+        violations = _payloads(events, "evaluation.rule_violation")
+        self.assertTrue(violations)
+        self.assertEqual(violations[0]["check_id"], CALIBER_CHECK_ID)
+        self.assertTrue(violations[0]["auto_repaired"])
+        self.assertEqual(
+            violations[0]["repaired_amount_wan"],
+            self.harness.store.contract_metric("华东", 2026, "signed")["amount_wan"],
+            "the guard re-aggregates under the mandatory caliber",
+        )
+
+    def test_stream_and_trajectory_carry_the_same_core_fields(self) -> None:
+        result = self._frames("q_full_event_coverage")
+        streamed = _semantic_events(result)
+        stored = self.harness.store.trace(result["trace_id"])["events"]
+        self.assertEqual(streamed, stored, "one payload feeds both projections")
+        for label, events in (("stream", streamed), ("trajectory", stored)):
+            for event in events:
+                self.assertEqual(
+                    missing_core_fields(event["name"], event["payload"]),
+                    [],
+                    f"{label} event {event['name']} lacks §5.1 core fields",
+                )
 
     def test_unknown_question_raises_before_streaming(self) -> None:
         with self.assertRaises(UnknownQuestion):
@@ -186,6 +268,8 @@ class PostgresTrajectoryTest(unittest.TestCase):
             [
                 "agent.plan_created",
                 "agent.team_spawned",
+                "agent.team_spawned",
+                "agent.tool_retry",
                 "ontology.browse",
                 "ontology.resolve",
                 "agent.tool_retry",

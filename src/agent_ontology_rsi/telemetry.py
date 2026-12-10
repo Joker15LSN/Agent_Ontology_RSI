@@ -1,14 +1,17 @@
 """Observability seam: one OTLP/JSON serializer used for live export and replay.
 
 The interface a caller needs is small — :func:`new_trace_id`,
-:class:`Observability` and :func:`replay_observations` — but it hides several
+:class:`Observability`, :func:`record_span_event`, :func:`verify_spans`,
+:func:`verify_langfuse` and :func:`replay_observations` — but it hides several
 constraints that would otherwise leak into the run flow:
 
 * the trajectory ``trace_id`` *is* the OTel 128-bit trace id, so a stored
-  trajectory can be looked up in Tempo without a side index;
+  trajectory can be looked up in Tempo and Langfuse without a side index;
 * every span in a run carries the release-bundle anchors, added by
   :class:`AnchorSpanProcessor` from a context variable rather than by each
   call site;
+* semantic events reach the collector through :func:`record_span_event`, so the
+  stream, the trajectory and the span share one payload source;
 * export never raises.  A failed batch is spooled as the same OTLP/JSON
   document that live export would have sent, so :func:`replay_observations`
   replays it verbatim once the collector is reachable again.
@@ -23,6 +26,7 @@ import random
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -44,6 +48,7 @@ ROOT_SPAN_NAME = "enterprise.agent.run"
 TRACE_TIMEOUT_MS = 3000
 EXPORT_TIMEOUT_SECONDS = 3.0
 _HEX_TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")
+_PRIMITIVE = (str, bool, int, float)
 
 _SPAN_KIND = {
     trace.SpanKind.INTERNAL: 1,
@@ -84,8 +89,46 @@ def _attributes(mapping: Any) -> list[dict[str, Any]]:
     ]
 
 
+def span_event_attributes(payload: dict[str, Any]) -> dict[str, Any]:
+    """Project a semantic-event payload onto OTLP span-event attributes.
+
+    OTLP attributes hold scalars only, so containers become canonical JSON text
+    and nulls are dropped: the trajectory document stays the authoritative copy.
+    """
+    values: dict[str, Any] = {}
+    for key, value in payload.items():
+        if value is None:
+            continue
+        if isinstance(value, _PRIMITIVE):
+            values[str(key)] = value
+        elif isinstance(value, (list, tuple)) and all(
+            isinstance(item, _PRIMITIVE) for item in value
+        ):
+            values[str(key)] = list(value)
+        else:
+            values[str(key)] = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return values
+
+
+def record_span_event(name: str, payload: dict[str, Any]) -> None:
+    """Mirror one semantic event onto the active span.
+
+    Every projection of a run — streamed frame, persisted trajectory, span event
+    — reads the same payload from the run collector, so the three cannot drift.
+    With observability off the active span is non-recording and this is a no-op.
+    """
+    span = trace.get_current_span()
+    if not span.is_recording():
+        return
+    span.add_event(name, attributes=span_event_attributes(payload))
+
+
 def span_to_otlp(span: ReadableSpan) -> dict[str, Any]:
-    """Serialize one SDK span into the OTLP/JSON wire shape."""
+    """Serialize one SDK span into the OTLP/JSON wire shape.
+
+    Span events are serialized too, so a batch that failed to export keeps its
+    semantic events and :func:`replay_observations` delivers them verbatim.
+    """
     ctx = span.get_span_context()
     document: dict[str, Any] = {
         "traceId": f"{ctx.trace_id:032x}",
@@ -97,6 +140,15 @@ def span_to_otlp(span: ReadableSpan) -> dict[str, Any]:
         "attributes": _attributes(span.attributes),
         "status": {"code": span.status.status_code.value},
     }
+    if span.events:
+        document["events"] = [
+            {
+                "name": event.name,
+                "timeUnixNano": str(event.timestamp or 0),
+                "attributes": _attributes(event.attributes),
+            }
+            for event in span.events
+        ]
     if span.status.description:
         document["status"]["message"] = span.status.description
     if span.parent is not None:
@@ -327,10 +379,23 @@ def _trace_id_hex(value: Any) -> str:
     return raw.hex() if len(raw) == 16 else text
 
 
+def _span_event_names(node: Any, found: set[str]) -> None:
+    if isinstance(node, dict):
+        for event in node.get("events") or []:
+            if isinstance(event, dict) and event.get("name"):
+                found.add(str(event["name"]))
+        for value in node.values():
+            _span_event_names(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _span_event_names(value, found)
+
+
 def verify_spans(
     tempo_url: str,
     trace_id: str,
     anchors: Sequence[str] = (),
+    events: Sequence[str] = (),
     *,
     timeout_seconds: float = 40.0,
     interval_seconds: float = 2.0,
@@ -338,6 +403,7 @@ def verify_spans(
     """Poll Tempo for one trace and report whether the anchors reached its spans."""
     deadline = time.monotonic() + timeout_seconds
     spans: list[dict[str, Any]] = []
+    document: Any = None
     error: str | None = None
     while time.monotonic() < deadline:
         try:
@@ -363,6 +429,9 @@ def verify_spans(
         key: sum(1 for span in spans if key in _span_attributes(span))
         for key in anchor_keys
     }
+    span_events: set[str] = set()
+    _span_event_names(document, span_events)
+    expected = set(events)
     return {
         "reachable": not error,
         "last_error": error,
@@ -373,4 +442,87 @@ def verify_spans(
         "span_names": sorted({str(span.get("name")) for span in spans}),
         "anchors_on_spans": per_key,
         "anchors_complete": bool(anchor_keys) and all(count >= len(spans) for count in per_key.values()),
+        "span_events": sorted(span_events),
+        "events_on_spans": {name: name in span_events for name in sorted(expected)},
+        "events_complete": bool(expected) and expected <= span_events,
     }
+
+
+def _langfuse_get(
+    host: str,
+    path: str,
+    public_key: str,
+    secret_key: str,
+    params: dict[str, Any] | None = None,
+) -> tuple[int, Any]:
+    """One authenticated Langfuse read: (status, document), 4xx/5xx as a status."""
+    query = f"?{urllib.parse.urlencode(params)}" if params else ""
+    credentials = base64.b64encode(f"{public_key}:{secret_key}".encode("utf-8")).decode("ascii")
+    request = urllib.request.Request(
+        f"{host.rstrip('/')}{path}{query}",
+        headers={"Authorization": f"Basic {credentials}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=EXPORT_TIMEOUT_SECONDS) as response:
+            return response.status, json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as error:
+        return error.code, None
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise RuntimeError(f"langfuse unreachable: {getattr(error, 'reason', error)}") from error
+
+
+def verify_langfuse(
+    host: str,
+    public_key: str,
+    secret_key: str,
+    trace_id: str,
+    *,
+    timeout_seconds: float = 90.0,
+    interval_seconds: float = 3.0,
+) -> dict[str, Any]:
+    """Poll the Langfuse public API for the trace and observations of one run.
+
+    A run's ``trace_id`` is the OTel trace id Langfuse ingests over OTLP, so the
+    id carried by the SSE ``done`` frame is the only key a verifier needs.
+    """
+    report: dict[str, Any] = {
+        "reachable": False,
+        "last_error": None,
+        "trace_found": False,
+        "trace_id_matches": False,
+        "trace_name": None,
+        "observation_count": 0,
+        "observation_types": [],
+    }
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        try:
+            status, trace = _langfuse_get(
+                host, f"/api/public/traces/{trace_id}", public_key, secret_key,
+            )
+            observations_status, listing = _langfuse_get(
+                host,
+                "/api/public/observations",
+                public_key,
+                secret_key,
+                {"traceId": trace_id, "limit": 100},
+            )
+        except RuntimeError as error:  # still starting: keep polling
+            report["last_error"] = str(error)
+            time.sleep(interval_seconds)
+            continue
+
+        report["reachable"] = True
+        report["last_error"] = None
+        report["trace_found"] = status == 200 and isinstance(trace, dict)
+        rows = listing.get("data", []) if isinstance(listing, dict) else []
+        report["observation_count"] = len(rows)
+        report["observations_status"] = observations_status
+        if report["trace_found"] and rows:
+            report["trace_id_matches"] = trace.get("id") == trace_id
+            report["trace_name"] = trace.get("name")
+            report["observation_types"] = sorted({str(row.get("type")) for row in rows})
+            report["observation_names"] = sorted({str(row.get("name")) for row in rows})
+            return report
+        time.sleep(interval_seconds)
+    return report

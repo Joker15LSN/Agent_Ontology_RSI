@@ -44,6 +44,8 @@ from .tools import DemoTools, RunCollector
 
 MODEL_MODE = "scripted-demo"
 AGENT_NAME = "ontology-rsi-demo"
+# The §5.1 check identifier for the caliber guard; it moves with harness_version.
+CALIBER_CHECK_ID = "caliber-compliance-v1"
 
 SYSTEM_PROMPT = """你是经营本体复盘助手（Demo）。
 严格按会话中给出的问题推进：先用 browse_terms 浏览术语，再用 resolve_semantics 取回权威映射与约束，
@@ -83,17 +85,21 @@ class RuleComplianceMiddleware(MiddlewareBase):
             return
         name = tool_call.name if isinstance(tool_call, ToolCallBlock) else str(tool_call or "")
         call_id = tool_call.id if isinstance(tool_call, ToolCallBlock) else ""
-        self._collector.record(
-            SemanticEventName.RULE_VIOLATION,
-            {
-                "constraint_id": str(metadata.get("constraint_id") or ""),
-                "tool": name,
-                "call_id": call_id,
-                "detail": str(metadata.get("violation_detail") or "非权威口径"),
-                "severity": "blocker",
-                "recovered": False,
-            },
-        )
+        repaired = metadata.get("repaired_amount_wan")
+        payload: dict[str, Any] = {
+            "check_id": CALIBER_CHECK_ID,
+            "constraint_id": str(metadata.get("constraint_id") or ""),
+            "tool": name,
+            "call_id": call_id,
+            "detail": str(metadata.get("violation_detail") or "非权威口径"),
+            "severity": "blocker",
+            "recovered": repaired is not None,
+            "auto_repaired": repaired is not None,
+        }
+        if repaired is not None:
+            payload["repaired_amount_wan"] = repaired
+            payload["repaired_contract_count"] = metadata.get("repaired_contract_count")
+        self._collector.record(SemanticEventName.RULE_VIOLATION, payload)
 
 
 def _result_text(response: ToolResponse) -> dict[str, Any]:
