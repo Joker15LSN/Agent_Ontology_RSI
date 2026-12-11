@@ -71,6 +71,12 @@ export function readInteger(source: JsonRecord, key: string, context: string): n
   return value;
 }
 
+export function readBoolean(source: JsonRecord, key: string, context: string): boolean {
+  const value = source[key];
+  if (typeof value !== 'boolean') throw new ContractError(`${context}.${key} 缺失或不是布尔值`);
+  return value;
+}
+
 export function readArray(source: JsonRecord, key: string, context: string): unknown[] {
   const value = source[key];
   if (!Array.isArray(value)) throw new ContractError(`${context}.${key} 缺失或不是数组`);

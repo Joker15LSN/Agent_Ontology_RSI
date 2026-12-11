@@ -2,18 +2,24 @@
 /**
  * D06 前端临时样例服务。
  *
- * 真实 D06 后端尚未交付，本服务只按共同接口约定提供 `/api/evolution/*` 与 `/api/releases/*`，
- * 供前端在浏览器里复验候选浏览、预测与实测、禁用状态、授权流量动作与审计；它不是交付运行面的一部分，
- * 验收以真实集成候选为准。其余 `/api/*` 原样转发到本机 Compose 工作台，其余路径提供 `web/dist` 静态资源，
- * 因此同源约束与真实部署一致。
+ * 真实 D06 后端已交付（集成候选 7c75579），本服务只按同一份接口约定提供 `/api/evolution/*` 与
+ * `/api/releases/*`，供前端在浏览器里复验候选浏览、预测与实测、禁用状态、授权流量动作与审计；
+ * 它不是交付运行面的一部分，验收以真实集成候选为准。其余 `/api/*` 原样转发到本机 Compose 工作台，
+ * 其余路径提供 `web/dist` 静态资源，因此同源约束与真实部署一致。
+ *
+ * 信封与真实后端逐字一致：`GET /api/releases/{id}` 直接返回发布包结构；两个 POST 成功一律返回
+ * `{release, replayed}`——首次成功 `replayed: false`，同键同体同身份重放 `replayed: true` 且不改状态。
+ * 幂等键只属于签名它的身份：同键被另一身份重放 403，同键换体 409。
  *
  * 样例凭据（仅本服务识别，不是 Demo 正式凭据）：
  * - `sample-approver`：可读全部，并可发起审批与灰度。
+ * - `sample-approver-2`：同一角色的另一签名身份，用来复验"同键被另一身份重放 → 403"。
  * - `sample-viewer`：只读，服务端不给任何可执行动作，写请求 403。
  * - `sample-evolution`：可读候选，读发布包 403。
  * 无凭据或未知凭据一律 401。
  *
- * 状态码：401 身份缺失/无效、403 权限不足、404 不可见、409 陈旧版本/非法状态转换/幂等冲突、422 输入无效。
+ * 状态码：401 身份缺失/无效、403 权限不足或幂等键属于另一身份、404 不可见、
+ * 409 陈旧版本/非法状态转换/同键换体、422 输入无效或缺 Idempotency-Key。
  */
 
 import { createServer, request as httpRequest } from 'node:http';
@@ -27,6 +33,7 @@ const DIST = resolve(process.env.SAMPLE_DIST ?? fileURLToPath(new URL('../dist',
 
 const TOKENS = new Map([
   ['sample-approver', { subject: 'demo-release-approver', roles: ['release_approver'] }],
+  ['sample-approver-2', { subject: 'demo-release-approver-2', roles: ['release_approver'] }],
   ['sample-viewer', { subject: 'demo-release-viewer', roles: ['release_viewer'] }],
   ['sample-evolution', { subject: 'demo-evolution-svc', roles: ['evolution_reader'] }],
 ]);
@@ -472,7 +479,7 @@ function decisionHandler(release, identity, body, respond) {
     detail: `pending_approval → ${release.status}`,
     revision: release.revision,
   });
-  return respond(200, releaseView(release, identity, true));
+  return respond(200, { release: releaseView(release, identity, true), replayed: false });
 }
 
 function rolloutHandler(release, identity, body, respond) {
@@ -506,7 +513,7 @@ function rolloutHandler(release, identity, body, respond) {
     detail: `权重 ${previous}% → ${weight}%`,
     revision: release.revision,
   });
-  return respond(200, releaseView(release, identity, true));
+  return respond(200, { release: releaseView(release, identity, true), replayed: false });
 }
 
 async function handleApi(req, res, url) {
@@ -564,14 +571,17 @@ async function handleApi(req, res, url) {
     const fingerprint = `${req.method} ${path} ${JSON.stringify(body)}`;
     const recorded = IDEMPOTENCY.get(key);
     if (recorded) {
+      // 幂等键只属于签名它的身份；同身份同体重放返回当前发布包并标记 replayed，不改状态。
+      if (recorded.actor !== identity.subject) {
+        return send(res, 403, { detail: '幂等键属于另一签名身份' });
+      }
       if (recorded.fingerprint !== fingerprint) {
         return send(res, 409, { detail: '幂等键已被另一操作占用' });
       }
-      return send(res, recorded.status, recorded.body);
+      return send(res, 200, { release: releaseView(release, identity, true), replayed: true });
     }
-    // 同一次操作的重放返回同一份响应；不同请求体复用同一幂等键按冲突处理。
     const respond = (status, payload) => {
-      if (status === 200) IDEMPOTENCY.set(key, { fingerprint, status, body: payload });
+      if (status === 200) IDEMPOTENCY.set(key, { fingerprint, actor: identity.subject });
       return send(res, status, payload);
     };
     return actionMatch[2] === 'decision'

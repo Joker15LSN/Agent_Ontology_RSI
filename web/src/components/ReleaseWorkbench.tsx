@@ -52,6 +52,14 @@ function parseWeight(raw: string): number | null {
   return value >= 0 && value <= 100 ? value : null;
 }
 
+/** 重放成功与首次成功的措辞分开：服务端已判定这次提交是同键重放，状态没有被再次修改。 */
+function outcomeMessage(kind: PendingAction['kind'], release: ReleaseDetail, replayed: boolean): string {
+  const lead = replayed ? '幂等重放（服务端未重复执行）：' : '';
+  return kind === 'decision'
+    ? `${lead}审批已提交：服务端返回状态 ${release.status}、状态版本 ${release.revision}。`
+    : `${lead}灰度已提交：服务端返回权重 ${release.weight_percent}%、状态版本 ${release.revision}。`;
+}
+
 export function ReleaseWorkbench({ focusReleaseId }: { focusReleaseId?: string }) {
   const [draft, setDraft] = useState('');
   const [connected, setConnected] = useState(false);
@@ -181,26 +189,24 @@ export function ReleaseWorkbench({ focusReleaseId }: { focusReleaseId?: string }
     const { signal, current } = begin('action');
     setAction({ status: 'submitting', message: '', attempt: pending, replayable: false });
     try {
-      const updated =
+      const outcome =
         pending.kind === 'decision'
           ? await session.submitDecision(pending.input, signal)
           : await session.submitRollout(pending.input, signal);
       if (!current()) return;
+      const updated = outcome.release;
       setDetail({ status: 'ready', data: updated, message: '' });
       setPendingRollout(null);
       setAction({
         status: 'succeeded',
-        message:
-          pending.kind === 'decision'
-            ? `审批已提交：服务端返回状态 ${updated.status}、状态版本 ${updated.revision}。`
-            : `灰度已提交：服务端返回权重 ${updated.weight_percent}%、状态版本 ${updated.revision}。`,
+        message: outcomeMessage(pending.kind, updated, outcome.replayed),
         attempt: null,
         replayable: false,
       });
       setDecisionReason('');
       setRolloutReason('');
       setWeightDraft('');
-      // 审批与灰度返回的是更新后的发布包结构；详情段以服务端最新读取为准。
+      // POST 返回 {release, replayed}：界面先按 release 更新详情与状态版本，再以服务端最新读取收敛列表与详情段。
       void loadList(session);
       void loadDetail(session, updated.id);
     } catch (cause) {
