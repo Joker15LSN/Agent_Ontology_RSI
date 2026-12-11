@@ -110,7 +110,16 @@ def score_competency_questions(harness: EvaluationHarness, scope: Any) -> dict[s
         "subgraph_f1": round(f1_sum / n, 4),
         "questions": len(harness.competency_questions),
         "per_question": per_question,
-        "harness": {"id": HARNESS_ID, "model": MODEL_ID, "snapshot": SNAPSHOT_ID, "seed": FIXED_SEED},
+        "harness": _harness_anchor(harness),
+    }
+
+
+def _harness_anchor(harness: EvaluationHarness) -> dict[str, Any]:
+    """报告随附的锚点：声明的快照 ID 之外，业务投影在位时再钉上内容校验值。"""
+    digest = getattr(harness.data, "digest", None)
+    return {
+        "id": HARNESS_ID, "model": MODEL_ID, "snapshot": SNAPSHOT_ID, "seed": FIXED_SEED,
+        "snapshot_content_sha256": digest() if callable(digest) else None,
     }
 
 
@@ -144,7 +153,7 @@ def score_tasks(harness: EvaluationHarness, scope: Any) -> dict[str, Any]:
         "tasks": total,
         "executed": len(per_task),
         "per_task": per_task,
-        "harness": {"id": HARNESS_ID, "model": MODEL_ID, "snapshot": SNAPSHOT_ID, "seed": FIXED_SEED},
+        "harness": _harness_anchor(harness),
     }
 
 

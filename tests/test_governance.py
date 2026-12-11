@@ -917,6 +917,92 @@ class L4BusinessOutcomeTests(unittest.TestCase):
         self.assertTrue(expected["applied"])
 
 
+class L4SnapshotBindingTests(unittest.TestCase):
+    """L4 业务数据绑定声明快照：投影确定性、种子镜像与缺失时的可理解诊断。"""
+
+    def test_projection_hash_is_deterministic_and_amount_canonical(self) -> None:
+        from agent_ontology_rsi.governance.snapshot import build_projection
+
+        doc = {
+            "demo_version": "demo-v1",
+            "contracts": [
+                {"contract_id": "C2", "region": "华东", "signed_year": 2026, "amount_wan": 800.0, "caliber": "signed"},
+                {"contract_id": "C1", "region": "华东", "signed_year": 2026, "amount_wan": "1200", "caliber": "signed"},
+            ],
+            "constraints": [
+                {"constraint_id": "rule:a", "severity": "blocker", "mandatory_caliber": "signed", "rule": "口径"},
+            ],
+        }
+        first = build_projection(doc)
+        self.assertEqual(first["content_sha256"], build_projection(doc)["content_sha256"])
+        self.assertEqual([row[3] for row in first["contracts"]], ["1200.00", "800.00"])
+        doc["contracts"][0]["amount_wan"] = 900.0
+        self.assertNotEqual(first["content_sha256"], build_projection(doc)["content_sha256"])
+
+    def test_projection_mirrors_versioned_demo_seed_truth(self) -> None:
+        from decimal import Decimal
+
+        from agent_ontology_rsi.governance.snapshot import build_projection
+
+        demo = json.loads((SEED_FILE.parent / "demo-v1.json").read_text(encoding="utf-8"))
+        projection = build_projection(demo)
+        rows = [c for c in projection["contracts"] if c[1] == "华东" and c[2] == 2026 and c[4] == "signed"]
+        total = sum((Decimal(row[3]) for row in rows), Decimal("0"))
+        self.assertEqual(f"{total:.2f}", "2450.00")
+        self.assertEqual(len(rows), 3)
+        self.assertIn("rule:demo_signed_contracts", [row[0] for row in projection["constraints"]])
+
+    def test_snapshot_unavailable_yields_readable_failure_not_crash(self) -> None:
+        from agent_ontology_rsi.governance.snapshot import SnapshotUnavailable
+
+        class Broken:
+            def contract_metric(self, region, signed_year, caliber):
+                raise SnapshotUnavailable("治理业务快照 D_iter2_20261211 缺失：请先运行 governance-bootstrap")
+
+            def mandatory_constraint(self):
+                raise SnapshotUnavailable("治理业务快照 D_iter2_20261211 缺失：请先运行 governance-bootstrap")
+
+        task = {
+            "task_id": "t04-snapshot-missing",
+            "query": "华东区域 2026 年已签约合同额是多少万元？请给出业务数值。",
+            "expected_terms": ["term:metric:contract_amount"],
+            "expected_outcome": {"tool_results": {"amount_wan": "2450.00", "contract_count": 3}},
+        }
+        outcome = L4BusinessOutcomeTests()._run(task, data=Broken())
+        self.assertFalse(outcome["passed"])
+        self.assertEqual(outcome["status"], "succeeded")
+        self.assertIn("业务快照不可用", outcome["outcome_reason"])
+        self.assertIn("governance-bootstrap", outcome["outcome_reason"])
+        self.assertEqual(outcome["business_events"], ["query_contract_metric"])
+
+    def test_digest_survives_unavailable_and_anchors_content(self) -> None:
+        from agent_ontology_rsi.governance.snapshot import GovernanceSnapshotData, SnapshotUnavailable
+
+        data = GovernanceSnapshotData("postgresql://invalid/none", "D_iter2_20261211")
+
+        def boom() -> dict:
+            raise SnapshotUnavailable("不可达")
+
+        data._read_head = boom  # type: ignore[method-assign]
+        self.assertIsNone(data.digest())
+        with self.assertRaises(SnapshotUnavailable):
+            _ = data.content_sha256
+
+    def test_harness_anchor_records_snapshot_digest(self) -> None:
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.evaluation import _harness_anchor
+
+        class Data:
+            def digest(self) -> str:
+                return "sha-of-projection"
+
+        anchor = _harness_anchor(SimpleNamespace(data=Data()))
+        self.assertEqual(anchor["snapshot_content_sha256"], "sha-of-projection")
+        plain = _harness_anchor(SimpleNamespace(data=object()))
+        self.assertIsNone(plain["snapshot_content_sha256"])
+
+
 class UserDecisionProtectionTests(unittest.TestCase):
     """装载保护判定：外部真实签批/回滚必须整单绕开，预设重放不受影响。"""
 

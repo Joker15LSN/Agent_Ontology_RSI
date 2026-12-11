@@ -493,8 +493,12 @@ class GovernanceEngine:
         from .agent_task import business_request
         data = None
         if any(business_request(task) is not None for task in tasks):
-            from ..store import PostgresStore
-            data = PostgresStore(self.settings.app_database_url)
+            # L4 业务读数绑定声明的只读快照版本（governance-bootstrap 物化的投影），
+            # 在线 app.* 表的普通订单写入不得进入门控判定。
+            from .snapshot import GovernanceSnapshotData
+            data = GovernanceSnapshotData(
+                self.settings.governance_database_url, eval_mod.SNAPSHOT_ID
+            )
         harness = eval_mod.EvaluationHarness(
             reader=self.reader,
             parent_scope=self.harness_scope(issue, issue.base_version, domains),
