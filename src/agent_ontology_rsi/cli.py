@@ -107,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
         default="Manual rollback: candidate assets retired, the online read path is unchanged.",
     )
     commands.add_parser(
+        "governance-triage",
+        help="Link untriaged signal events to deterministic issues and drive them with the kind's seed proposals.",
+    )
+    commands.add_parser(
         "ontology-slices",
         help="Print the documented temporal slices, their answers and the expected diff.",
     )
@@ -199,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command in {
         "governance-bootstrap", "governance-verify",
-        "governance-issue", "governance-probe", "governance-rollback",
+        "governance-issue", "governance-probe", "governance-rollback", "governance-triage",
     }:
         return _governance_command(args)
 
@@ -436,6 +440,32 @@ def _governance_command(args: argparse.Namespace) -> int:
                     sample_filter=json.loads(args.filter) if args.filter else None,
                     limit=args.limit,
                 )
+                passed = True
+            elif args.command == "governance-triage":
+                from .governance import triage as triage_mod
+                from .governance.verify import load_document
+
+                linked = []
+                for event in ledger.unlinked_signal_events():
+                    issue_id = triage_mod.ensure_issue_for_event(ledger, event)
+                    if issue_id:
+                        linked.append({"event": event["event_id"], "issue": issue_id})
+                templates: dict[str, list[dict[str, Any]]] = {}
+                for issue in load_document(settings)["issues"]:
+                    if issue["source"] in triage_mod.SIGNAL_KINDS and issue.get("proposals"):
+                        templates.setdefault(issue["source"], issue["proposals"])
+                driven = []
+                for record in ledger.queue():
+                    if not record.id.startswith(triage_mod.TRIAGE_ID_PREFIX) or record.state != "DETECTED":
+                        continue
+                    kind = record.id[len(triage_mod.TRIAGE_ID_PREFIX):].rsplit("_", 1)[0]
+                    proposals = templates.get(kind, [])
+                    if not proposals:
+                        driven.append({"issue": record.id, "state": record.state, "note": "无同类提案模板，保持 DETECTED"})
+                        continue
+                    settled = engine.drive_to_decision(record.id, meta={"proposals": proposals})
+                    driven.append({"issue": record.id, "state": settled.state})
+                report = {"linked_events": linked, "triage_issues": driven}
                 passed = True
             else:
                 record = engine.rollback(args.issue_id, actor=args.actor, reason=args.reason)

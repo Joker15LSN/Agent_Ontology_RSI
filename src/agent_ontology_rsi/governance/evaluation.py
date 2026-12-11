@@ -2,9 +2,11 @@
 
 评估刻意脱离 Agent 推理链路：L3 直接对 ``OntologyReader``（在线读取面的同一个接口，
 scope 钉到候选或父版本）测 Competency Questions 的知识召回，避免"Agent 靠别的工具
-答对、掩盖本体缺失"的假阳性。L4 是固定 harness 下的成对任务回放
-（Backbone-Conditional Paired Evaluation）：父版本与候选版本用同一任务集、同一时钟、
-同一 seed，父侧基线天然确定，三 seed 复跑的差值标准差为 0（<2pp 验收线由此满足）。
+答对、掩盖本体缺失"的假阳性。L4 是固定 harness 下的成对**真实执行**
+（Backbone-Conditional Paired Evaluation）：父子两侧各跑一遍 AgentScope 任务链
+（:mod:`.agent_task` 的 ``run_question``），按执行结果与期望覆盖裁决通过率；同一
+任务集、同一时钟、同一 seed，父侧基线天然确定，复跑差值标准差为 0（<2pp 验收线
+由此满足）。
 
 所有指标都是纯函数 + 只读查询，没有任何随机采样；"可复现"由输入显式声明
 （harness/model/snapshot/seed 常量）而非靠环境巧合。
@@ -112,23 +114,31 @@ def score_competency_questions(harness: EvaluationHarness, scope: Any) -> dict[s
 
 
 def score_tasks(harness: EvaluationHarness, scope: Any) -> dict[str, Any]:
-    """L4 回放单元：任务通过 = 期望概念全部出现在 top-K 检索或 2 跳子图内。"""
+    """L4：逐任务**真实执行** Agent 任务链（browse→resolve→作答，见 agent_task）。
+
+    通过 = 任务链完整执行（两次工具语义事件都发生）∧ 期望概念出现在执行观测到的
+    术语集 ∧ 期望约束（若声明）全部被 resolve 返回。召回指标仍归 L3 单独核对。
+    """
+    from .agent_task import run_question
+
     passes: list[str] = []
     fails: list[str] = []
+    per_task: list[dict[str, Any]] = []
     for task in harness.tasks:
-        retrieved = _retrieved_ids(harness, scope, {"question": task["query"], "domain": task.get("domain")})
-        nodes, _edges, _rules = _subgraph(harness, scope, retrieved)
-        covered = set(retrieved) | nodes
-        if set(task["expected_terms"]) <= covered:
-            passes.append(task["task_id"])
-        else:
-            fails.append(task["task_id"])
+        outcome = run_question(task, reader=harness.reader, scope=scope, seed=FIXED_SEED)
+        (passes if outcome["passed"] else fails).append(task["task_id"])
+        per_task.append({key: outcome[key] for key in (
+            "task_id", "passed", "status", "error", "trace_anchor",
+            "tool_events", "observed_terms", "observed_constraints",
+        )})
     total = len(harness.tasks)
     return {
         "pass_rate": round(len(passes) / max(1, total), 4),
         "passed": passes,
         "failed": fails,
         "tasks": total,
+        "executed": len(per_task),
+        "per_task": per_task,
         "harness": {"id": HARNESS_ID, "model": MODEL_ID, "snapshot": SNAPSHOT_ID, "seed": FIXED_SEED},
     }
 
@@ -239,20 +249,29 @@ def l3_recall_report(parent: dict[str, Any], candidate: dict[str, Any]) -> dict[
 
 
 def l4_e2e_report(paired: dict[str, Any], prediction_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    candidate_l4 = paired["candidate"]["l4"]
+    parent_l4 = paired["parent"]["l4"]
     return {
         "level": "L4",
-        "name": "端到端成对回放（固定 harness/model/snapshot/seed）",
+        "name": "端到端成对回放（固定 harness/model/snapshot/seed，真实执行 Agent 任务链）",
         "passed": all(row["met"] for row in prediction_rows) if prediction_rows else paired["deltas_pp"]["task_pass_rate"] >= 0,
         "metrics": {
-            "task_pass_rate_parent": paired["parent"]["l4"]["pass_rate"],
-            "task_pass_rate_candidate": paired["candidate"]["l4"]["pass_rate"],
+            "task_pass_rate_parent": parent_l4["pass_rate"],
+            "task_pass_rate_candidate": candidate_l4["pass_rate"],
+            "executed_parent": parent_l4.get("executed", 0),
+            "executed_candidate": candidate_l4.get("executed", 0),
             "deltas_pp": paired["deltas_pp"],
             "stddev_pp": paired["determinism"]["stddev_pp"],
             "harness": paired["parent"]["l4"]["harness"],
         },
         "summary": (
-            f"任务通过率 {paired['parent']['l4']['pass_rate']:.2f}→{paired['candidate']['l4']['pass_rate']:.2f}；"
+            f"任务通过率 {parent_l4['pass_rate']:.2f}→{candidate_l4['pass_rate']:.2f}"
+            f"（候选侧真实执行 {candidate_l4.get('executed', 0)} 个 Agent 任务）；"
             f"预测核对 {sum(1 for r in prediction_rows if r['met'])}/{len(prediction_rows)} 条成立"
         ),
-        "detail": {"predictions": prediction_rows},
+        "detail": {
+            "predictions": prediction_rows,
+            "task_executions": candidate_l4.get("per_task", []),
+            "parent_executions": parent_l4.get("per_task", []),
+        },
     }

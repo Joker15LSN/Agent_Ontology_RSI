@@ -586,5 +586,285 @@ class SeedDocumentTests(unittest.TestCase):
                 self.assertIn(ref, seed_evidences | base_evidences, f"{spec['id']} 引用 {ref}")
 
 
+class SignalTriageTests(unittest.TestCase):
+    """五类 Demo 信号登记即分诊：开单确定、重复不多开、非信号不开单。"""
+
+    def setUp(self) -> None:
+        self.ledger = InMemoryGovernanceLedger(clock=lambda: NOW)
+
+    def _event(self, *, kind: str, event_id: str, **payload) -> dict:
+        return {
+            "event_id": event_id,
+            "kind": kind,
+            "dedupe_key": event_id,
+            "tenant_id": "T_ACME",
+            "business_domain": "operation_360",
+            "occurred_at": NOW,
+            "payload": payload,
+        }
+
+    def test_supported_signal_creates_a_visible_issue(self) -> None:
+        for kind, payload in (
+            ("workload_cold_start", {"query": "线索转化"}),
+            ("trace_cluster", {"cluster": "funnel_gap"}),
+            ("user_correction", {"term_id": "term:metric:contract_amount"}),
+            ("schema_drift", {"table": "dw_fin.dws_contract_summary"}),
+            ("authoritative_release", {"doc": "org_master_v3"}),
+        ):
+            self.assertTrue(self.ledger.register_event(self._event(kind=kind, event_id=f"evt:{kind}", **payload)))
+        queue = {record.id for record in self.ledger.queue()}
+        for kind in ("workload_cold_start", "trace_cluster", "user_correction", "schema_drift", "authoritative_release"):
+            self.assertTrue(any(issue_id.startswith(f"iss:evt_triage_{kind}_") for issue_id in queue), kind)
+
+    def test_repeated_signal_reuses_the_same_issue(self) -> None:
+        self.ledger.register_event(self._event(kind="schema_drift", event_id="evt:a", table="dw_a"))
+        self.ledger.register_event(self._event(kind="schema_drift", event_id="evt:b", table="dw_a"))
+        triaged = [record.id for record in self.ledger.queue() if "evt_triage" in record.id]
+        self.assertEqual(len(triaged), 1)
+        self.assertEqual(self.ledger.events["evt:b"]["issue_id"], triaged[0])
+
+    def test_distinct_anchor_opens_a_separate_issue(self) -> None:
+        self.ledger.register_event(self._event(kind="schema_drift", event_id="evt:a", table="dw_a"))
+        self.ledger.register_event(self._event(kind="schema_drift", event_id="evt:b", table="dw_b"))
+        self.assertEqual(len([r for r in self.ledger.queue() if "evt_triage" in r.id]), 2)
+
+    def test_non_signal_events_are_rejected_at_the_ledger_surface(self) -> None:
+        # 与 PG governance.event.kind 约束同一语义：订单/指标数值等普通数据更新走
+        # 数据管线，登记治理账本本身就被拒绝，永无开单可能。
+        for kind in ("order_update", "metric_value_refresh", "data_pipeline_batch"):
+            with self.assertRaises(ValueError):
+                self.ledger.register_event(self._event(kind=kind, event_id=f"evt:{kind}", table="dw_a"))
+        self.assertEqual(self.ledger.queue(), [])
+        self.assertEqual(self.ledger.unlinked_signal_events(), [])
+
+    def test_pre_linked_seed_events_are_not_retriaged(self) -> None:
+        event = self._event(kind="schema_drift", event_id="evt:seed", table="dw_a")
+        event["issue_id"] = "iss:evt_schema_drift_contract"
+        self.ledger.register_event(event)
+        self.assertEqual([r.id for r in self.ledger.queue()], [])
+
+    def test_prediction_mirror_matches_seed(self) -> None:
+        """分诊预测模板与同 kind 种子工单对拍，防止两处口径悄悄漂移。"""
+        from agent_ontology_rsi.governance.triage import PREDICTIONS_BY_KIND
+
+        doc = json.loads(SEED_FILE.read_text(encoding="utf-8"))
+        by_kind = {issue["source"]: issue for issue in doc["issues"] if issue["source"] in PREDICTIONS_BY_KIND}
+        self.assertEqual(set(by_kind), set(PREDICTIONS_BY_KIND))
+        for kind, issue in by_kind.items():
+            self.assertEqual(
+                {(r["metric"], r["min_delta_pp"]) for r in issue["expected_improvements"]},
+                {(r["metric"], r["min_delta_pp"]) for r in PREDICTIONS_BY_KIND[kind]},
+                kind,
+            )
+
+    def test_authoritative_release_gets_an_approvable_binding(self) -> None:
+        self.ledger.register_event(self._event(kind="authoritative_release", event_id="evt:rel", doc="org_master_v3"))
+        record = next(r for r in self.ledger.queue() if "evt_triage" in r.id)
+        self.assertEqual(record.tier, "L3")
+        self.assertEqual(record.owner_binding, "org_master_owner")
+
+    def test_l4_task_execution_drives_the_reader_and_anchors_results(self) -> None:
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.evaluation import EvaluationHarness, paired_evaluation
+
+        operations: list[str] = []
+
+        class Reader:
+            def browse(self, scope, **query):
+                operations.append(f"browse:{scope.ontology_ver}")
+                return SimpleNamespace(results=[SimpleNamespace(id="term:independent", score=1.0)])
+
+            def resolve(self, scope, request):
+                operations.append(f"resolve:{scope.ontology_ver}")
+                return SimpleNamespace(terms=[], relations=[], mappings=[], constraints=[])
+
+        harness = EvaluationHarness(
+            Reader(),
+            SimpleNamespace(ontology_ver="O_demo"),
+            SimpleNamespace(ontology_ver="O_demo_cx_a1"),
+            [],
+            [{"task_id": "t04-independent-task", "query": "按口径执行合同金额查询",
+              "expected_terms": ["term:independent"]}],
+        )
+        report = paired_evaluation(harness)
+        self.assertEqual(sorted(set(operations.split(":")[0] for operations in operations)), ["browse", "resolve"])
+        for side in ("parent", "candidate"):
+            l4 = report[side]["l4"]
+            self.assertEqual(l4["tasks"], 1)
+            self.assertEqual(l4["executed"], 1)
+            self.assertEqual(l4["pass_rate"], 1.0)
+            self.assertEqual(l4["per_task"][0]["tool_events"], ["browse", "resolve"])
+            self.assertEqual(len(l4["per_task"][0]["trace_anchor"]), 32)
+        self.assertEqual(
+            paired_evaluation(harness)["candidate"]["l4"]["per_task"][0]["trace_anchor"],
+            report["candidate"]["l4"]["per_task"][0]["trace_anchor"],
+            "任务锚点必须对同一输入确定（可回溯、可复跑）",
+        )
+
+    def test_l4_fails_when_the_agent_task_chain_breaks(self) -> None:
+        """任务链断在第二个工具上时不能算通过：resolve 事件缺失即判负。
+
+        AgentScope 把工具异常转成 error 结果块继续推进，所以裁决只能看
+        真实发生的语义事件与观测集合，而不是看 Agent 是否报错。
+        """
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.agent_task import run_question
+
+        class Reader:
+            def browse(self, scope, **query):
+                return SimpleNamespace(results=[SimpleNamespace(id="term:independent", score=1.0)])
+
+            def resolve(self, scope, request):
+                raise RuntimeError("reader unavailable")
+
+        outcome = run_question(
+            {"task_id": "t04-broken", "query": "按口径执行合同金额查询", "expected_terms": ["term:independent"]},
+            reader=Reader(), scope=SimpleNamespace(ontology_ver="O_demo"), seed=20261211,
+        )
+        self.assertFalse(outcome["passed"])
+        self.assertEqual(outcome["tool_events"], ["browse"])
+        self.assertEqual(outcome["observed_constraints"], [])
+
+    def test_l4_reports_model_failures_as_errors_not_crashes(self) -> None:
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.agent_task import run_question
+
+        class Reader:
+            def browse(self, scope, **query):
+                raise RuntimeError("browse unavailable")
+
+            def resolve(self, scope, request):
+                return SimpleNamespace(terms=[], relations=[], mappings=[], constraints=[])
+
+        outcome = run_question(
+            {"task_id": "t04-broken-browse", "query": "q", "expected_terms": ["term:independent"]},
+            reader=Reader(), scope=SimpleNamespace(ontology_ver="O_demo"), seed=20261211,
+        )
+        self.assertFalse(outcome["passed"])
+        self.assertEqual(outcome["observed_terms"], [])
+
+    def test_l4_requires_the_expected_concepts_actually_retrieved(self) -> None:
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.agent_task import run_question
+
+        class Reader:
+            def browse(self, scope, **query):
+                return SimpleNamespace(results=[SimpleNamespace(id="term:other", score=1.0)])
+
+            def resolve(self, scope, request):
+                return SimpleNamespace(terms=[], relations=[], mappings=[], constraints=[])
+
+        outcome = run_question(
+            {"task_id": "t04-miss", "query": "合同额", "expected_terms": ["term:independent"]},
+            reader=Reader(), scope=SimpleNamespace(ontology_ver="O_demo"), seed=20261211,
+        )
+        self.assertFalse(outcome["passed"])
+        self.assertIn("term:other", outcome["observed_terms"])
+
+    def test_l4_constraint_expectation_is_checked_against_resolved_rules(self) -> None:
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.agent_task import run_question
+
+        class Reader:
+            def browse(self, scope, **query):
+                return SimpleNamespace(results=[SimpleNamespace(id="term:metric:contract_amount", score=1.0)])
+
+            def resolve(self, scope, request):
+                return SimpleNamespace(
+                    terms=[SimpleNamespace(id="term:metric:contract_amount")],
+                    relations=[], mappings=[],
+                    constraints=[SimpleNamespace(id="rule:caliber_cny_wan")],
+                )
+
+        scope = SimpleNamespace(ontology_ver="O_demo")
+        task = {
+            "task_id": "t04-constraint", "query": "合同额口径",
+            "expected_terms": ["term:metric:contract_amount"],
+            "expected_constraints": ["rule:caliber_cny_wan"],
+        }
+        self.assertTrue(run_question(task, reader=Reader(), scope=scope, seed=20261211)["passed"])
+        task_missing = {**task, "expected_constraints": ["rule:absent"]}
+        self.assertFalse(run_question(task_missing, reader=Reader(), scope=scope, seed=20261211)["passed"])
+
+
+class UserDecisionProtectionTests(unittest.TestCase):
+    """装载保护判定：外部真实签批/回滚必须整单绕开，预设重放不受影响。"""
+
+    FLOW = [
+        "EVIDENCE_COLLECTED", "GAP_ANALYZED", "PATCH_PROPOSED",
+        "VALIDATED", "IMPACT_ANALYZED", "GATED", "PENDING_APPROVAL",
+    ]
+
+    def setUp(self) -> None:
+        self.ledger = InMemoryGovernanceLedger(clock=lambda: NOW)
+        self.document = {"issues": [
+            {"id": "iss:preset-reject", "preset_decision": {"idempotency_key": "preset-reject-key"}},
+            {"id": "iss:external"},
+            {"id": "iss:manual-rollback"},
+            {"id": "iss:preset-rollback", "preset_rollback": {"actor": "demo-ops"}},
+        ]}
+
+    def _create(self, issue_id: str, *, tier: str = "L2") -> None:
+        self.ledger.create_issue(
+            id=issue_id, tenant_id="T_ACME", business_domain="operation_360",
+            title="t", reason="r", source="manual", governance_tier=tier, budget=2,
+            base_version="O_demo", evidence_refs=[], expected_improvements=[],
+        )
+
+    def _advance_to_pending(self, issue_id: str) -> None:
+        for state in self.FLOW:
+            self.ledger.transition(issue_id, to_state=state, actor="governance-engine", reason="flow")
+
+    def _decide(self, issue_id: str, key: str, decision: str = "approve") -> None:
+        record = self.ledger.fetch(issue_id)
+        self.ledger.decide(
+            grant=GOVERNANCE_GRANTS[GOVERNANCE_APPROVER], subject="demo-governance-approver",
+            role=GOVERNANCE_APPROVER, issue_id=issue_id, decision=decision, reason=f"decision-{key}",
+            expected_revision=record.revision, idempotency_key=key,
+        )
+
+    def test_protection_classifier(self) -> None:
+        from agent_ontology_rsi.governance.verify import _protected_issues
+
+        self._create("iss:preset-reject")
+        self._advance_to_pending("iss:preset-reject")
+        self._decide("iss:preset-reject", "preset-reject-key", "reject")
+
+        self._create("iss:external")
+        self._advance_to_pending("iss:external")
+        self._decide("iss:external", "user-approval-key")
+
+        self._create("iss:manual-rollback")
+        self._advance_to_pending("iss:manual-rollback")
+        self.ledger.transition("iss:manual-rollback", to_state="PUBLISHED", actor="governance-engine", reason="L1 auto")
+        self.ledger.transition("iss:manual-rollback", to_state="ROLLED_BACK", actor="demo-ops", reason="人工回滚")
+
+        self._create("iss:preset-rollback")
+        self._advance_to_pending("iss:preset-rollback")
+        self.ledger.transition("iss:preset-rollback", to_state="PUBLISHED", actor="governance-engine", reason="L1 auto")
+        self.ledger.transition("iss:preset-rollback", to_state="ROLLED_BACK", actor="demo-ops", reason="预设回滚")
+
+        protected, broken = _protected_issues(self.ledger, self.document)
+        self.assertEqual(sorted(protected), ["iss:external", "iss:manual-rollback"])
+        self.assertEqual(broken, {})
+        self.assertEqual(protected["iss:external"].state, "PUBLISHED")
+
+    def test_broken_audit_on_protected_issue_is_flagged(self) -> None:
+        from agent_ontology_rsi.governance.verify import _protected_issues
+
+        self._create("iss:external")
+        self._advance_to_pending("iss:external")
+        self._decide("iss:external", "user-approval-key")
+        self.ledger.issues["iss:external"]["revision"] += 1  # 模拟审计链被外力拉断
+        protected, broken = _protected_issues(self.ledger, self.document)
+        self.assertIn("iss:external", protected)
+        self.assertIn("iss:external", broken)
+
+
 if __name__ == "__main__":
     unittest.main()
