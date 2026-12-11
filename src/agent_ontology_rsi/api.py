@@ -41,6 +41,13 @@ from .evaluation.ledger import (
     RollingBatchUnavailable,
 )
 from .experience import corpus_path, read_experience
+from .experience_center.contracts import ScopeForbidden
+from .experience_center.grants import (
+    PUBLIC,
+    honoured_trace_visibility,
+    publishing_tenant,
+    scope_for,
+)
 from .experience_center.http import router as experience_router
 from .experience_center.repository import make_store as make_experience_store
 from .harness import RunHarness
@@ -254,10 +261,36 @@ def _run_identity(request: Request) -> Identity | None:
 
 @app.get("/api/traces/{trace_id}")
 def trace(request: Request, trace_id: str) -> dict[str, Any]:
+    """回放一条入库轨迹：本租户公开轨迹沿用旧入口，受限轨迹按服务端验签的归属边界放行。
+
+    判定只看轨迹自带的来源列（写入时由服务端解析出的授权快照盖章）加版本化种子的边界规则，不看
+    调用方是否知道 trace_id，也不看前端有没有把句柄藏起来：未知 id 与无权查看都是 `404`，无效凭据
+    与对受限轨迹的匿名请求都是 `401`。别的租户跑出来的轨迹即使带着公开的默认章，也不属于本租户的
+    公开经验，同样要先验签再判归属。
+    """
     document = _store(request).trace(trace_id)
     if document is None:
         raise HTTPException(status_code=404, detail=f"trace {trace_id!r} not found")
+    _authorize_trace(request, document)
     return document
+
+
+def _authorize_trace(request: Request, document: dict[str, Any]) -> None:
+    settings = request.app.state.settings
+    visibility = honoured_trace_visibility(settings, document)
+    tenant = str(document.get("tenant") or "")
+    identity = _run_identity(request)
+    if identity is None:
+        # 匿名只沿用本租户公开轨迹的旧入口；来源是别的租户时，默认章再松也要先验签再判。
+        if visibility == PUBLIC and tenant in ("", publishing_tenant(settings)):
+            return
+        raise HTTPException(status_code=401, detail="受限轨迹需要有效的 Demo 凭据")
+    try:
+        grant = scope_for(settings, identity)
+    except ScopeForbidden:
+        raise HTTPException(status_code=404, detail=f"trace {document.get('trace_id')!r} not found") from None
+    if not grant.reads_trace(document, settings):
+        raise HTTPException(status_code=404, detail=f"trace {document.get('trace_id')!r} not found")
 
 
 @app.get("/api/demo/quarantine")

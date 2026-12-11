@@ -25,6 +25,7 @@ already closed.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -56,6 +57,11 @@ MODEL_MODE = "scripted-demo"
 # The identity a run falls back to when its caller is the CLI rather than an HTTP request
 # holding a verified token: the Demo operator, never a wider role.
 DEFAULT_RUN_IDENTITY = Identity(subject="cli-operator", label="经营分析员（CLI）", role=OPERATOR)
+# A run whose authority never resolved holds no scope at all, so it must not inherit the release
+# bundle's declared anchor either.  This is the anchor for "nothing was authorized": shaped like a
+# scope hash (the trajectory contract requires one) and unreachable by :attr:`Grant.scope_hash`,
+# whose material always starts with a tenant id.
+NO_AUTHORITY_ANCHOR = f"sha256:{hashlib.sha256(b'refused:no-authorized-scope').hexdigest()}"
 
 
 @dataclass
@@ -97,18 +103,29 @@ class GovernedRun:
         }
 
 
-def build_governed_run(
+@dataclass(frozen=True)
+class RunAuthority:
+    """The bundle binding and grant one run executes under, resolved before the agent exists.
+
+    :func:`resolve_authority` is split out of :func:`build_governed_run` because the SSE envelope
+    and the persisted trajectory must anchor the *same* scope the run will really hold: the anchor
+    is written before the first frame, so it has to come from this resolution rather than a copy
+    of the bundle's declared value.
+    """
+
+    binding: BundleBinding
+    grant: Grant
+
+
+def resolve_authority(
     *,
     settings: Settings,
     assets: HarnessAssets,
-    store: RuntimeData,
     row: QuestionRow,
-    script: DemoScript,
-    collector: RunCollector,
     envelope: Mapping[str, Any],
     identity: Identity | None = None,
-) -> GovernedRun:
-    """Assemble the agent for one run, binding every seam to a registered version."""
+) -> RunAuthority:
+    """Bundle ∩ verified role, or a refusal: never a wider authority than either side holds."""
     caller = identity or DEFAULT_RUN_IDENTITY
     anchors = {str(key).removeprefix("enterprise."): value for key, value in envelope.items()}
     binding = assets.binding(row.bundle_id, anchors=anchors, scenario=row.scenario)
@@ -120,6 +137,31 @@ def build_governed_run(
         role_scopes=assets.seed.get("role_scopes") or [],
         workspace_dir=str(settings.workspace_dir),
     )
+    return RunAuthority(binding=binding, grant=grant)
+
+
+def build_governed_run(
+    *,
+    settings: Settings,
+    assets: HarnessAssets,
+    store: RuntimeData,
+    row: QuestionRow,
+    script: DemoScript,
+    collector: RunCollector,
+    envelope: Mapping[str, Any],
+    identity: Identity | None = None,
+    authority: RunAuthority | None = None,
+) -> GovernedRun:
+    """Assemble the agent for one run, binding every seam to a registered version."""
+    authority = authority or resolve_authority(
+        settings=settings,
+        assets=assets,
+        row=row,
+        envelope=envelope,
+        identity=identity,
+    )
+    binding, grant = authority.binding, authority.grant
+    anchors = {str(key).removeprefix("enterprise."): value for key, value in envelope.items()}
     verification = assets.policy("verification").body
     evidence = RunEvidence(verification.get("evidence_fields") or [])
     team = TeamRouter(

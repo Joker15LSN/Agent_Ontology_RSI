@@ -14,7 +14,11 @@ properties of the *assembly* and must fail before a run starts:
   tool, tenant, business domain or component version that is not registered is a
   widening attempt, and :class:`PolicyAssemblyError` says exactly which one;
 * ``scope_delta`` must stay empty.  It exists so a reviewer can see that the
-  widening surface is declared and checked, not so that anyone can use it.
+  widening surface is declared and checked, not so that anyone can use it;
+* a policy may not switch a **kernel invariant** off.  ``KERNEL_INVARIANTS`` lists
+  the declared keys whose whole purpose is that the kernel always runs — turning one
+  off is not narrowing a permission, it removes the governance the bundle promises, so
+  the asset is refused at load and again where the gate is built.
 """
 
 from __future__ import annotations
@@ -37,6 +41,28 @@ _VERSION_PREFIX = re.compile(r"^(?P<prefix>[a-z-]+-v)(?P<number>\d+)$")
 
 class PolicyAssemblyError(ValueError):
     """A declarative asset asks for something the kernel will not grant."""
+
+
+# 内核不变量：component -> (策略键 -> 该键守住的承诺)。策略可以把工具、域、预算收窄，
+# 但不能把固定内核本身关掉，所以这些键一旦声明就必须为真；缺失等价于为真（消费侧默认 True）。
+KERNEL_INVARIANTS: dict[str, dict[str, str]] = {
+    "verification": {"block_until_verified": "未核验的答复不得进入对外文本"},
+    "context_engineering": {"pin_hard_rules": "压缩后的上下文必须回钉强制口径"},
+}
+
+
+def assert_kernel_invariants(component: str, policy: Any) -> None:
+    """Refuse a policy that switches off a kernel invariant.
+
+    Accepts either the raw policy body or a loaded :class:`PolicyDocument`, since both are what
+    the kernel hands to the middleware that enforces the promise.
+    """
+    body = policy.body if isinstance(policy, PolicyDocument) else policy
+    for key, promise in (KERNEL_INVARIANTS.get(component) or {}).items():
+        if key in body and not bool(body[key]):
+            raise PolicyAssemblyError(
+                f"{component}.{key} 只能为真：该开关守住「{promise}」，属于固定内核不变量而非可收窄的权限配置"
+            )
 
 
 @dataclass(frozen=True)
@@ -178,6 +204,7 @@ class HarnessAssets:
                 raise PolicyAssemblyError(
                     f"{component}: manifest binds {components[component].version} but the document says {policy.version}"
                 )
+            assert_kernel_invariants(component, policy.body)
 
         prompts = _load_prompts(base / "prompts" / "reasoning")
         prompt_index = yaml.safe_load((base / "prompts" / "index.yaml").read_text(encoding="utf-8")) or {}

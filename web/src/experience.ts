@@ -2,8 +2,8 @@
  * 授权经验浏览与同源后端之间的唯一接口层（迭代 5）。
  *
  * 身份与权限
- * - 两个入口都带 `Authorization: Bearer <Demo 凭据>`；凭据由调用方传入，只存在于当前页面会话，
- *   本模块不写持久化存储、URL 或静态资源。
+ * - 三个入口（列表、详情、证据轨迹回放）都带 `Authorization: Bearer <Demo 凭据>`；凭据由调用方传入，
+ *   只存在于当前页面会话，本模块不写持久化存储、URL 或静态资源。
  * - 客户端只发送查询过滤（`stage`、`limit`）；租户、身份、业务域与受限数据范围一律由服务端判定，
  *   请求里不带任何身份、租户、域或 scope 字段。
  * - 401 → `unauthenticated`（凭据缺失或无效），403 → `forbidden`（身份没有经验入口），
@@ -16,8 +16,10 @@
  *
  * 失败行为
  * - 连接失败归入 `unavailable`；中止请求原样抛出，由调用方按序号丢弃迟到响应。
+ * - `readTrace` 沿用同一份 Bearer 回放证据轨迹：`401` 表示凭据缺失或无效，`404` 表示轨迹不存在或当前身份无权读取。
  */
 
+import { fetchPersistedTrace, type Trajectory } from './api';
 import { describeError, isRecord, readErrorDetail, type JsonRecord } from './http';
 
 export type ExperienceStage = 'episode' | 'pattern' | 'verified';
@@ -67,6 +69,7 @@ export type ExperienceQuery = { stage: ExperienceStage; limit: number };
 export type ExperienceSession = {
   listEntries(query: ExperienceQuery, signal?: AbortSignal): Promise<ExperienceSummary[]>;
   readEntry(id: string, signal?: AbortSignal): Promise<ExperienceDetail>;
+  readTrace(traceId: string, signal?: AbortSignal): Promise<Trajectory>;
 };
 
 function invalid(message: string): ExperienceError {
@@ -241,6 +244,10 @@ export function openExperienceSession(credential: string): ExperienceSession {
 
     async readEntry(id, signal) {
       return parseDetail(await readJson(`/api/experience/${encodeURIComponent(id)}`, signal));
+    },
+
+    async readTrace(traceId, signal) {
+      return fetchPersistedTrace(traceId, signal, token);
     },
   };
 }

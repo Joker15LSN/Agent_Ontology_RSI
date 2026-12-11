@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Trajectory } from '../api';
 import {
   EXPERIENCE_STAGES,
   openExperienceSession,
@@ -23,6 +24,9 @@ export const STAGE_TEXT: Record<ExperienceStage, string> = {
 
 const DEFAULT_LIMIT = '10';
 
+/** 打开证据轨迹：回放请求由发起点击时的会话提供，身份切换后调用方负责作废。 */
+type TraceOpener = (traceId: string, load: (signal: AbortSignal) => Promise<Trajectory>) => void;
+
 function idlePanel<T>(): Panel<T> {
   return { status: 'idle', data: null, message: '' };
 }
@@ -34,7 +38,15 @@ function parsePositiveInteger(raw: string): number | null {
   return value >= 1 ? value : null;
 }
 
-export function ExperienceWorkbench({ onOpenTrace }: { onOpenTrace?: (traceId: string) => void }) {
+export function ExperienceWorkbench({
+  onOpenTrace,
+  onIdentityReset,
+  hidden = false,
+}: {
+  onOpenTrace?: TraceOpener;
+  onIdentityReset?: () => void;
+  hidden?: boolean;
+}) {
   const [draft, setDraft] = useState('');
   const [connected, setConnected] = useState(false);
   const [stage, setStage] = useState<ExperienceStage>('episode');
@@ -76,6 +88,7 @@ export function ExperienceWorkbench({ onOpenTrace }: { onOpenTrace?: (traceId: s
   }
 
   function resetIdentityState() {
+    onIdentityReset?.();
     for (const slot of Object.values(slots.current)) {
       slot.controller?.abort();
       slot.controller = null;
@@ -153,11 +166,12 @@ export function ExperienceWorkbench({ onOpenTrace }: { onOpenTrace?: (traceId: s
   const activeId = detail.data?.id ?? '';
 
   return (
-    <section aria-labelledby="experience-heading">
+    <section aria-labelledby="experience-heading" hidden={hidden}>
       <h2 id="experience-heading">授权经验浏览</h2>
       <p>
         凭据只用于本页面向同源经验接口发起授权请求，不写入源码、URL 或持久化存储；页面只发送阶段与条数两个查询过滤，
-        可见条目、证据 trace_id 与晋升结果都由服务端按当前身份判定。
+        可见条目、证据 trace_id 与晋升结果都由服务端按当前身份判定。从详情打开证据轨迹时，同源回放沿用当前身份；
+        切换或清除身份会撤销该请求并清空已加载的受限轨迹。
       </p>
 
       <form
@@ -336,7 +350,12 @@ export function ExperienceWorkbench({ onOpenTrace }: { onOpenTrace?: (traceId: s
                         <button
                           type="button"
                           className="link"
-                          onClick={() => onOpenTrace(evidence.trace_id as string)}
+                          onClick={() => {
+                            const session = sessionRef.current;
+                            const traceId = evidence.trace_id;
+                            if (!session || !traceId) return;
+                            onOpenTrace(traceId, (signal) => session.readTrace(traceId, signal));
+                          }}
                         >
                           在轨迹工作台打开
                         </button>

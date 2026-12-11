@@ -47,7 +47,7 @@ from agent_ontology_rsi.experience_center.repository import (
 from agent_ontology_rsi.identity import DEMO_IDENTITIES, Identity, mint
 from agent_ontology_rsi.harness import RunHarness
 from agent_ontology_rsi.runtime import Settings
-from agent_ontology_rsi.store import build_store
+from agent_ontology_rsi.store import TRACE_PROVENANCE_COLUMNS as PROVENANCE_KEYS, build_store
 from agent_ontology_rsi.telemetry import Observability
 
 DEPARTMENT = "经营分析中心"
@@ -61,8 +61,17 @@ def trace(
     answer: str = "华东区域 2026 年合同额为 2450.00 万元，共 3 份合同。",
     duration_ms: int = 900,
     created_at: str = "2026-12-06T00:00:00Z",
+    tenant: str = "T_ACME",
+    visibility: str = "public",
+    owner_subject: str = "demo-operator",
+    owner_department: str = "华东销售部",
+    effective_domains: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """A trajectory row shaped like ``store.recent_traces`` output."""
+    """A trajectory row shaped like ``store.recent_traces`` output, provenance included.
+
+    An empty ``effective_domains`` is the legacy shape: the row predates migration ``0010``, so
+    the funnel has nothing more trustworthy than the question's declared domains to work from.
+    """
     return {
         "trace_id": trace_id,
         "question_id": question_id,
@@ -72,6 +81,11 @@ def trace(
         "status": status,
         "duration_ms": duration_ms,
         "demo_version": "demo-v5",
+        "tenant": tenant,
+        "visibility": visibility,
+        "owner_subject": owner_subject,
+        "owner_department": owner_department,
+        "effective_domains": list(effective_domains),
         "envelope": {"enterprise.release_bundle_id": "R_iter5"},
         "events": [
             {"seq": 1, "name": "tool_call", "payload": {"tool": "query_contract_metric", "args": {"employee_no": "EMP0001"}}},
@@ -153,6 +167,47 @@ class EpisodeStageTest(unittest.TestCase):
         )
         self.assertNotEqual(entry.department, DEPARTMENT)
 
+    def test_run_from_another_tenant_never_enters_this_tenants_experience(self) -> None:
+        # 另一租户跑同一道题（哪怕被拒）也不能被按题目归并成本租户的公共经验：隔离看的是
+        # 入库时盖上的租户章，不是题面声明。
+        produced, held = funnel().episodes(
+            [
+                trace("f" * 32, "q_a", tenant="T_BRIDGE", owner_subject="bridge-operator",
+                      owner_department="北辰集团运营组", effective_domains=()),
+                trace("1" * 32, "q_a"),
+            ]
+        )
+        self.assertEqual([entry.id for entry in produced], ["exp-episode-" + "1" * 12])
+        self.assertEqual(len(held), 1)
+        self.assertIn("T_BRIDGE", held[0]["reason"])
+        self.assertIn("按租户隔离", held[0]["reason"])
+
+    def test_episode_domains_are_narrowed_to_the_authority_the_run_actually_held(self) -> None:
+        # 题面声明两个域，但这次运行只被授权 contract_ops：越权域不写进 episode，也不参与聚类。
+        produced, _ = funnel().episodes(
+            [trace("2" * 32, "q_hr", visibility="department", owner_department=DEPARTMENT,
+                   effective_domains=("contract_ops",))]
+        )
+        entry = produced[0]
+        self.assertEqual(entry.domains, ("contract_ops",))
+        self.assertEqual(entry.scope, "department")
+        self.assertEqual(entry.tenant, "T_ACME")
+
+    def test_trace_visibility_only_tightens_the_declared_scope(self) -> None:
+        produced, _ = funnel().episodes([trace("3" * 32, "q_a", visibility="department")])
+        self.assertEqual(produced[0].scope, "department", "public 题目上盖了 department 章时按更严的发布")
+        produced, _ = funnel().episodes([trace("4" * 32, "q_hr", visibility="public")])
+        self.assertEqual(produced[0].scope, "department", "种子声明的 department 不会被默认可见性放宽")
+
+    def test_legacy_row_without_provenance_still_publishes_as_public(self) -> None:
+        row = trace("5" * 32, "q_a")
+        for key in ("tenant", "visibility", "owner_subject", "owner_department", "effective_domains"):
+            row.pop(key)
+        produced, held = funnel().episodes([row])
+        self.assertEqual([entry.id for entry in produced], ["exp-episode-" + "5" * 12])
+        self.assertEqual(held, [], "迁移 0010 之前入库的公开 Demo 轨迹仍可检索")
+        self.assertEqual(produced[0].tenant, "T_ACME")
+
     def test_text_is_scrubbed_on_the_way_in_and_the_rules_are_recorded(self) -> None:
         produced, _ = funnel().episodes([trace("f" * 32, "q_a")])
         entry = produced[0]
@@ -186,7 +241,12 @@ class PatternStageTest(unittest.TestCase):
         self.assertEqual(sorted(cluster.metrics["question_ids"]), ["q_a", "q_b", "q_c", "q_hr"])
         self.assertEqual(cluster.metrics["runs"], 4)
         self.assertEqual(cluster.scope, "department", "one department member narrows the whole cluster")
-        self.assertTrue(all(item.trace_id for item in cluster.evidence))
+        self.assertEqual(
+            sorted(item.trace_id for item in cluster.evidence if item.trace_id),
+            ["3" * 32],
+            "卡片给出的句柄必须落在卡片自己的边界内：比聚类更松的成员只留标签，"
+            "否则一张 department 卡会指向一条谁都能回放的轨迹",
+        )
         self.assertEqual([entry["domain"] for entry in held], ["hr_org"])
 
     def test_all_failed_cluster_never_becomes_a_positive_pattern(self) -> None:
@@ -256,7 +316,25 @@ class PromotionGateTest(unittest.TestCase):
                             candidate={"pass_rate": 0.95, "p95_latency_ms": 700})
         )
         self.assertEqual(single, [])
-        self.assertIn("跨域策略需在 2 个域验证", decisions[0]["reasons"][0])
+        self.assertIn("跨域策略需在 2 个不同的已登记业务域验证", decisions[0]["reasons"][0])
+
+        # 同一个域写两遍不是第二个业务域：判定看去重后仍已登记的域。
+        duplicated, decisions = self.decide(
+            self._candidate(target_kind="policy", domains=["hr_org", "hr_org"],
+                            baseline={"pass_rate": 0.7, "p95_latency_ms": 1100},
+                            candidate={"pass_rate": 0.95, "p95_latency_ms": 700})
+        )
+        self.assertEqual(duplicated, [])
+        self.assertIn("跨域策略需在 2 个不同的已登记业务域验证", decisions[0]["reasons"][0])
+        self.assertEqual(decisions[0]["validated_domains"], ["hr_org"])
+
+        ghost, decisions = self.decide(
+            self._candidate(target_kind="policy", domains=["hr_org", "ghost_domain"],
+                            baseline={"pass_rate": 0.7, "p95_latency_ms": 1100},
+                            candidate={"pass_rate": 0.95, "p95_latency_ms": 700})
+        )
+        self.assertEqual(ghost, [])
+        self.assertIn("未在版本化种子中登记", decisions[0]["reasons"][0])
 
         wide, decisions = self.decide(
             self._candidate(target_kind="policy", domains=["hr_org", "contract_ops"],
@@ -265,6 +343,7 @@ class PromotionGateTest(unittest.TestCase):
         )
         self.assertTrue(decisions[0]["promoted"])
         self.assertEqual(wide[0].scope, "public")
+        self.assertEqual(decisions[0]["validated_domains"], ["contract_ops", "hr_org"])
 
     def test_policy_thresholds_come_from_the_versioned_seed(self) -> None:
         strict = Policy.from_seed(
@@ -349,6 +428,39 @@ class GrantTest(unittest.TestCase):
         self.assertTrue(operator.replays(personal))
         self.assertTrue(analyst.replays(department))
         self.assertFalse(operator.replays(department))
+
+    def test_trace_replay_boundary_is_the_stamped_provenance_not_the_known_id(self) -> None:
+        """The same tenant/department/owner test as :meth:`reads`, answered against trace columns.
+
+        A caller who already holds the ``trace_id`` is exactly the case the acceptance probe
+        drives, so knowing the handle must buy nothing: only the write-time scope decides.
+        """
+        operator = self.grant("operator")
+        analyst = self.grant("domain_analyst")
+        department_run = {
+            "visibility": "department", "tenant": "T_ACME",
+            "owner_subject": "demo-domain-analyst", "owner_department": DEPARTMENT,
+        }
+        self.assertTrue(analyst.reads_trace(department_run))
+        self.assertFalse(operator.reads_trace(department_run), "no department scope, no replay")
+        self.assertTrue(
+            operator.reads_trace({**department_run, "visibility": "public"}),
+            "a public run keeps the old open entry point",
+        )
+        self.assertFalse(
+            analyst.reads_trace({**department_run, "owner_department": "华东销售部"}),
+            "a department the caller is not in stays closed",
+        )
+        self.assertFalse(
+            analyst.reads_trace({**department_run, "tenant": "T_BRIDGE"}),
+            "another tenant's run is refused even with matching visibility",
+        )
+        personal = {
+            "visibility": "personal", "tenant": "T_ACME",
+            "owner_subject": "demo-domain-analyst", "owner_department": DEPARTMENT,
+        }
+        self.assertTrue(analyst.reads_trace(personal))
+        self.assertFalse(operator.reads_trace(personal))
 
 
 class ProjectionTest(unittest.TestCase):
@@ -521,6 +633,174 @@ class HttpContractTest(unittest.TestCase):
                 self.assertEqual(traced.status_code, 200)
                 self.assertIn("events", traced.json())
         self.assertTrue(handles, "an episode citing a real run must stay replayable")
+
+    def test_a_department_entry_never_cites_a_handle_the_boundary_cannot_replay(self) -> None:
+        """The evidence handle and the entry scope are decided by the same server-side truth.
+
+        Hiding the handle in the detail payload is not the boundary: an experience entry that is
+        published department-wide must not be backed by a trajectory anyone can replay anonymously,
+        or the scope on the card is decoration.
+        """
+        checked = 0
+        for row in self.client.get("/api/experience", headers=self.header("domain_analyst")).json()["entries"]:
+            if row["scope"] != "department":
+                continue
+            detail = self.client.get(f"/api/experience/{row['id']}", headers=self.header("domain_analyst")).json()
+            for item in detail["evidence"]:
+                handle = item.get("trace_id")
+                if not handle:
+                    continue
+                checked += 1
+                self.assertEqual(
+                    self.client.get(f"/api/traces/{handle}", headers=self.header("operator")).status_code,
+                    404,
+                    f"{row['id']} is department-scoped, so {handle} cannot be an open read",
+                )
+                self.assertEqual(
+                    self.client.get(f"/api/traces/{handle}", headers=self.header("tenant_b_operator")).status_code,
+                    404,
+                )
+                self.assertEqual(self.client.get(f"/api/traces/{handle}").status_code, 401)
+                self.assertEqual(
+                    self.client.get(f"/api/traces/{handle}", headers=self.header("domain_analyst")).status_code,
+                    200,
+                )
+        self.assertGreater(checked, 0, "the seeded department entries must cite real handles")
+
+    def test_a_row_written_before_the_provenance_columns_is_still_bounded_by_the_seed(self) -> None:
+        """迁移 0010 之前的历史行没有可考的章，但题目的声明仍然是服务端事实。
+
+        把它们一律当作 public 会让一条部门题目的旧轨迹谁都能回放；题目已声明非公开时，
+        读侧继续按种子的域归属收紧，既不需要改动历史数据，也不依赖前端隐藏句柄。
+        """
+        handle = self._row("q_d05_hr_headcount")["trace_id"]
+        entry = self.store.trajectories[handle]
+        stamped = {key: entry[key] for key in PROVENANCE_KEYS}
+        entry.update(
+            {
+                "tenant": "",
+                "owner_subject": "",
+                "owner_role": "",
+                "owner_department": "",
+                "visibility": "public",
+                "effective_domains": [],
+            }
+        )
+        try:
+            self.assertEqual(
+                self.client.get(f"/api/traces/{handle}", headers=self.header("domain_analyst")).status_code,
+                200,
+                "the domain's owning department keeps reading its own data",
+            )
+            self.assertEqual(self.client.get(f"/api/traces/{handle}").status_code, 401)
+            for role in ("operator", "tenant_b_operator", "evaluator"):
+                self.assertEqual(
+                    self.client.get(f"/api/traces/{handle}", headers=self.header(role)).status_code,
+                    404,
+                    role,
+                )
+        finally:
+            entry.update(stamped)
+
+    def _row(self, question_id: str, tenant: str = "T_ACME") -> dict[str, Any]:
+        return next(
+            row
+            for row in self.store.recent_traces(50)
+            if row["question_id"] == question_id and row["tenant"] == tenant
+        )
+
+    def test_restricted_trace_replays_only_for_the_boundary_that_owns_it(self) -> None:
+        """The shared contract for ``GET /api/traces/{id}``, driven by the handle alone.
+
+        Knowing the identifier is worth nothing: the write-time provenance columns decide.  A
+        missing or forged credential is ``401``, an identity that may not read it is ``404`` —
+        the same answer as an unknown id — and an authorized read returns the original events.
+        """
+        row = self._row("q_d05_hr_headcount")
+        self.assertEqual(row["visibility"], "department", "the seed declares this run department")
+        self.assertEqual(row["owner_department"], DEPARTMENT)
+        handle = row["trace_id"]
+
+        granted = self.client.get(f"/api/traces/{handle}", headers=self.header("domain_analyst"))
+        self.assertEqual(granted.status_code, 200)
+        self.assertEqual(granted.json()["envelope"]["trace_id"], handle)
+        self.assertTrue(granted.json()["events"], "the original events structure survives")
+        for role in ("operator", "tenant_b_operator", "security_reviewer"):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    self.client.get(f"/api/traces/{handle}", headers=self.header(role)).status_code,
+                    404,
+                    "another department, another tenant, and a scopeless role all answer like a missing id",
+                )
+        self.assertEqual(self.client.get(f"/api/traces/{handle}").status_code, 401, "anonymous is refused outright")
+        self.assertEqual(
+            self.client.get(
+                f"/api/traces/{handle}", headers={"Authorization": f"Bearer {mint(self.settings, 'domain_analyst')}x"}
+            ).status_code,
+            401,
+            "a forged token never degrades into the default scope",
+        )
+
+    def test_public_trace_keeps_the_anonymous_entry_point(self) -> None:
+        row = self._row("q_d05_caliber_fix")
+        self.assertEqual(row["visibility"], "public")
+        self.assertEqual(self.client.get(f"/api/traces/{row['trace_id']}").status_code, 200)
+        self.assertEqual(self.client.get("/api/traces/" + "0" * 32).status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/traces/" + "0" * 32, headers=self.header("operator")).status_code,
+            404,
+            "an unknown id is 404 for an authorized caller too",
+        )
+
+    def test_a_refused_run_in_another_tenant_stays_out_of_this_tenants_experience(self) -> None:
+        """The funnel isolates by stamped tenant, not by the question it recognises.
+
+        ``q_d05_cross_domain`` is a registered T_ACME question, so the old funnel filed the
+        refused T_BRIDGE run beside the authorized one; the tenant column now separates them.
+        """
+        subject, label = DEMO_IDENTITIES["tenant_b_operator"]
+        result = asyncio.run(
+            RunHarness(
+                settings=self.settings,
+                store=self.store,
+                observability=Observability.install(
+                    enabled=False,
+                    endpoint=self.settings.otel_endpoint,
+                    service_name=self.settings.service_name,
+                ),
+            ).collect("q_d05_cross_domain", identity=Identity(subject, label, "tenant_b_operator"))
+        )
+        self.assertEqual(result["terminal"], "run_error", "no grant survives the foreign tenant")
+        refused = next(row for row in self.store.recent_traces(50) if row["trace_id"] == result["trace_id"])
+        self.assertEqual(refused["tenant"], "T_BRIDGE")
+        self.assertEqual(refused["effective_domains"], [], "nothing was actually authorized")
+        produced, held = ExperienceFunnel(self.settings).episodes([refused])
+        self.assertEqual(produced, [])
+        self.assertIn("按租户隔离", held[0]["reason"])
+        for role in ("operator", "domain_analyst", "evaluator"):
+            self.assertEqual(
+                self.client.get(
+                    f"/api/traces/{result['trace_id']}", headers=self.header(role)
+                ).status_code,
+                404,
+                f"{role}: 另一租户的运行痕迹不是本租户可回放的公开样本",
+            )
+        self.assertEqual(
+            self.client.get(f"/api/traces/{result['trace_id']}").status_code,
+            401,
+            "带外来租户来源的行不再走匿名旧入口",
+        )
+
+        authorized = self._row("q_d05_cross_domain", tenant="T_ACME")
+        self.assertEqual(authorized["tenant"], "T_ACME")
+        self.assertEqual(
+            sorted(authorized["effective_domains"]),
+            ["contract_ops", "hr_org"],
+            "the analyst really holds both domains",
+        )
+        published, refused_again = ExperienceFunnel(self.settings).episodes([authorized])
+        self.assertEqual([entry.domains for entry in published], [("contract_ops", "hr_org")])
+        self.assertEqual(refused_again, [])
 
 
 class RepositoryTest(unittest.TestCase):

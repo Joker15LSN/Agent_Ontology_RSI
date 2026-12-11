@@ -34,11 +34,26 @@ from agentscope.message import Msg, UserMsg
 
 from .contracts import RunFrame, TrajectoryRecord
 from .demo_model import DemoModelFailure
+from .experience_center.grants import shipped_scopes
 from .identity import Identity
-from .kernel.assembly import AGENT_NAME, MODEL_MODE, GovernedRun, build_governed_run
-from .kernel.assets import HarnessAssets
+from .kernel.assembly import (
+    AGENT_NAME,
+    MODEL_MODE,
+    DEFAULT_RUN_IDENTITY,
+    NO_AUTHORITY_ANCHOR,
+    GovernedRun,
+    RunAuthority,
+    build_governed_run,
+    resolve_authority,
+)
+from .kernel.assets import HarnessAssets, PolicyAssemblyError
 from .kernel.middlewares import CALIBER_CHECK_ID
-from .runtime import DEMO_VERSION, HARNESS_SEED_VERSION, Settings, load_versioned_document
+from .runtime import (
+    DEMO_VERSION,
+    HARNESS_SEED_VERSION,
+    Settings,
+    load_versioned_document,
+)
 from .script import DemoScript, ScriptError
 from .store import QuestionRow, RuntimeData
 from .telemetry import Observability, new_trace_id
@@ -52,6 +67,8 @@ __all__ = [
     "RunOutcome",
     "UnknownQuestion",
     "load_harness_assets",
+    "run_provenance",
+    "trace_visibility",
 ]
 
 # 迭代 5 起提示词、口径与权限都来自版本化资产（``kernel/assembly.py``）。这两个名称仍然
@@ -75,6 +92,61 @@ def _assets(assets_dir: str, seed_file: str) -> HarnessAssets:
 def load_harness_assets(settings: Settings) -> HarnessAssets:
     """The versioned asset set one process executes against, read once."""
     return _assets(str(settings.harness_assets_dir), str(settings.harness_seed_file))
+
+
+def trace_visibility(settings: Settings, question_id: str) -> str:
+    """The scope a question declares: a floor for its runs, never a ceiling.
+
+    The boundary a run is actually stamped with — and the one later reads honour — comes from
+    :meth:`~agent_ontology_rsi.experience_center.grants.ExperienceScopes.boundary`, which also
+    tightens it by the restricted business domains the run really held.
+    """
+    return shipped_scopes(settings).declared(question_id)
+
+
+def run_provenance(
+    settings: Settings,
+    assets: HarnessAssets,
+    row: QuestionRow,
+    caller: Identity,
+    authority: RunAuthority | None,
+) -> dict[str, Any]:
+    """Who a stored trajectory belongs to, decided from the server-verified identity.
+
+    The funnel and ``GET /api/traces/{id}`` both read these columns instead of a question-level
+    constant, so a run refused in another tenant can no longer be published as this tenant's
+    public experience.  The role row comes from the same versioned ``role_scopes`` the kernel
+    narrowed the grant against, which is why it is still available when no grant resolved.
+
+    Visibility is the stricter of the question's declared scope and the scope implied by the
+    restricted business domains this run *actually held*: reading another department's data does
+    not become public because the question happened to be declared public.
+    """
+    entry = next(
+        (item for item in (assets.seed.get("role_scopes") or []) if item.get("role") == caller.role),
+        {},
+    )
+    grant = authority.grant if authority is not None else None
+    effective = sorted(grant.scope.domains) if grant else []
+    scope = shipped_scopes(settings)
+    visibility, owner = scope.boundary(
+        row.id,
+        stamped=scope.declared(row.id),
+        effective_domains=effective,
+        exact_domains=True,
+    )
+    department = str(entry.get("department") or (grant.department if grant else ""))
+    if owner:
+        # 数据属于哪个部门优先于"谁跑了它"：受限域的归属部门才是这条轨迹的归属。
+        department = owner
+    return {
+        "tenant": str(entry.get("tenant") or (grant.scope.tenant if grant else "")),
+        "owner_subject": caller.subject,
+        "owner_role": caller.role,
+        "owner_department": department,
+        "visibility": visibility,
+        "effective_domains": effective,
+    }
 
 
 @dataclass
@@ -108,14 +180,34 @@ class RunHarness:
             raise UnknownQuestion(question_id)
 
         trace_id = new_trace_id()
+        assets = self.assets or load_harness_assets(self.settings)
+        caller = identity or DEFAULT_RUN_IDENTITY
         envelope = row.envelope_fields(trace_id)
+        # 版本锚点里的用户范围必须等于这次运行真正持有的授权，而不是发布包里声明的那一份：
+        # 先解出 bundle ∩ 角色的交集，再把它写进 SSE 与入库轨迹，两者共用同一个值。
+        authority: RunAuthority | None = None
+        refusal: str | None = None
+        try:
+            authority = resolve_authority(
+                settings=self.settings,
+                assets=assets,
+                row=row,
+                envelope=envelope,
+                identity=caller,
+            )
+        except PolicyAssemblyError as error:
+            refusal = f"{type(error).__name__}: {error}"
+            # 没有授权就不留下授权锚点：题目种子/发布包里声明的那一份同样不是这次运行持有的。
+            envelope["enterprise.user_scope_hash"] = NO_AUTHORITY_ANCHOR
+        else:
+            envelope["enterprise.user_scope_hash"] = authority.grant.scope_hash
         yield RunFrame(name="started", data={"envelope": envelope})
 
         collector = RunCollector()
         queue: asyncio.Queue[RunFrame | None] = asyncio.Queue()
         outcome = outcome or RunOutcome()
         worker = asyncio.create_task(
-            self._execute(row, trace_id, envelope, collector, queue, outcome, identity),
+            self._execute(row, trace_id, envelope, collector, queue, outcome, caller, authority, refusal),
         )
         try:
             while (frame := await queue.get()) is not None:
@@ -132,6 +224,7 @@ class RunHarness:
             model_mode=MODEL_MODE,
             demo_version=row.demo_version or DEMO_VERSION,
             duration_ms=outcome.duration_ms,
+            **run_provenance(self.settings, assets, row, caller, authority),
         )
         result = self.store.ingest(record)
         self.observability.flush()
@@ -156,24 +249,31 @@ class RunHarness:
         collector: RunCollector,
         queue: asyncio.Queue[RunFrame | None],
         outcome: RunOutcome,
-        identity: Identity | None,
+        identity: Identity,
+        authority: RunAuthority | None,
+        refusal: str | None,
     ) -> None:
         started = time.perf_counter()
         run: GovernedRun | None = None
         try:
             with self.observability.run_span(trace_id, envelope):
-                script = DemoScript.parse(row.script, scenario=row.scenario)
-                run = self._build_run(row, script, collector, envelope, identity)
-                async for event in run.agent.reply_stream(
-                    UserMsg("user", row.prompt),
-                    yield_final_msg=True,
-                ):
-                    if isinstance(event, Msg):
-                        outcome.answer = event.get_text_content() or outcome.answer
-                        continue
-                    if isinstance(event, TextBlockDeltaEvent) and event.delta:
-                        queue.put_nowait(RunFrame(name="text_delta", data={"text": event.delta}))
-                    self._drain(collector, queue)
+                if refusal is not None:
+                    # 角色与发布包的作用域不兼容：内核拒绝在别人的租户下装配一个 agent，
+                    # 运行以 run_error 收口，但这条被拒的轨迹仍然带着写入者自己的租户入库。
+                    outcome.error = refusal
+                else:
+                    script = DemoScript.parse(row.script, scenario=row.scenario)
+                    run = self._build_run(row, script, collector, envelope, identity, authority)
+                    async for event in run.agent.reply_stream(
+                        UserMsg("user", row.prompt),
+                        yield_final_msg=True,
+                    ):
+                        if isinstance(event, Msg):
+                            outcome.answer = event.get_text_content() or outcome.answer
+                            continue
+                        if isinstance(event, TextBlockDeltaEvent) and event.delta:
+                            queue.put_nowait(RunFrame(name="text_delta", data={"text": event.delta}))
+                        self._drain(collector, queue)
         except (DemoModelFailure, ScriptError) as error:
             outcome.error = str(error)
         except Exception as error:  # a broken run must still reach the stream
@@ -191,7 +291,8 @@ class RunHarness:
         script: DemoScript,
         collector: RunCollector,
         envelope: dict[str, Any],
-        identity: Identity | None,
+        identity: Identity,
+        authority: RunAuthority | None = None,
     ) -> GovernedRun:
         """Assemble the governed agent: the kernel owns scope, tools, prompt and gate."""
         return build_governed_run(
@@ -203,6 +304,7 @@ class RunHarness:
             collector=collector,
             envelope=envelope,
             identity=identity,
+            authority=authority,
         )
 
     @staticmethod

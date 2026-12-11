@@ -7,6 +7,8 @@
  *   响应为 `text/event-stream`。
  * - `fetchPersistedTrace(traceId)`：`GET /api/traces/{trace_id}`，返回既有 `Trajectory`。
  * - `fetchDemoTrace()`：`GET /api/demo/trace`，基线演示轨迹。
+ * - 受限轨迹只能由授权身份回放：`fetchPersistedTrace` 的 `credential` 只在经验详情打开证据轨迹时传入，
+ *   公开轨迹入口不传凭据。`401` 表示凭据缺失或无效，`404` 同时表示"无此轨迹"与"当前身份无权读取"。
  *
  * 事件顺序（`streamRun`）
  * 1. `started` 必然先于任何 `text_delta` 与 `semantic_event`，其 `envelope` 为序列化后的 TraceEnvelope。
@@ -185,9 +187,19 @@ export async function fetchDemoQuestions(signal?: AbortSignal): Promise<DemoQues
   return payload.filter(isDemoQuestion);
 }
 
-async function requestTrajectory(url: string, notFound: string, signal?: AbortSignal): Promise<Trajectory> {
-  const response = await fetch(url, { signal });
+async function requestTrajectory(
+  url: string,
+  notFound: string,
+  signal?: AbortSignal,
+  credential?: string,
+): Promise<Trajectory> {
+  const token = credential?.trim();
+  const response = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    signal,
+  });
   if (response.status === 404) throw new Error(notFound);
+  if (response.status === 401) throw new Error('读取轨迹被拒绝：凭据缺失或无效（HTTP 401）');
   if (!response.ok) throw new Error(`读取轨迹失败（HTTP ${response.status}）`);
   const payload: unknown = await response.json();
   if (!isRecord(payload) || !isRecord(payload.envelope) || !Array.isArray(payload.events)) {
@@ -199,11 +211,16 @@ async function requestTrajectory(url: string, notFound: string, signal?: AbortSi
   };
 }
 
-export function fetchPersistedTrace(traceId: string, signal?: AbortSignal): Promise<Trajectory> {
+export function fetchPersistedTrace(
+  traceId: string,
+  signal?: AbortSignal,
+  credential?: string,
+): Promise<Trajectory> {
   return requestTrajectory(
     `/api/traces/${encodeURIComponent(traceId)}`,
     `未找到 trace_id 为 ${traceId} 的轨迹`,
     signal,
+    credential,
   );
 }
 

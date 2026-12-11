@@ -36,6 +36,7 @@ from agentscope.middleware import MiddlewareBase
 from ..contracts import KernelEventName
 from ..experience import REDACTION_RULES
 from ..tools import RunCollector
+from .assets import assert_kernel_invariants
 from .permissions import Grant, HardRule
 
 # Sensitive shapes an answer must never carry out.  Amounts are excluded on purpose:
@@ -366,6 +367,9 @@ class AnswerGate(MiddlewareBase):
         self._evidence = evidence
         self._grant = grant
         self._collector = collector
+        # 一个未核验答复能否外流由这里的门决定，不由策略声明决定：声明为 false 的配置在装载期
+        # 与构造期都被拒绝（见 assets.KERNEL_INVARIANTS），所以 account() 报的是真实的暂存效果。
+        assert_kernel_invariants("verification", policy)
         self._record = record_events and bool(policy.get("block_until_verified", True))
         self._block = bool(policy.get("block_until_verified", True))
         self._max_corrections = int(policy.get("max_corrections") or 0)
@@ -378,6 +382,7 @@ class AnswerGate(MiddlewareBase):
         """What the gate decided, so a verifier can report it without re-running checks."""
         return {
             "check_id": self._verifier.check_id,
+            "blocks_unverified": self._block,
             "blocked": sum(1 for verdict in self.verdicts if not verdict.passed),
             "verified": sum(1 for verdict in self.verdicts if verdict.passed),
             "corrections": self._corrections,

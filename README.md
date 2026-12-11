@@ -213,7 +213,9 @@ docker compose -p $P run -T --no-deps --rm api .venv/bin/ontology-rsi kernel-ver
 docker compose -p $P run -T --no-deps --rm api .venv/bin/ontology-rsi kernel-verify --question q_d05_cross_domain --role domain_analyst
 ```
 
-回执 `ok: true` 时八项检查分别为：`run-bound-to-declared-versions`（12 个组件版本 + 发布包 + harness 版本齐备）、`grant-is-bundle-intersection`（授权工具全部由发布包注册表登记、业务域全部在声明内）、`hard-rules-bound-to-scope`、`narrowing-never-widens`、`kernel-refuses-ungoverned-calls`、`compression-retains-caliber`（用一条故意丢掉口径 id 的摘要驱动真实压缩钩子，回钉后两条 `rule:*` 都在）、`unverified-answer-cannot-be-released`、`policy-cannot-add-capability`（复制一份资产、把策略里的 `deny_tools` 改成一个未登记工具后必须拒绝装载）。
+反向证明也能手工复现：把 `docker/harness/v1` 复制一份，将 `policies/verification.yaml` 的 `block_until_verified` 与 `policies/context.yaml` 的 `pin_hard_rules` 改成 `false`，再用 `HARNESS_ASSET_DIR=<副本> .venv/bin/ontology-rsi run-demo q_d05_caliber_block --frames` 跑一遍——固定内核拒绝装配这份配置（`run_error` 且没有任何 `text_delta` 帧），而不是关掉守卫照常放行未核验文本。
+
+回执 `ok: true` 时八项检查分别为：`run-bound-to-declared-versions`（12 个组件版本 + 发布包 + harness 版本齐备）、`grant-is-bundle-intersection`（授权工具全部由发布包注册表登记、业务域全部在声明内）、`hard-rules-bound-to-scope`、`narrowing-never-widens`、`kernel-refuses-ungoverned-calls`、`compression-retains-caliber`（用一条故意丢掉口径 id 的摘要驱动真实压缩钩子，回钉后两条 `rule:*` 都在）、`unverified-answer-cannot-be-released`（驱动真实 `AnswerGate.on_reply` 两轮：断言暂存发生、外流文本 0 字、未放行 `ReplyEndEvent`、阻断计数 ≥1、第二轮终局为 `AnswerBlocked`，报的是开关的实际效果而非配置字面值）、`policy-cannot-add-capability`（复制一份资产分别把 `deny_tools` 改成未登记工具、把 `block_until_verified`/`pin_hard_rules` 改成 `false`，三处都必须拒绝装载——守住内核不变量的开关不是可收窄的配置）。
 
 经验面是纯离线的四段投影，与运行面共用同一条脱敏链（`redact-v4`）与同一个回放接口：
 
@@ -233,7 +235,20 @@ curl -s "localhost:18872/api/experience?stage=episode&limit=5" -H "Authorization
 curl -s localhost:18872/api/experience/exp-verified-caliber-repair -H "Authorization: Bearer $TOK"
 ```
 
-`GET /api/experience` 返回 `{entries, stage, limit, available_stages}`，条目字段为 `id/stage/title/summary/domains/scope/updated_at`；`GET /api/experience/{id}` 另附 `evidence[{id,label,trace_id}]`／`metrics`／`promotion`，未授权时 `trace_id` 为 `null`（不是整条记录消失，也不是前端裁剪）。状态语义：缺凭证或验签失败 `401`；角色无经验作用域或该身份在本租户下一条都读不到 `403`；条目不存在与条目在作用域外同一个 `404`（不泄露别的部门记过什么）；`stage` 非法或 `limit` 越界/非整数 `422`。晋升与核验没有 HTTP 入口——迁移 0009 把发布面建在独立 `experience` schema，页面身份 `demo_app` 只有 SELECT。
+`GET /api/experience` 返回 `{entries, stage, limit, available_stages}`，条目字段为 `id/stage/title/summary/domains/scope/updated_at`；`GET /api/experience/{id}` 另附 `evidence[{id,label,trace_id}]`／`metrics`／`promotion`，未授权时 `trace_id` 为 `null`（不是整条记录消失，也不是前端裁剪）。状态语义：缺凭证或验签失败 `401`；角色无经验作用域或该身份在本租户下一条读不到 `403`；条目不存在与条目在作用域外同一个 `404`（不泄露别的部门记过什么）；`stage` 非法或 `limit` 越界/非整数 `422`。晋升与核验没有 HTTP 入口——迁移 0009 把发布面建在独立 `experience` schema，页面身份 `demo_app` 只有 SELECT。
+
+句柄泄露不等于放行：`GET /api/traces/{trace_id}` 的受限分支按**同一份**服务端验签身份与轨迹自带的来源列判定（迁移 0010 为 `app.trajectory` 追加 `tenant`／`owner_subject`／`owner_role`／`owner_department`／`visibility`／`effective_domains`，历史行按 `public` 回填以保持 D01–D04 的公开轨迹与旧入口）。边界只看服务端可信的事实，不看调用方是否知道 id、也不看前端有没有隐藏句柄：一条章为 `public` 但运行确实持有过受限域（如 `hr_org`）的轨迹会被收紧到该受限域的归属部门，来源是别的租户的轨迹即使在种子里登记了本租户题目也不再走匿名公开入口。
+
+```bash
+P=ontology-d05-backend
+TID=$(docker compose -p $P exec -T db psql -U postgres -d ontology_demo -Atc \
+  "select trace_id from app.trajectory where visibility='department' order by created_at desc limit 1")
+curl -s -o /dev/null -w '%{http_code}\n' localhost:18872/api/traces/$TID                                   # 401：匿名拿不到受限轨迹
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(docker compose -p $P exec -T api .venv/bin/ontology-rsi eval-credentials | .venv/bin/python -c 'import json,sys;print(next(i["token"] for i in json.load(sys.stdin) if i["role"]=="operator"))')" \
+  localhost:18872/api/traces/$TID                                                                          # 404：身份有效但不在该部门
+```
+
+`domain_analyst` 对同一条 `department` 轨迹得 `200` 与原 `events` 结构；`visibility='public'` 的轨迹不带凭证仍是 `200`，未知 id 对任何身份都是 `404`。前端从经验详情打开受限轨迹时在该同源请求沿用当前 Bearer，凭据只留在当次页面运行内存，切换或清除身份时取消在途请求并清掉该身份的受限内容。
 
 ## 验证基线
 
@@ -281,7 +296,7 @@ DEMO_PORT=18872 DEMO_MCP_PORT=18972 DEMO_LANGFUSE_PORT=19072 \
 | [docs/roadmap.md](docs/roadmap.md) | 需求映射、AgentScope 正式版策略、Demo 资产、容器与迭代验收 |
 | [docs/architecture.md](docs/architecture.md) | 执行面、进化面、前端和数据库接口，含运行接口的事件次序与失败行为 |
 | [compose.yaml](compose.yaml) | 工作台、API、数据库、迁移任务与观测 profile |
-| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql`） |
+| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`） |
 | [docker/seed/demo-v1.json](docker/seed/demo-v1.json) | `demo-v1` 题库、发布包与只读业务快照 |
 | [docker/seed/ontology-v1.json](docker/seed/ontology-v1.json) | `onto-v1` 本体资产：双时态概念、映射、规则、证据、守卫样本与确定性扩展 |
 | [docker/seed/harness-v1.json](docker/seed/harness-v1.json) | `harness-v1` 内核锚点：角色作用域（含 `experience_scopes`）、迭代 5 题目与脚本、强制口径与业务事实 |

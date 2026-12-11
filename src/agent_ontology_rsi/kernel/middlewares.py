@@ -33,7 +33,7 @@ from agentscope.tool import ToolResponse
 
 from ..contracts import SemanticEventName
 from ..tools import RunCollector
-from .assets import BundleBinding, HarnessAssets, PolicyAssemblyError
+from .assets import BundleBinding, HarnessAssets, PolicyAssemblyError, assert_kernel_invariants
 from .permissions import Grant, kernel_decision
 from .verification import RunEvidence
 
@@ -236,6 +236,7 @@ class HardRulePinning(MiddlewareBase):
     """context_engineering: compression may never drop the mandatory caliber."""
 
     def __init__(self, *, policy: Mapping[str, Any], grant: Grant) -> None:
+        assert_kernel_invariants("context_engineering", policy)
         self._enabled = bool(policy.get("pin_hard_rules", True))
         self._keys = tuple(str(key) for key in policy.get("pinned_keys") or [])
         self._max_blocks = int(policy.get("max_pin_blocks") or 1)
