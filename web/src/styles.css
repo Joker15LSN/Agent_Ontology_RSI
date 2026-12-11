@@ -66,7 +66,8 @@ form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
 label { color: #405954; font-size: .9rem; }
 
 select,
-input {
+input,
+textarea {
   padding: .55rem .7rem;
   border: 1px solid #c6d8d2;
   border-radius: .35rem;
@@ -78,6 +79,8 @@ input {
 
 select { min-width: min(100%, 30rem); }
 input { min-width: min(100%, 24rem); }
+textarea { min-width: min(100%, 32rem); resize: vertical; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 
 button.secondary { background: #fff; color: #145b4b; border: 1px solid #145b4b; }
 .status { color: #405954; font-size: .9rem; }

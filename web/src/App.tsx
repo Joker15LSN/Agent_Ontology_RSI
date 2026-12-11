@@ -13,6 +13,7 @@ import {
 } from './api';
 import { EventTimeline } from './components/EventTimeline';
 import { EvaluationWorkbench } from './components/EvaluationWorkbench';
+import { GovernanceWorkbench } from './components/GovernanceWorkbench';
 import { OntologyWorkbench } from './components/OntologyWorkbench';
 import { VersionAnchors } from './components/VersionAnchors';
 import { describeError } from './http';
@@ -96,7 +97,9 @@ function settleRun(state: RunState, outcome: RunOutcome): RunState {
 }
 
 export default function App() {
-  const [view, setView] = useState<'trajectory' | 'evaluation' | 'ontology'>('trajectory');
+  const [view, setView] = useState<'trajectory' | 'evaluation' | 'ontology' | 'governance'>(
+    'trajectory',
+  );
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
   const [questionsStatus, setQuestionsStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [questionsMessage, setQuestionsMessage] = useState('');
@@ -202,11 +205,19 @@ export default function App() {
           >
             本体工作台
           </button>
+          <button
+            type="button"
+            aria-current={view === 'governance' ? 'page' : undefined}
+            onClick={() => setView('governance')}
+          >
+            治理工作台
+          </button>
         </nav>
       </header>
 
       {view === 'evaluation' && <EvaluationWorkbench />}
       {view === 'ontology' && <OntologyWorkbench />}
+      {view === 'governance' && <GovernanceWorkbench />}
 
       <section aria-labelledby="run-heading" hidden={view !== 'trajectory'}>
         <h2 id="run-heading">运行 Demo 问题</h2>
