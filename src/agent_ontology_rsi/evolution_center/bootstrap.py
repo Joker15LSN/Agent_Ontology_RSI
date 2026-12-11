@@ -8,8 +8,9 @@ GitOps 定义与运行态的分工在这里钉死：
   资产树），绝不覆盖 ``status/revision/weight_percent``——放量结果不因重跑种子而漂移；
 * 种子自带的签批与审计行只在首次插入时落账（幂等），后续人工决策另起行；
 * ``frozen.*`` 是**冻结业务投影**，freeze-once：已登记的 ``data_snapshot`` 内容随常规
-  引导不可变，新预期靠显式登记新快照版本，篡改/丢失分别进 ``conflicts``/``refrozen``
-  回执（见 :func:`_materialize_frozen`）。
+  引导不可变，新预期靠显式登记新快照版本；篡改报 ``conflicts``、投影丢失只在内容与登记
+  指纹/行数**完全相符**时原样重灌（``restored``），否则只报 ``unrecovered`` 保留登记，
+  不给活表漂移后的新内容复用同一快照 ID（见 :func:`_materialize_frozen`）。
 
 ``verify`` 是验收的机器可复算面：GEPA 前沿、每个门控条目状态、预测核对与权重守恒
 都从种子文档现算，与已落账的文档逐字段对比，不一致即非零退出。
@@ -141,28 +142,37 @@ def _frozen_digest(connection: Any, table: str, snapshot: str | None) -> tuple[s
 
 
 def _frozen_state(connection: Any, snapshot: str, target: str, source: str) -> dict[str, Any]:
-    """一份 (快照, 投影表) 的取证读数：冻结侧指纹/行数、登记指纹、活表指纹。"""
+    """一份 (快照, 投影表) 的取证读数：冻结侧、登记侧与活表侧的指纹/行数。"""
     frozen_digest, frozen_count = _frozen_digest(connection, target, snapshot)
     manifest = connection.execute(
-        "SELECT content_digest FROM frozen.snapshot_manifest WHERE data_snapshot = %(snapshot)s AND table_name = %(table)s",
+        "SELECT content_digest, row_count FROM frozen.snapshot_manifest"
+        " WHERE data_snapshot = %(snapshot)s AND table_name = %(table)s",
         {"snapshot": snapshot, "table": target},
     ).fetchone()
-    live_digest, _ = _frozen_digest(connection, source, None)
+    live_digest, live_count = _frozen_digest(connection, source, None)
     return {
         "frozen_digest": frozen_digest, "frozen_count": frozen_count,
         "manifest_digest": str(manifest["content_digest"]) if manifest else None,
-        "live_digest": live_digest,
+        "manifest_count": int(manifest["row_count"]) if manifest else None,
+        "live_digest": live_digest, "live_count": live_count,
     }
 
 
 def _frozen_action(state: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """纯判定：读数 → (动作, 附记)。改写窗口只有"未登记"与"登记后丢失"两种。"""
-    if state["manifest_digest"] is None and state["frozen_count"] == 0:
-        return "freeze", []
-    if state["frozen_count"] == 0:  # 登记过但投影行丢失：受控恢复，引导角色唯一可重冻
-        return "refreeze", []
-    if state["manifest_digest"] is None:  # 有行无登记（指纹表上线前的旧投影）：只补登记，不动内容
-        return "adopt", []
+    """纯判定：读数 → (动作, 附记)。
+
+    改写窗口只有两种：**未登记快照首冻**与**登记内容原样可恢复**。已登记快照的投影丢失
+    时，只有活表内容与登记指纹＋行数精确相符才允许原样重灌（同一份数据，登记身份不变）；
+    活表一旦走远就不能以同一快照 ID 重冻新内容——那等于让旧证据跟着活表漂走
+    （t06-c04 复现的正是这一步）。新内容靠显式登记新的 ``data_snapshot`` 首冻。
+    """
+    if state["manifest_digest"] is None:
+        # 无登记（指纹表上线前的旧投影或有行无账）：空表首冻，有行只补登记
+        return ("freeze", []) if state["frozen_count"] == 0 else ("adopt", [])
+    if state["frozen_count"] == 0:
+        if (state["live_digest"], state["live_count"]) == (state["manifest_digest"], state["manifest_count"]):
+            return "restore", []
+        return "unrecovered", ["content_mismatch"]
     notes: list[str] = []
     if state["manifest_digest"] != state["frozen_digest"]:
         notes.append("conflict")  # 冻结行被绕过引导直改：报审计，不自愈
@@ -184,15 +194,20 @@ def _register_frozen(connection: Any, snapshot: str, target: str) -> None:
     )
 
 
-def _freeze(connection: Any, target: str, source: str, snapshot: str) -> None:
-    """该快照的投影行整段替换（旧行本就为空或丢失，其它快照绝不触碰）。"""
+def _copy_frozen(connection: Any, target: str, source: str, snapshot: str) -> None:
+    """只重灌该快照的投影行（旧行本就为空或丢失，其它快照绝不触碰）。"""
     connection.execute(f"DELETE FROM {target} WHERE data_snapshot = %(snapshot)s", {"snapshot": snapshot})
     connection.execute(f"INSERT INTO {target} SELECT %(snapshot)s, s.* FROM {source} s", {"snapshot": snapshot})
+
+
+def _freeze(connection: Any, target: str, source: str, snapshot: str) -> None:
+    """首冻：重灌投影并登记内容指纹。"""
+    _copy_frozen(connection, target, source, snapshot)
     _register_frozen(connection, snapshot, target)
 
 
 def _materialize_frozen(connection: Any) -> dict[str, Any]:
-    """**freeze-once**：已登记的 ``data_snapshot`` 内容随常规引导不可变（T06 三轮阻塞 1）。
+    """**freeze-once**：已登记的 ``data_snapshot`` 内容随常规引导不可变（T06 三/四轮阻塞）。
 
     实况配对复验只读 ``frozen`` 投影，投影的可信度靠这份生命周期约束撑着：
 
@@ -202,8 +217,11 @@ def _materialize_frozen(connection: Any) -> dict[str, Any]:
       （活表与冻结口径分叉）供人知悉，绝不反向覆盖证据；
     * 冻结行被绕过引导直改（内容与登记指纹不符）→ 报 ``conflicts``，不自愈，
       指纹差在 ``frozen.snapshot_manifest`` 里留审计；
-    * 登记过但投影行丢失 → 从活表重冻并刷新指纹，记 ``refrozen``（受控恢复路径，
-      引导角色是唯一的改写窗口）。
+    * 登记过但投影行丢失，且活表内容与登记指纹＋行数**精确相符** → 原样重灌，登记身份
+      （指纹/行数/时间）一字不改，记 ``restored``；
+    * 投影丢失但活表已经走远 → 报 ``unrecovered``（附 ``content_mismatch`` 点名到
+      快照×投影表），**保留原登记、一行不写**，该快照的复验继续被拦着。
+      要拿新内容做复验，只能显式登记新的 ``data_snapshot`` 首冻，或从可信备份还原原内容。
     """
     rows = connection.execute(
         "SELECT DISTINCT data_snapshot FROM app.release_bundle WHERE data_snapshot IS NOT NULL"
@@ -211,28 +229,35 @@ def _materialize_frozen(connection: Any) -> dict[str, Any]:
     snapshots = sorted({str(row["data_snapshot"]) for row in rows})
     stats: dict[str, Any] = {
         "snapshots": len(snapshots), "materialized": 0, "kept": 0,
-        "refrozen": 0, "conflicts": 0, "drift": 0,
+        "restored": 0, "unrecovered": 0, "conflicts": 0, "drift": 0, "content_mismatch": 0,
     }
-    details: list[str] = []
+    conflicts: list[str] = []
+    unrecovered: list[str] = []
     for snapshot in snapshots:
         for target, source in FROZEN_TABLES.items():
-            action, notes = _frozen_action(_frozen_state(connection, snapshot, target, source))
+            state = _frozen_state(connection, snapshot, target, source)
+            action, notes = _frozen_action(state)
             if action == "freeze":
                 _freeze(connection, target, source, snapshot)
                 stats["materialized"] += 1
-            elif action == "refreeze":
-                _freeze(connection, target, source, snapshot)
-                stats["refrozen"] += 1
+            elif action == "restore":
+                _copy_frozen(connection, target, source, snapshot)
+                stats["restored"] += 1
             elif action == "adopt":
                 _register_frozen(connection, snapshot, target)
-            else:
                 stats["kept"] += 1
+            else:
+                stats["kept" if action == "keep" else "unrecovered"] += 1
             for note in notes:
-                stats[note if note != "conflict" else "conflicts"] += 1
+                stats["conflicts" if note == "conflict" else note] += 1
                 if note == "conflict":
-                    details.append(f"{snapshot}/{target}")
-    if details:
-        stats["conflict_detail"] = details
+                    conflicts.append(f"{snapshot}/{target}")
+                elif note == "content_mismatch":
+                    unrecovered.append(f"{snapshot}/{target}")
+    if conflicts:
+        stats["conflict_detail"] = conflicts
+    if unrecovered:
+        stats["unrecovered_detail"] = unrecovered
     return stats
 
 
@@ -426,8 +451,9 @@ def frozen_integrity(settings: Settings) -> dict[str, Any]:
     """只读审计：每个声明快照的冻结投影都应已登记且指纹相符——不符即证据可疑。
 
     与引导共用同一份状态判定（:func:`_frozen_action`），但绝不写库：drift（活表继续
-    演化）是常态、不算问题；未冻结/未登记/冻结行被直改（conflict）都会点名到
-    快照×投影表，供 ``evolution-verify`` 的非零退出捕获。
+    演化）是常态、不算问题；未冻结/未登记/冻结行被直改（conflict）/投影行丢失（restore
+    待重灌或 unrecovered 拿不回原内容）都会点名到快照×投影表，供 ``evolution-verify``
+    的非零退出捕获。
     """
     problems: list[str] = []
     with _connect(settings.database_url) as connection:
