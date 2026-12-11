@@ -19,8 +19,10 @@ from .contracts import (
     DecisionForbidden,
     InvalidPatch,
     PATCH_OPS,
+    PATCH_OPERATIONS,
     RevisionConflict,
     may_decide,
+    parse_patch,
 )
 from .engine import GovernanceEngine
 from .evaluation import FIXED_SEED, HARNESS_ID
@@ -141,6 +143,115 @@ def _reset_issue(writer_url: str, base_ver: str, issue_id: str) -> None:
             )
 
 
+def _audit_consistency(record: Any, decisions: list[dict[str, Any]]) -> list[str]:
+    """外部真实决策之后必须仍然成立的审计不变量（返回破坏项，空即完好）。"""
+    problems: list[str] = []
+    if len(record.transitions) != record.revision + 1:
+        problems.append(f"transitions={len(record.transitions)} != revision+1={record.revision + 1}")
+    if not decisions:
+        # 只有回滚的现场：回滚以转换行（而非决策行）入审计，必须能看到末尾的 ROLLED_BACK。
+        if record.state != "ROLLED_BACK" or not record.transitions or \
+                record.transitions[-1]["state"] != "ROLLED_BACK":
+            problems.append("受保护工单既无决策行也无回滚转换留痕")
+        return problems
+    latest = decisions[-1]
+    if int(latest.get("revision_after") or -1) != record.revision:
+        problems.append(f"决策 revision_after={latest.get('revision_after')} != revision={record.revision}")
+    expected_state = "PUBLISHED" if latest["decision"] == "approve" else "REJECTED"
+    if record.state not in {expected_state, "ROLLED_BACK"}:
+        problems.append(f"state={record.state} 与最新决策 {latest['decision']} 不衔接")
+    return problems
+
+
+def _protected_issues(
+    ledger: PostgresGovernanceLedger,
+    document: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """找出带真实外部签批/回滚的工单，并核对它们的审计链是否仍然自洽。
+
+    外部决策 = 决策行的 ``idempotency_key`` 不属于种子的预设键，或存在一次非预设
+    场景的 ``ROLLED_BACK`` 终局（预设回滚由 ``preset_rollback`` 自己重放）。这类工单
+    是运行现场的事实，装载必须绕开，不能整单清零重放。
+    """
+    preset_keys = {
+        issue["id"]: {issue["preset_decision"]["idempotency_key"]}
+        for issue in document["issues"]
+        if issue.get("preset_decision")
+    }
+    preset_rollback = {
+        issue["id"] for issue in document["issues"] if issue.get("preset_rollback")
+    }
+    protected: dict[str, Any] = {}
+    broken: dict[str, list[str]] = {}
+    for spec in document["issues"]:
+        issue_id = spec["id"]
+        record = ledger.fetch(issue_id)
+        if record is None:
+            continue
+        decisions = ledger.list_decisions(issue_id)
+        external = [
+            d for d in decisions
+            if d["idempotency_key"] not in preset_keys.get(issue_id, set())
+        ]
+        manual_rollback = record.state == "ROLLED_BACK" and issue_id not in preset_rollback
+        if not external and not manual_rollback:
+            continue
+        protected[issue_id] = record
+        problems = _audit_consistency(record, external)
+        if problems:
+            broken[issue_id] = problems
+    return protected, broken
+
+
+#: 这些终态之前的状态按设计保留候选版本行（驳回留审计、发布待切换）；
+#: ROLLED_BACK / INCOMPLETE 的候选已被丢弃，不参与"候选是否还在"的判定。
+_CANDIDATE_LIVES = frozenset({
+    "VALIDATED", "IMPACT_ANALYZED", "GATED", "PENDING_APPROVAL", "REJECTED", "PUBLISHED",
+})
+
+
+def _live_candidate_versions(writer_url: str, base_ver: str) -> set[str]:
+    """当前库里真正带有 term 行的候选版本号集合（seed 重写后这里只剩空集）。"""
+    with _connect(writer_url) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT DISTINCT ontology_ver FROM ontology.term WHERE ontology_ver <> %s",
+            (base_ver,),
+        )
+        return {row["ontology_ver"] for row in cursor.fetchall()}
+
+
+def _rematerialize_candidate(engine: GovernanceEngine, record: Any) -> bool:
+    """从工单留存的应用后补丁重建候选版本行，不动任何账本行。
+
+    受保护工单（现场发生过真实签批/回滚）不能被重放改写审计，但 seed 重写会连候选
+    资产一起抹掉；这里按 ``PATCH_OPERATIONS`` 的字段白名单把补丁还原成 DSL 原始形状
+    （剥掉 apply 时附加的 old/new 差异键），只补写 ontology 行，governance.* 的
+    决策/转换/幂等重放记录原样。
+    """
+    if not record.patch:
+        return False
+    raw: list[dict[str, Any]] = []
+    for entry in record.patch:
+        model = PATCH_OPERATIONS.get(str(entry.get("op", "")))
+        if model is None:
+            return False
+        op: dict[str, Any] = {"op": entry["op"], "summary": entry.get("summary", "")}
+        op.update({k: v for k, v in entry.items() if k in model.model_fields})
+        raw.append(op)
+    try:
+        operations = parse_patch(raw)
+        rows = engine.load_base_rows(record.tenant_id, record.base_version)
+        graph = patch_mod.clone_candidate(
+            rows, tenant_id=record.tenant_id, base_version=record.base_version,
+            candidate_ver=record.candidate_ver,
+        )
+        patch_mod.apply_patch(graph, operations, source_tier=record.tier, now=engine.now())
+        engine.materialize(graph, source_track=engine._source_track(record))
+    except Exception:
+        return False
+    return True
+
+
 def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[str, Any]:
     """登记事件 → 建单 → 逐单 drive_to_decision → 应用预设驳回/回滚演示。幂等可重跑。"""
     document = load_document(settings)
@@ -175,20 +286,48 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
     states: dict[str, str] = {}
     created: list[str] = []
     skipped: list[str] = []
+    protected, protected_broken = _protected_issues(ledger, document)
+    # 本体装载是 delete-then-insert：候选版本行随重写蒸发。状态机事实（账本行）还在，
+    # 但"候选资产保留"也是事实的一部分——非保护单整单重放补回，保护单只补写候选行、
+    # 绝不动 governance.* 的审计，两者都必须在返回结构里可见。
+    live_versions = _live_candidate_versions(writer_url, document["base_version"])
+
+    def _candidate_wiped(record: Any) -> bool:
+        return bool(
+            record.candidate_ver
+            and record.state in _CANDIDATE_LIVES
+            and record.candidate_ver not in live_versions
+        )
+
+    rematerialized: list[str] = []
+    protected_candidates_missing: list[str] = []
     for spec in document["issues"]:
         issue_id = spec["id"]
         expected = EXPECTED_STATES.get(issue_id)
+        if issue_id in protected:
+            # 现场已发生过真实的通过/驳回/回滚：账本一字不动，只在候选被 seed 重写抹掉时
+            # 按留存的原始 DSL 补写候选版本行，并在返回结构里报告审计自洽性。
+            record = protected[issue_id]
+            states[issue_id] = record.state
+            if _candidate_wiped(record):
+                if _rematerialize_candidate(engine, record):
+                    rematerialized.append(issue_id)
+                    live_versions.add(record.candidate_ver)
+                else:
+                    protected_candidates_missing.append(issue_id)
+            continue
         existing = ledger.fetch(issue_id)
-        if existing is not None and existing.state == expected:
+        candidate_gone = existing is not None and _candidate_wiped(existing)
+        if existing is not None and existing.state == expected and not candidate_gone:
             skipped.append(issue_id)
             states[issue_id] = existing.state
             continue
-        if existing is not None and (
+        if existing is not None and not candidate_gone and (
             (existing.state == "PENDING_APPROVAL" and expected == "REJECTED")
             or (existing.state == "PUBLISHED" and expected == "ROLLED_BACK")
         ):
             # 中断发生在签批/回滚预设之前：从当前态直接补做预设动作即可。
-            # 其余状态≠预设（如外部探针签批造成的过冲）不做掩饰性续跑——整单清零重放。
+            # 其余状态≠预设且无外部决策痕迹的（如旧种子残留）才整单清零重放。
             record = existing
         else:
             if existing is not None:
@@ -232,7 +371,7 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
     mismatches = {
         k: {"expected": EXPECTED_STATES.get(k), "actual": v}
         for k, v in states.items()
-        if EXPECTED_STATES.get(k) != v
+        if k not in protected and EXPECTED_STATES.get(k) != v
     }
     return {
         "assets_version": GOVERNANCE_ASSETS_VERSION,
@@ -241,9 +380,16 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
         "event_duplicate_rejected_on_replay": duplicate_rejected,
         "issues_created": created,
         "issues_skipped_existing": skipped,
+        "issues_protected_user_action": sorted(protected),
+        "protected_audit_broken": protected_broken,
+        "candidates_rematerialized_after_seed_rewrite": rematerialized,
+        "protected_candidates_missing": protected_candidates_missing,
         "states": states,
         "state_mismatches": mismatches,
-        "passed": not mismatches and duplicate_rejected,
+        "passed": (
+            not mismatches and not protected_broken and not protected_candidates_missing
+            and duplicate_rejected
+        ),
     }
 
 
@@ -325,7 +471,13 @@ def _idempotency_proof(settings: Settings, document: dict[str, Any]) -> dict[str
 
 
 def _decision_matrix(settings: Settings) -> dict[str, Any]:
-    """L3 待审批工单：治理签批人 403、只读角色 403，仅与 Owner 绑定一致的权威 Owner 可判。"""
+    """L3 授权矩阵：治理签批人 403、只读角色 403，仅与 Owner 绑定一致的权威 Owner 可判。
+
+    现场可能被真实签批推进过（受保护工单），授权判定对“待审批视图”求值，并额外证明
+    越权尝试没有改动现场状态。
+    """
+    from dataclasses import replace
+
     ledger, _ = _engine(settings)
     record = ledger.fetch("iss:evt_authoritative_org_reorg")
     assert record is not None
@@ -340,15 +492,16 @@ def _decision_matrix(settings: Settings) -> dict[str, Any]:
     except DecisionForbidden:
         blocked = True
     after = ledger.fetch(record.id)
+    pending_view = replace(record, state="PENDING_APPROVAL")
+    owner_permitted = may_decide(GOVERNANCE_GRANTS[AUTHORITATIVE_OWNER], pending_view, "approve")
+    readonly_forbidden = not may_decide(GOVERNANCE_GRANTS[SECURITY_REVIEWER], pending_view, "approve")
     return {
         "approver_forbidden_on_l3": blocked,
-        "owner_permitted": may_decide(GOVERNANCE_GRANTS[AUTHORITATIVE_OWNER], record, "approve"),
-        "readonly_forbidden": not may_decide(GOVERNANCE_GRANTS[SECURITY_REVIEWER], record, "approve"),
-        "state_still_pending": after is not None and after.state == "PENDING_APPROVAL",
-        "ok": blocked
-        and may_decide(GOVERNANCE_GRANTS[AUTHORITATIVE_OWNER], record, "approve")
-        and not may_decide(GOVERNANCE_GRANTS[SECURITY_REVIEWER], record, "approve")
-        and (after is not None and after.state == "PENDING_APPROVAL"),
+        "owner_permitted": owner_permitted,
+        "readonly_forbidden": readonly_forbidden,
+        "state_unchanged_by_attempt": after is not None and after.state == record.state,
+        "ok": bool(blocked and owner_permitted and readonly_forbidden
+                   and after is not None and after.state == record.state),
     }
 
 
@@ -654,6 +807,7 @@ def _evaluation_reports(settings: Settings, ledger: PostgresGovernanceLedger) ->
 def verify(settings: Settings) -> dict[str, Any]:
     document = load_document(settings)
     ledger, _ = _engine(settings)
+    protected, protected_broken = _protected_issues(ledger, document)
     states = {}
     for issue_id in EXPECTED_STATES:
         record = ledger.fetch(issue_id)
@@ -661,7 +815,7 @@ def verify(settings: Settings) -> dict[str, Any]:
     mismatches = {
         k: {"expected": EXPECTED_STATES.get(k), "actual": v}
         for k, v in states.items()
-        if EXPECTED_STATES.get(k) != v
+        if k not in protected and EXPECTED_STATES.get(k) != v
     }
     ops_seen, ops_missing = _ops_coverage(ledger)
     guards = _guard_cases(ledger)
@@ -675,6 +829,7 @@ def verify(settings: Settings) -> dict[str, Any]:
     reports = _evaluation_reports(settings, ledger)
     passed = bool(
         not mismatches
+        and not protected_broken
         and not ops_missing
         and all(c["marker_present"] and c["state"] == "INCOMPLETE" for c in guards.values())
         and retry["ok"]
@@ -689,6 +844,8 @@ def verify(settings: Settings) -> dict[str, Any]:
     return {
         "states": states,
         "state_mismatches": mismatches,
+        "protected_user_actions": sorted(protected),
+        "protected_audit_broken": protected_broken,
         "ops_covered": ops_seen,
         "ops_missing": ops_missing,
         "guard_cases": guards,

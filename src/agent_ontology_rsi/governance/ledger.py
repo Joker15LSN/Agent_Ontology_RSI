@@ -2,7 +2,8 @@
 
 接口面（两个适配器必须逐字一致，供 engine/HTTP/测试共同消费）：
 ``queue / fetch / create_issue / transition / decide / record_reports /
-register_event / event_seen / fixtures``。
+register_event / event_seen / list_decisions / link_event /
+unlinked_signal_events / fixtures``。
 
 状态机合法性、授权判定、失败语义全部来自 :mod:`.contracts`——账本只是"事实的
 存放处"，规则不在这里第二次实现。乐观锁（``expected_revision``）与
@@ -256,10 +257,34 @@ class InMemoryGovernanceLedger:
         return dedupe_key in self.events
 
     def register_event(self, event: dict[str, Any]) -> bool:
+        from .triage import SIGNAL_KINDS, ensure_issue_for_event
+        # 与 PG governance.event.kind 约束逐字对齐：订单/指标数值等普通数据更新
+        # 走数据管线，根本进不了治理事件账本，自然也永不开单。
+        if event.get("kind") not in SIGNAL_KINDS:
+            raise ValueError(f"事件种类 {event.get('kind')!r} 不在治理信号白名单内")
         if event["dedupe_key"] in self.events:
             return False
         self.events[event["dedupe_key"]] = event
+        if not event.get("issue_id"):
+            ensure_issue_for_event(self, event)
         return True
+
+    def list_decisions(self, issue_id: str) -> list[dict[str, Any]]:
+        rows = [dict(d) for d in self.decisions.values() if d["issue_id"] == issue_id]
+        rows.sort(key=lambda d: d["created_at"])
+        return rows
+
+    def link_event(self, event: dict[str, Any], issue_id: str) -> None:
+        stored = self.events.get(event["dedupe_key"])
+        if stored is not None:
+            stored["issue_id"] = issue_id
+
+    def unlinked_signal_events(self) -> list[dict[str, Any]]:
+        from .triage import SIGNAL_KINDS
+        return [
+            dict(event) for event in self.events.values()
+            if event.get("kind") in SIGNAL_KINDS and not event.get("issue_id")
+        ]
 
     def load_fixtures(self, fixtures: dict[str, list[dict[str, Any]]]) -> None:
         for name, rows in fixtures.items():
@@ -621,7 +646,44 @@ class PostgresGovernanceLedger:
                     "issue_id": event.get("issue_id"),
                 },
             )
-            return cursor.rowcount > 0
+            inserted = cursor.rowcount > 0
+        if inserted and not event.get("issue_id"):
+            # 信号登记即分诊：支持且未预挂工单的事件必须让治理队列可见（triage 幂等靠确定性 id）。
+            from .triage import SIGNAL_KINDS, ensure_issue_for_event
+            if event.get("kind") in SIGNAL_KINDS:
+                ensure_issue_for_event(self, event)
+        return inserted
+
+    def list_decisions(self, issue_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT idempotency_key, actor, actor_role, decision, reason, revision_before,"
+                " revision_after, created_at FROM governance.decision WHERE issue_id = %s"
+                " ORDER BY created_at, idempotency_key",
+                (issue_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def link_event(self, event: dict[str, Any], issue_id: str) -> None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE governance.event SET issue_id = %s WHERE dedupe_key = %s AND issue_id IS NULL",
+                (issue_id, event["dedupe_key"]),
+            )
+
+    def unlinked_signal_events(self) -> list[dict[str, Any]]:
+        from .triage import SIGNAL_KINDS
+
+        placeholders = ", ".join(["%s"] * len(SIGNAL_KINDS))
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT event_id, kind, dedupe_key, tenant_id, business_domain, occurred_at, payload"
+                f" FROM governance.event WHERE issue_id IS NULL AND kind IN ({placeholders})"
+                " ORDER BY occurred_at, event_id",
+                sorted(SIGNAL_KINDS),
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+        return rows
 
     def load_fixtures(self, fixtures: dict[str, list[dict[str, Any]]]) -> None:
         import json as _json

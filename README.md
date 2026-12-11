@@ -10,7 +10,7 @@
 docker compose up --build -d --wait
 ```
 
-工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。迭代 2 另有一次性 `eval-bootstrap`（以超级用户物化冻结快照与题库）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立评测容器，不对外提供端口）；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台仍照常启动。迭代 3 增加常驻 `mcp`（FastMCP Streamable HTTP 网关，唯一与 `api` 并列持有本体只读连接串的容器，仅按 `DEMO_MCP_PORT` 发布到本机回环）与 `migrate` 内的本体种子装载步骤。迭代 4 把治理种子并入同一条 `migrate` 链：`bootstrap` 随后装载 `gov-v1` 并把 12 个 Demo 工单驱动到预设状态（队列日志段以 `"passed": true` 收口），治理三身份（`demo_governance`／`demo_candidate_writer`／`demo_probe`）由迁移 0006 建好，仍不新增常驻服务。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
+工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。迭代 2 另有一次性 `eval-bootstrap`（以超级用户物化冻结快照与题库）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立评测容器，不对外提供端口）；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台仍照常启动。迭代 3 增加常驻 `mcp`（FastMCP Streamable HTTP 网关，唯一与 `api` 并列持有本体只读连接串的容器，仅按 `DEMO_MCP_PORT` 发布到本机回环）与 `migrate` 内的本体种子装载步骤。迭代 4 把治理种子并入同一条 `migrate` 链：`bootstrap` 随后装载 `gov-v1` 并把 12 个 Demo 工单驱动到预设状态（队列日志段以 `"passed": true` 收口；现场发生过真实签批/回滚的工单在重跑时受保护，状态、决策审计与候选版本行不被种子预设覆盖），五类信号经 `register_event` 即分诊建单，`governance-triage` 为历史未挂单信号补挂，治理三身份（`demo_governance`／`demo_candidate_writer`／`demo_probe`）由迁移 0006 建好，仍不新增常驻服务。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
 
 启用观测 profile（Collector + Tempo + Langfuse v3 自托管栈）：
 
@@ -163,21 +163,22 @@ curl -s -X POST localhost:18572/api/governance/issues/iss:evt_coldstart_marketin
   -d '{"decision":"approve","reason":"口径与证据齐备","expected_revision":<详情里的 revision>}'
 ```
 
-状态码语义：无效凭证 `401`；已知工单但角色无决策权（如 `governance_approver` 签 L3）`403`；跨租户/域外/不存在同一口径 `404`；`expected_revision` 过期、幂等键复用改体、非待决状态新键决策为 `409`；缺 `Idempotency-Key` 或请求体越界字段 `422`。同键同体决策可安全重放（`200`，`candidate.approval.replayed=true`）。注意上面这条 approve 会把工单推进出 `PENDING_APPROVAL`——要按本节顺序重放验收请从新卷起步（`down -v` 后重新 `up`），`migrate` 的链尾幂等会把状态复位到种子预设。
+状态码语义：无效凭证 `401`；已知工单但角色无决策权（如 `governance_approver` 签 L3）`403`；跨租户/域外/不存在同一口径 `404`；`expected_revision` 过期、幂等键复用改体、非待决状态新键决策为 `409`；缺 `Idempotency-Key` 或请求体越界字段 `422`。同键同体决策可安全重放（`200`，`candidate.approval.replayed=true`）。上面这条 approve 会把工单推进出 `PENDING_APPROVAL`，且**能安全穿越 `migrate` 重跑**：发生过真实决策或人工回滚的工单不会被种子预设覆盖，决策/转换审计与候选版本行原样保留（`bootstrap` 回执的 `issues_protected_user_action` 列出它们）；未发生外部决策的工单才按幂等预设复位，按本节顺序重放验收无需清卷。
 
 CLI 治理入口在 `migrate` 容器（超级用户身份，候选物化与账本重置需要迁移权限）：
 
 ```bash
 P=ontology-d04-backend
-docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-verify     # 状态机/DSL 覆盖/守卫标记/retry 证明/幂等矩阵/决策矩阵/探测契约/影响面对拍/隔离探针/回滚零残留/评估报告，passed: true
-docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-bootstrap  # 幂等重放 12 单（终态错配整单清零重跑）
+docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-verify     # 状态机/DSL 覆盖/守卫标记/retry 证明/幂等矩阵/决策矩阵/探测契约/影响面对拍/隔离探针/回滚零残留/评估报告/真实签批保护，passed: true
+docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-bootstrap  # 幂等重放 12 单（外部决策工单受保护；无决策痕迹且终态错配整单清零重跑）
+docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-triage     # 历史未挂单信号补建工单并按同 kind 模板推进状态机
 docker compose -p $P run -T --no-deps --rm -i migrate .venv/bin/ontology-rsi governance-issue - < docker/seed/spec-smoke.example.json  # 现场造单并驱动全状态机（JSON 形状同种子 issues）
 docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-probe "map:dws_contract_amount_v2" \
   --filter '{"contract_status": {"in": ["VOID"]}}' --limit 3   # 只读语义探测：仅登记映射、列白名单、≤20 行、3s 截止；未登记映射直接拒绝
 docker compose -p $P run -T --no-deps --rm migrate .venv/bin/ontology-rsi governance-rollback iss:evt_trace_cluster_funnel --actor demo-ops  # PUBLISHED → ROLLED_BACK，候选整版退役且零残留
 ```
 
-`governance-issue` 的示例 JSON 可从 `docker/seed/governance-v1.json` 的 `issues[]` 任取一条改 `id` 后喂给 stdin；工单按档位自动分流——L1 过闸即发布，L2 由 `governance_approver` 签批，L3 仅 `authoritative_owner` 且需匹配工单 `owner_binding`。四层评估（L1 结构 / L2 事实 / L3 召回 / L4 配对任务）在固定 harness／模型／快照／种子下对 base 与 candidate 成对运行，结果随详情接口的 `candidate.evaluation` 返回；`expected_improvements` 逐条可证伪核对，不回退才放行进闸。状态机与契约细节集中在 [docs/architecture.md](docs/architecture.md) 治理面一节。
+`governance-issue` 的示例 JSON 可从 `docker/seed/governance-v1.json` 的 `issues[]` 任取一条改 `id` 后喂给 stdin；工单按档位自动分流——L1 过闸即发布，L2 由 `governance_approver` 签批，L3 仅 `authoritative_owner` 且需匹配工单 `owner_binding`。四层评估（L1 结构 / L2 事实 / L3 召回 / L4 端到端）在固定 harness／模型／快照／种子下对 base 与 candidate 成对运行——L4 是真实执行完整 Agent 任务链（`browse_terms → resolve_semantics → 作答`，逐任务留可回溯 trace 锚点），L3 召回指标独立可核对；结果随详情接口的 `candidate.evaluation` 返回；`expected_improvements` 逐条可证伪核对，不回退才放行进闸。五类 Demo 信号（`workload_cold_start`／`trace_cluster`／`user_correction`／`schema_drift`／`authoritative_release`）在 `register_event` 同一入口自动分诊为 `iss:evt_triage_*` 工单——重复信号不多开单，非信号种类的普通数据更新进不了治理账本。状态机与契约细节集中在 [docs/architecture.md](docs/architecture.md) 治理面一节。
 
 ## 验证基线
 
