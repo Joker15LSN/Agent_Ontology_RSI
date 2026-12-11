@@ -13,6 +13,8 @@
  * 版本与幂等
  * - 提交必须带 `expected_revision`；`Idempotency-Key` 由调用方按"一次操作"生成并原样重放：
  *   同一次操作的重试复用同一键，新的操作换新键。本模块不缓存、不去重，重放安全由服务端保证。
+ * - 两个 POST 的成功响应是信封 `{release, replayed}`：`replayed` 为真表示服务端判定这是同键同体同身份的
+ *   重放、状态未被再次修改；GET 详情仍是裸的发布包结构。信封形状不符按 `invalid` 处理，不静默降级。
  * - 成功返回更新后的发布包结构；详情段（兼容性、审批、审计、锚点）允许缺省，缺省即"服务端本次未提供"，
  *   由调用方重新读取详情收敛，页面不把缺省当通过。
  */
@@ -25,6 +27,7 @@ import {
   parseJson,
   parseRows,
   readArray,
+  readBoolean,
   readInteger,
   readString,
   readStrings,
@@ -56,6 +59,9 @@ export type ReleaseDetail = ReleaseSummary & {
   audit: Entry[];
   anchors: FieldRow[];
 };
+
+/** 两个 POST 的成功信封：更新后的发布包结构 + 服务端的重放判定。 */
+export type ReleaseOutcome = { release: ReleaseDetail; replayed: boolean };
 
 export type ReleaseFailureKind =
   | 'unauthenticated'
@@ -95,8 +101,8 @@ export type RolloutInput = {
 export type ReleaseSession = {
   listReleases(signal?: AbortSignal): Promise<ReleaseSummary[]>;
   readRelease(releaseId: string, signal?: AbortSignal): Promise<ReleaseDetail>;
-  submitDecision(input: DecisionInput, signal?: AbortSignal): Promise<ReleaseDetail>;
-  submitRollout(input: RolloutInput, signal?: AbortSignal): Promise<ReleaseDetail>;
+  submitDecision(input: DecisionInput, signal?: AbortSignal): Promise<ReleaseOutcome>;
+  submitRollout(input: RolloutInput, signal?: AbortSignal): Promise<ReleaseOutcome>;
 };
 
 const APPROVAL_LABEL_KEYS = ['decision', 'actor', 'id', 'at'];
@@ -133,6 +139,14 @@ function parseDetail(value: unknown, context = 'ReleaseDetail'): ReleaseDetail {
     approvals: parseEntries(source.approvals, `${context}.approvals`, APPROVAL_LABEL_KEYS),
     audit: parseEntries(source.audit, `${context}.audit`, AUDIT_LABEL_KEYS),
     anchors: parseRows(source.anchors, `${context}.anchors`),
+  };
+}
+
+function parseOutcome(value: unknown, context = 'ReleaseOutcome'): ReleaseOutcome {
+  const source = asRecord(value, context);
+  return {
+    release: parseDetail(source.release, `${context}.release`),
+    replayed: readBoolean(source, 'replayed', context),
   };
 }
 
@@ -224,7 +238,7 @@ export function openReleaseSession(credential: string): ReleaseSession {
     submitDecision(input, signal) {
       return guard(signal, async () => {
         requireRevision(input.expectedRevision);
-        return parseDetail(
+        return parseOutcome(
           await readJson(
             `/api/releases/${encodeURIComponent(input.releaseId)}/decision`,
             {
@@ -248,7 +262,7 @@ export function openReleaseSession(credential: string): ReleaseSession {
         if (!Number.isInteger(input.weightPercent)) {
           throw new ReleaseError('invalid_input', 'weight_percent 必须是整数百分比');
         }
-        return parseDetail(
+        return parseOutcome(
           await readJson(
             `/api/releases/${encodeURIComponent(input.releaseId)}/rollout`,
             {
