@@ -35,6 +35,7 @@ class EvaluationHarness:
     candidate_scope: Any
     competency_questions: list[dict[str, Any]] = field(default_factory=list)
     tasks: list[dict[str, Any]] = field(default_factory=list)
+    data: Any = None
 
 
 def _retrieved_ids(harness: EvaluationHarness, scope: Any, cq: dict[str, Any]) -> list[str]:
@@ -114,10 +115,11 @@ def score_competency_questions(harness: EvaluationHarness, scope: Any) -> dict[s
 
 
 def score_tasks(harness: EvaluationHarness, scope: Any) -> dict[str, Any]:
-    """L4：逐任务**真实执行** Agent 任务链（browse→resolve→作答，见 agent_task）。
+    """L4：逐任务**真实执行** Agent 任务链（browse→resolve→（按需）业务取数→作答，见 agent_task）。
 
     通过 = 任务链完整执行（两次工具语义事件都发生）∧ 期望概念出现在执行观测到的
-    术语集 ∧ 期望约束（若声明）全部被 resolve 返回。召回指标仍归 L3 单独核对。
+    术语集 ∧ 期望约束（若声明）全部被 resolve 返回 ∧ 期望业务输出（若任务索取）
+    由只读快照上的真实取数产出并核对一致。召回指标仍归 L3 单独核对。
     """
     from .agent_task import run_question
 
@@ -125,11 +127,14 @@ def score_tasks(harness: EvaluationHarness, scope: Any) -> dict[str, Any]:
     fails: list[str] = []
     per_task: list[dict[str, Any]] = []
     for task in harness.tasks:
-        outcome = run_question(task, reader=harness.reader, scope=scope, seed=FIXED_SEED)
+        outcome = run_question(
+            task, reader=harness.reader, scope=scope, seed=FIXED_SEED, data=harness.data,
+        )
         (passes if outcome["passed"] else fails).append(task["task_id"])
         per_task.append({key: outcome[key] for key in (
             "task_id", "passed", "status", "error", "trace_anchor",
-            "tool_events", "observed_terms", "observed_constraints",
+            "tool_events", "business_events", "business_required", "outcome_reason",
+            "observed_terms", "observed_constraints",
         )})
     total = len(harness.tasks)
     return {
@@ -251,23 +256,35 @@ def l3_recall_report(parent: dict[str, Any], candidate: dict[str, Any]) -> dict[
 def l4_e2e_report(paired: dict[str, Any], prediction_rows: list[dict[str, Any]]) -> dict[str, Any]:
     candidate_l4 = paired["candidate"]["l4"]
     parent_l4 = paired["parent"]["l4"]
+    # 索取业务输出的任务一旦失败（数值缺失/口径不符/结论未落进作答），门控结论必须随之判负。
+    business_failures = [
+        row["task_id"] for row in candidate_l4.get("per_task", [])
+        if row.get("business_required") and not row["passed"]
+    ]
+    passed = (
+        all(row["met"] for row in prediction_rows)
+        if prediction_rows else paired["deltas_pp"]["task_pass_rate"] >= 0
+    ) and not business_failures
     return {
         "level": "L4",
-        "name": "端到端成对回放（固定 harness/model/snapshot/seed，真实执行 Agent 任务链）",
-        "passed": all(row["met"] for row in prediction_rows) if prediction_rows else paired["deltas_pp"]["task_pass_rate"] >= 0,
+        "name": "端到端成对回放（固定 harness/model/snapshot/seed，真实执行 Agent 任务链与业务取数）",
+        "passed": passed,
         "metrics": {
             "task_pass_rate_parent": parent_l4["pass_rate"],
             "task_pass_rate_candidate": candidate_l4["pass_rate"],
             "executed_parent": parent_l4.get("executed", 0),
             "executed_candidate": candidate_l4.get("executed", 0),
+            "business_task_failures": business_failures,
             "deltas_pp": paired["deltas_pp"],
             "stddev_pp": paired["determinism"]["stddev_pp"],
             "harness": paired["parent"]["l4"]["harness"],
         },
         "summary": (
             f"任务通过率 {parent_l4['pass_rate']:.2f}→{candidate_l4['pass_rate']:.2f}"
-            f"（候选侧真实执行 {candidate_l4.get('executed', 0)} 个 Agent 任务）；"
+            f"（候选侧真实执行 {candidate_l4.get('executed', 0)} 个 Agent 任务"
+            f"，含 {sum(1 for row in candidate_l4.get('per_task', []) if row.get('business_events'))} 次业务取数）；"
             f"预测核对 {sum(1 for r in prediction_rows if r['met'])}/{len(prediction_rows)} 条成立"
+            + (f"；业务输出未达标任务：{','.join(business_failures)}" if business_failures else "")
         ),
         "detail": {
             "predictions": prediction_rows,

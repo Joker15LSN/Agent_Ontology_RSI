@@ -147,8 +147,14 @@ CREATE TABLE IF NOT EXISTS governance.eval_task (
     tenant_id      text NOT NULL,
     query          text NOT NULL,
     expected_terms text[] NOT NULL,
+    expected_outcome jsonb,
+    evidence       text,
     business_domain text NOT NULL
 );
+
+-- L4 业务输出期望列：对已建旧卷幂等补齐。
+ALTER TABLE governance.eval_task ADD COLUMN IF NOT EXISTS expected_outcome jsonb;
+ALTER TABLE governance.eval_task ADD COLUMN IF NOT EXISTS evidence text;
 
 CREATE TABLE IF NOT EXISTS governance.probe_source (
     source_key         text PRIMARY KEY,
