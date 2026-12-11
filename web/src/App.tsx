@@ -13,9 +13,11 @@ import {
 } from './api';
 import { EventTimeline } from './components/EventTimeline';
 import { EvaluationWorkbench } from './components/EvaluationWorkbench';
+import { EvolutionWorkbench } from './components/EvolutionWorkbench';
 import { ExperienceWorkbench } from './components/ExperienceWorkbench';
 import { GovernanceWorkbench } from './components/GovernanceWorkbench';
 import { OntologyWorkbench } from './components/OntologyWorkbench';
+import { ReleaseWorkbench } from './components/ReleaseWorkbench';
 import { RunNarrative } from './components/RunNarrative';
 import { VersionAnchors } from './components/VersionAnchors';
 import { describeError } from './http';
@@ -106,9 +108,10 @@ function settleRun(state: RunState, outcome: RunOutcome): RunState {
 }
 
 export default function App() {
-  const [view, setView] = useState<'trajectory' | 'evaluation' | 'ontology' | 'governance' | 'experience'>(
-    'trajectory',
-  );
+  const [view, setView] = useState<
+    'trajectory' | 'evaluation' | 'ontology' | 'governance' | 'experience' | 'evolution' | 'releases'
+  >('trajectory');
+  const [releaseFocus, setReleaseFocus] = useState('');
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
   const [questionsStatus, setQuestionsStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [questionsMessage, setQuestionsMessage] = useState('');
@@ -219,6 +222,12 @@ export default function App() {
     void openTrajectory(`经验证据轨迹 ${traceId}`, load, true);
   }
 
+  /** 候选详情里的发布包跳到版本中心；是否可读仍由服务端按版本中心当前身份判定。 */
+  function openReleaseFromCandidate(releaseId: string) {
+    setReleaseFocus(releaseId);
+    setView('releases');
+  }
+
   return (
     <main>
       <header>
@@ -260,12 +269,28 @@ export default function App() {
           >
             经验浏览
           </button>
+          <button
+            type="button"
+            aria-current={view === 'evolution' ? 'page' : undefined}
+            onClick={() => setView('evolution')}
+          >
+            优化候选
+          </button>
+          <button
+            type="button"
+            aria-current={view === 'releases' ? 'page' : undefined}
+            onClick={() => setView('releases')}
+          >
+            版本中心
+          </button>
         </nav>
       </header>
 
       {view === 'evaluation' && <EvaluationWorkbench />}
       {view === 'ontology' && <OntologyWorkbench />}
       {view === 'governance' && <GovernanceWorkbench />}
+      {view === 'evolution' && <EvolutionWorkbench onOpenRelease={openReleaseFromCandidate} />}
+      {view === 'releases' && <ReleaseWorkbench focusReleaseId={releaseFocus} />}
       {/* 经验身份必须活过"详情 → 轨迹工作台 → 返回"的往返，否则已加载的受限轨迹无从撤销。 */}
       <ExperienceWorkbench
         hidden={view !== 'experience'}
