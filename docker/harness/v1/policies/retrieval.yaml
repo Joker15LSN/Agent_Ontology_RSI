@@ -1,0 +1,12 @@
+component: ontology_retrieval
+version: retrieval-v1
+seam: MiddlewareBase.on_acting
+scope_delta: {}
+# 本体检索预算：Top-K 与分数下限在工具返回后由内核裁剪，事件载荷记录裁剪前后的差值。
+top_k: 5
+score_floor: 0.5
+max_hops: 2
+fusion:
+  exact_bonus: 0.2
+  alias_weight: 0.8
+# 版本 2 的锚点（迭代 6 的离线优化目标）：调 top_k/分数下限以提高召回，不改内核。

@@ -25,6 +25,16 @@ from .script import DemoScript, ScriptStep, StepKind
 PLACEHOLDER = re.compile(
     r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\}",
 )
+# ``{__derived:a / b}`` renders an arithmetic reading of two tool results.  It exists so a
+# cross-domain answer (per-capita) quotes a number the kernel can recompute from this run's
+# own evidence instead of one the script invented.
+DERIVED = re.compile(r"\{__derived:\s*([^{}]+?)\s*\}")
+DERIVED_OPERATORS = {
+    "/": lambda left, right: left / right,
+    "*": lambda left, right: left * right,
+    "-": lambda left, right: left - right,
+    "+": lambda left, right: left + right,
+}
 DEMO_TOKEN_DIVISOR = 2
 DEMO_CHUNK_SIZE = 14
 
@@ -72,6 +82,10 @@ class ScriptedChatModel(ChatModelBase):
         self.meta = dict(meta or {})
         self.formatter = OpenAIChatFormatter()
         self.rounds = 0
+        # Answer steps the model has already voiced.  A reply the kernel's gate held back
+        # stays in the conversation, so without this the loop would re-emit the very answer
+        # that was refused instead of moving on to the corrected reading the script has next.
+        self._spoken: set[str] = set()
 
     async def _call_api(
         self,
@@ -102,7 +116,7 @@ class ScriptedChatModel(ChatModelBase):
                 if step.call_id not in answered:
                     return step
                 continue
-            if step.step_id not in answered:
+            if step.step_id not in self._spoken:
                 return step
         return None
 
@@ -150,6 +164,7 @@ class ScriptedChatModel(ChatModelBase):
         messages: list[Msg],
     ) -> AsyncGenerator[ChatResponse, None]:
         text = self.render(step.text, messages)
+        self._spoken.add(step.step_id)
         block_id = f"answer-{step.step_id}"
         for piece in _chunks(text)[:-1] or []:
             await self._pause()
@@ -164,18 +179,35 @@ class ScriptedChatModel(ChatModelBase):
         )
 
     def render(self, template: str, messages: list[Msg]) -> str:
-        """Fill ``{alias.field}`` placeholders from real tool results."""
+        """Fill ``{alias.field}`` and ``{__derived:a / b}`` from real tool results."""
         values = self.resolve(messages)
 
-        def replace(match: re.Match[str]) -> str:
+        def lookup(path: str) -> Any:
             cursor: Any = values
-            for part in match.group(1).split("."):
+            for part in path.split("."):
                 if not isinstance(cursor, dict) or part not in cursor:
-                    return match.group(0)
+                    return None
                 cursor = cursor[part]
-            return str(cursor)
+            return cursor
 
-        return PLACEHOLDER.sub(replace, template)
+        def replace(match: re.Match[str]) -> str:
+            found = lookup(match.group(1))
+            return match.group(0) if found is None else str(found)
+
+        def derive(match: re.Match[str]) -> str:
+            parts = match.group(1).split()
+            if len(parts) != 3 or parts[1] not in DERIVED_OPERATORS:
+                return match.group(0)
+            left = _number(lookup(parts[0]))
+            right = _number(lookup(parts[2]))
+            if left is None or right is None:
+                return match.group(0)
+            try:
+                return f"{DERIVED_OPERATORS[parts[1]](left, right):.2f}"
+            except ZeroDivisionError:
+                return match.group(0)
+
+        return DERIVED.sub(derive, PLACEHOLDER.sub(replace, template))
 
     def resolve(self, messages: list[Msg]) -> dict[str, Any]:
         """Expose tool results by alias, by tool name and as bare fields."""
@@ -204,6 +236,20 @@ class ScriptedChatModel(ChatModelBase):
     async def _pause(self) -> None:
         if self.pacing_ms:
             await asyncio.sleep(self.pacing_ms / 1000)
+
+
+def _number(value: Any) -> float | None:
+    """Coerce a tool field to a number: amounts arrive as decimal strings."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
 
 
 def _answered_call_ids(messages: Iterable[Msg]) -> set[str]:

@@ -19,6 +19,14 @@ ONTOLOGY_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "ontology-v1.json"
 # 迭代 4 的治理资产版本：事件/工单/题库/探针注册表全部版本化，独立于本体种子文档。
 GOVERNANCE_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "governance-v1.json"
 GOVERNANCE_ASSETS_VERSION = "gov-v1"
+# 迭代 5：可进化层资产与后端业务事实各自成版本。demo-v1 逐字不动，D01–D04 的入口与
+# 版本契约因此不受影响；新增的发布包、场景脚本与人力组织域事实都走这一份资产。
+HARNESS_ASSETS_DIR = PROJECT_ROOT / "docker" / "harness" / "v1"
+HARNESS_ASSETS_VERSION = "harness-assets-v1"
+HARNESS_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "harness-v1.json"
+HARNESS_SEED_VERSION = "harness-v1"
+EXPERIENCE_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "experience-v1.json"
+EXPERIENCE_SEED_VERSION = "exp-v1"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
@@ -81,6 +89,12 @@ class Settings:
     candidate_database_url: str = DEMO_CANDIDATE_DATABASE_URL
     probe_database_url: str = DEMO_PROBE_DATABASE_URL
     governance_seed_file: Path = GOVERNANCE_SEED_FILE
+    harness_assets_dir: Path = HARNESS_ASSETS_DIR
+    harness_seed_file: Path = HARNESS_SEED_FILE
+    experience_seed_file: Path = EXPERIENCE_SEED_FILE
+    # 迭代 5 的工作区：内核把压缩上下文与超大工具结果落到这里。它只是 offloader 的落点，
+    # 工作区自带的文件/命令工具不会因此注册（工具集合只来自发布包的工具注册表）。
+    workspace_dir: Path = PROJECT_ROOT / "data" / "workspace"
     snapshot_id: str = EVAL_SNAPSHOT_ID
     demo_clock: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
@@ -122,6 +136,10 @@ class Settings:
             candidate_database_url=_env("ONTOLOGY_CANDIDATE_DATABASE_URL", DEMO_CANDIDATE_DATABASE_URL),
             probe_database_url=_env("ONTOLOGY_PROBE_DATABASE_URL", DEMO_PROBE_DATABASE_URL),
             governance_seed_file=Path(_env("GOVERNANCE_SEED_FILE", str(GOVERNANCE_SEED_FILE))),
+            harness_assets_dir=Path(_env("HARNESS_ASSET_DIR", str(HARNESS_ASSETS_DIR))),
+            harness_seed_file=Path(_env("HARNESS_SEED_FILE", str(HARNESS_SEED_FILE))),
+            experience_seed_file=Path(_env("EXPERIENCE_SEED_FILE", str(EXPERIENCE_SEED_FILE))),
+            workspace_dir=Path(_env("ONTOLOGY_WORKSPACE_DIR", str(PROJECT_ROOT / "data" / "workspace"))),
             snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),
             demo_clock=_env("ONTOLOGY_DEMO_CLOCK"),
         )
@@ -136,6 +154,15 @@ def load_seed_document(seed_file: Path) -> dict[str, Any]:
         raise ValueError(
             f"Seed file {seed_file} declares {document.get('demo_version')!r}, expected {DEMO_VERSION!r}.",
         )
+    return document
+
+
+def load_versioned_document(seed_file: Path, key: str, expected: str) -> dict[str, Any]:
+    """Read a versioned seed document, refusing a version it was not written for."""
+    document = json.loads(seed_file.read_text(encoding="utf-8"))
+    declared = document.get(key)
+    if declared != expected:
+        raise ValueError(f"Seed file {seed_file} declares {key}={declared!r}, expected {expected!r}.")
     return document
 
 

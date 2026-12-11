@@ -7,6 +7,9 @@ x-eval-db-url: &eval-db-url postgresql://demo_evaluator:demo_evaluator@db:5432/o
 # 迭代 3：本体只读身份。只有 api 与 mcp 两个容器持有这条串；工作台身份 demo_app 对
 # ontology schema 没有使用权，因此页面不可能绕过网关直连本体表。
 x-ontology-db-url: &ontology-db-url postgresql://demo_ontology:demo_ontology@db:5432/ontology_demo
+# 迭代 5：经验漏斗的写侧身份。experience.entry 由 0009 建在独立 schema，demo_app 只有 SELECT，
+# 只有这条串能 INSERT/UPDATE/DELETE，因此"通过请求晋升经验"在数据库层就不成立。
+x-evolution-db-url: &evolution-db-url postgresql://demo_evolution:demo_evolution@db:5432/ontology_demo
 # 候选镜像名带 Compose 项目名：并行任务各自构建，不再相互覆盖；api 与 migrate 共用同一值。
 x-api-image: &api-image ontology-rsi-api:${COMPOSE_PROJECT_NAME:-demo}
 # Langfuse v3 自托管栈的公共环境：数据库 / ClickHouse / Redis / S3 与 OTLP 事件落盘桶。
@@ -128,6 +131,28 @@ services:
       interval: 3s
       timeout: 4s
       retries: 15
+
+  # 迭代 5：经验漏斗的离线写侧，一次性任务。读轨迹用页面身份，写发布面用 demo_evolution——
+  # 请求路径上的 experience_center/http.py 只会以读身份打开适配器，晋升因此只能在这里发生
+  # （0009 已让 demo_app 对 experience.entry 只有 SELECT，库层也拦着）。
+  # 全新栈没有轨迹，只会发布种子里的 curated 条目；跑过 Demo 后重跑本服务即可补齐 episode/pattern。
+  experience-funnel:
+    build: .
+    image: *api-image
+    command: [".venv/bin/ontology-rsi", "experience-build", "--limit", "200"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+      EXPERIENCE_DIR: /app/data/experience
+    volumes:
+      - experience:/app/data/experience
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
 
   # 迭代 3：FastMCP 网关。与 api 共用同一个读取接口与同一套 Demo 凭据，
   # 但它是独立容器、独立身份（只有本体 SELECT），浏览器不直连它。

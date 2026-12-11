@@ -12,6 +12,10 @@ ENV MIGRATION_DIR=/app/docker/migrations \
     SEED_FILE=/app/docker/seed/demo-v1.json \
     ONTOLOGY_SEED_FILE=/app/docker/seed/ontology-v1.json \
     GOVERNANCE_SEED_FILE=/app/docker/seed/governance-v1.json \
+    HARNESS_ASSET_DIR=/app/docker/harness/v1 \
+    HARNESS_SEED_FILE=/app/docker/seed/harness-v1.json \
+    EXPERIENCE_SEED_FILE=/app/docker/seed/experience-v1.json \
+    ONTOLOGY_WORKSPACE_DIR=/app/data/workspace \
     EXPERIENCE_DIR=/app/data/experience
 
 EXPOSE 8000

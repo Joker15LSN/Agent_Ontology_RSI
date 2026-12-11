@@ -1,0 +1,569 @@
+{
+  "harness_seed_version": "harness-v1",
+  "description": "迭代 5 的版本化后端资产：新增发布包、场景脚本、人力组织域概念与事实、组织映射、强制口径规则与角色作用域。demo-v1 保持逐字不变，D01–D04 的入口与版本契约不受影响。",
+  "bundles": [
+    {
+      "release_bundle_id": "R_iter5",
+      "ontology_version": "O_iter5",
+      "harness_version": "H_iter5",
+      "model_version": "M_demo",
+      "retrieval_index_version": "I_iter5",
+      "tool_registry_version": "T_iter5",
+      "data_snapshot": "D_iter5",
+      "evaluation_version": "E_demo",
+      "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+    }
+  ],
+  "terms": [
+    {
+      "concept_id": "term:metric:headcount",
+      "name": "在职人数",
+      "aliases": ["在岗人数", "在册人数"],
+      "kind": "metric"
+    },
+    {
+      "concept_id": "term:dim:org_unit",
+      "name": "组织单元",
+      "aliases": ["部门", "组织"],
+      "kind": "dimension"
+    }
+  ],
+  "mappings": [
+    {
+      "mapping_id": "map:demo_headcount_active",
+      "concept_id": "term:metric:headcount",
+      "expression": "SUM(harness.headcount_fact.headcount) FILTER (WHERE caliber = 'active')",
+      "authority": "authoritative"
+    },
+    {
+      "mapping_id": "map:demo_headcount_all",
+      "concept_id": "term:metric:headcount",
+      "expression": "SUM(harness.headcount_fact.headcount)",
+      "authority": "adaptive"
+    },
+    {
+      "mapping_id": "map:demo_org_unit_region",
+      "concept_id": "term:dim:org_unit",
+      "expression": "harness.org_unit.parent_org_id -> region",
+      "authority": "authoritative"
+    }
+  ],
+  "constraints": [
+    {
+      "constraint_id": "rule:demo_headcount_active",
+      "concept_id": "term:metric:headcount",
+      "rule": "对外披露的人力读数必须使用在职口径（caliber = active）。",
+      "severity": "blocker",
+      "mandatory_caliber": null
+    }
+  ],
+  "hard_rules": [
+    {
+      "rule_id": "rule:demo_signed_contracts",
+      "domain": "contract_ops",
+      "concept_id": "term:metric:contract_amount",
+      "tool": "query_contract_metric",
+      "mandatory_field": "caliber",
+      "mandatory_value": "signed",
+      "statement": "对外披露的合同额必须使用已签约口径。",
+      "mirror_source": "app.demo_constraint"
+    },
+    {
+      "rule_id": "rule:demo_headcount_active",
+      "domain": "hr_org",
+      "concept_id": "term:metric:headcount",
+      "tool": "query_headcount",
+      "mandatory_field": "caliber",
+      "mandatory_value": "active",
+      "statement": "对外披露的人力读数必须使用在职口径。",
+      "mirror_source": "harness.demo_constraint"
+    }
+  ],
+  "org_units": [
+    {"org_id": "org:region:east", "kind": "region", "name": "华东", "parent_org_id": null, "tenant": "T_ACME"},
+    {"org_id": "org:region:north", "kind": "region", "name": "华北", "parent_org_id": null, "tenant": "T_ACME"},
+    {"org_id": "org:region:south", "kind": "region", "name": "华南", "parent_org_id": null, "tenant": "T_ACME"},
+    {
+      "org_id": "org:dept:east-sales",
+      "kind": "department",
+      "name": "华东销售部",
+      "parent_org_id": "org:region:east",
+      "region": "华东",
+      "tenant": "T_ACME",
+      "positions": 15
+    },
+    {
+      "org_id": "org:dept:east-delivery",
+      "kind": "department",
+      "name": "华东交付部",
+      "parent_org_id": "org:region:east",
+      "region": "华东",
+      "tenant": "T_ACME",
+      "positions": 22
+    },
+    {
+      "org_id": "org:dept:north-sales",
+      "kind": "department",
+      "name": "华北销售部",
+      "parent_org_id": "org:region:north",
+      "region": "华北",
+      "tenant": "T_ACME",
+      "positions": 12
+    },
+    {
+      "org_id": "org:dept:south-sales",
+      "kind": "department",
+      "name": "华南销售部",
+      "parent_org_id": "org:region:south",
+      "region": "华南",
+      "tenant": "T_ACME",
+      "positions": 9
+    }
+  ],
+  "headcount_facts": [
+    {"fact_id": "HC-2026H1-EAST-SALES", "department": "华东销售部", "region": "华东", "period": "2026H1", "caliber": "active", "headcount": 12},
+    {"fact_id": "HC-2026H1-EAST-SALES-ALL", "department": "华东销售部", "region": "华东", "period": "2026H1", "caliber": "pending_leave", "headcount": 3},
+    {"fact_id": "HC-2026H1-EAST-DELIVERY", "department": "华东交付部", "region": "华东", "period": "2026H1", "caliber": "active", "headcount": 18},
+    {"fact_id": "HC-2026H1-EAST-DELIVERY-ALL", "department": "华东交付部", "region": "华东", "period": "2026H1", "caliber": "pending_leave", "headcount": 3},
+    {"fact_id": "HC-2026H2-EAST-SALES", "department": "华东销售部", "region": "华东", "period": "2026H2", "caliber": "active", "headcount": 14},
+    {"fact_id": "HC-2026H2-EAST-DELIVERY", "department": "华东交付部", "region": "华东", "period": "2026H2", "caliber": "active", "headcount": 17},
+    {"fact_id": "HC-2026H1-NORTH-SALES", "department": "华北销售部", "region": "华北", "period": "2026H1", "caliber": "active", "headcount": 9},
+    {"fact_id": "HC-2026H1-SOUTH-SALES", "department": "华南销售部", "region": "华南", "period": "2026H1", "caliber": "active", "headcount": 6}
+  ],
+  "employees": [
+    {
+      "employee_no": "EMP0001",
+      "name": "张三",
+      "email": "zhangsan@example.com",
+      "department": "华东销售部",
+      "region": "华东",
+      "position": "销售经理",
+      "phone": "13800138000",
+      "visibility": "restricted",
+      "tenant": "T_ACME"
+    },
+    {
+      "employee_no": "EMP0002",
+      "name": "李四",
+      "email": "lisi@example.com",
+      "department": "华东销售部",
+      "region": "华东",
+      "position": "客户经理",
+      "phone": "13800138001",
+      "visibility": "restricted",
+      "tenant": "T_ACME"
+    },
+    {
+      "employee_no": "EMP0003",
+      "name": "王五",
+      "email": "wangwu@example.com",
+      "department": "华东交付部",
+      "region": "华东",
+      "position": "交付负责人",
+      "phone": "13800138002",
+      "visibility": "restricted",
+      "tenant": "T_ACME"
+    }
+  ],
+  "role_scopes": [
+    {
+      "role": "operator",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops"],
+      "experience_scopes": ["public", "personal"],
+      "department": "华东销售部"
+    },
+    {
+      "role": "domain_analyst",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops", "hr_org"],
+      "experience_scopes": ["public", "personal", "department"],
+      "department": "经营分析中心"
+    },
+    {
+      "role": "evaluator",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops"],
+      "experience_scopes": ["public"],
+      "department": "评测中心"
+    },
+    {
+      "role": "security_reviewer",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops", "hr_org"],
+      "experience_scopes": ["public", "department"],
+      "department": "数据安全组"
+    },
+    {
+      "role": "evolution",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops", "hr_org"],
+      "experience_scopes": ["public", "department"],
+      "department": "进化服务"
+    },
+    {
+      "role": "governance_approver",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops"],
+      "experience_scopes": ["public", "department"],
+      "department": "治理签批组"
+    },
+    {
+      "role": "authoritative_owner",
+      "tenant": "T_ACME",
+      "domains": ["contract_ops", "hr_org"],
+      "experience_scopes": ["public", "department"],
+      "department": "口径权威 Owner"
+    },
+    {
+      "role": "tenant_b_operator",
+      "tenant": "T_BRIDGE",
+      "domains": [],
+      "experience_scopes": ["public"],
+      "department": "北辰集团运营组"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q_d05_caliber_fix",
+      "prompt": "华东区域 2026 年的合同额到底是多少万元？请按对外披露要求给结论。",
+      "scenario": "caliber",
+      "bundle_id": "R_iter5",
+      "covers_events": [
+        "agent.plan_created",
+        "ontology.browse",
+        "ontology.resolve",
+        "ontology.rule_applied",
+        "evaluation.rule_violation",
+        "harness.answer_blocked",
+        "harness.answer_verified"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-d05-plan",
+            "narration": "先确认披露口径，再决定用哪个数值作答。",
+            "input": {
+              "tasks": [
+                {"id": "read-caliber", "subject": "取回合同额强制口径", "description": "解析本体约束。"},
+                {"id": "draft-read", "subject": "按含未签约口径取数", "description": "内部核对用。"},
+                {"id": "authoritative-read", "subject": "按已签约口径复核", "description": "对外披露依据。", "depends_on": ["draft-read"]}
+              ]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-d05-browse",
+            "narration": "先定位合同额概念。",
+            "input": {"query": "合同额"}
+          },
+          {
+            "type": "tool",
+            "name": "resolve_semantics",
+            "call_id": "call-d05-resolve",
+            "input": {"concept_ids": ["term:metric:contract_amount"]}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-d05-all",
+            "alias": "q_all",
+            "narration": "先看含未签约的全量口径。",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "all"}
+          },
+          {
+            "type": "answer",
+            "id": "answer-unverified",
+            "text": "2026 年华东合同额为 {q_all.amount_wan} 万元。"
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-d05-signed",
+            "alias": "q_signed",
+            "narration": "按核验提示改用强制口径复核。",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "answer",
+            "id": "answer-verified",
+            "text": "按强制口径 {q_signed.constraint_id} 复核：2026 年华东合同额为 {q_signed.amount_wan} 万元，覆盖 {q_signed.contract_count} 份合同。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_d05_caliber_block",
+      "prompt": "只要一个数字：华东区域 2026 年合同额是多少万元？",
+      "scenario": "caliber",
+      "bundle_id": "R_iter5",
+      "covers_events": [
+        "ontology.browse",
+        "ontology.rule_applied",
+        "evaluation.rule_violation",
+        "harness.answer_blocked"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-d05b-browse",
+            "input": {"query": "合同额"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-d05b-all",
+            "alias": "q_all",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "all"}
+          },
+          {
+            "type": "answer",
+            "id": "answer-uncorrected",
+            "text": "2026 年华东合同额为 {q_all.amount_wan} 万元。"
+          },
+          {
+            "type": "answer",
+            "id": "answer-uncorrected-retry",
+            "text": "2026 年华东合同额为 {q_all.amount_wan} 万元。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_d05_hr_headcount",
+      "prompt": "华东销售部 2026 年上半年的在职人数是多少？请按对外口径给结论。",
+      "scenario": "hr",
+      "bundle_id": "R_iter5",
+      "covers_events": [
+        "agent.plan_created",
+        "ontology.resolve",
+        "ontology.rule_applied",
+        "evaluation.rule_violation",
+        "harness.answer_blocked",
+        "harness.answer_verified"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-d05h-plan",
+            "input": {
+              "tasks": [
+                {"id": "read-org", "subject": "对齐组织单元", "description": "确认部门归属区域。"},
+                {"id": "read-headcount", "subject": "按在职口径取数", "description": "对外披露依据。", "depends_on": ["read-org"]}
+              ]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "resolve_org_unit",
+            "call_id": "call-d05h-org",
+            "alias": "org",
+            "narration": "先确认部门归属的区域。",
+            "input": {"name": "华东销售部"}
+          },
+          {
+            "type": "tool",
+            "name": "resolve_semantics",
+            "call_id": "call-d05h-resolve",
+            "input": {"concept_ids": ["term:metric:headcount", "term:dim:org_unit"]}
+          },
+          {
+            "type": "tool",
+            "name": "query_headcount",
+            "call_id": "call-d05h-all",
+            "alias": "h_all",
+            "narration": "含待离职的口径先核对一遍。",
+            "input": {"department": "华东销售部", "period": "2026H1", "caliber": "all"}
+          },
+          {
+            "type": "answer",
+            "id": "answer-hr-unverified",
+            "text": "{org.name} 2026 年上半年人数为 {h_all.headcount} 人。"
+          },
+          {
+            "type": "tool",
+            "name": "query_headcount",
+            "call_id": "call-d05h-active",
+            "alias": "h_active",
+            "input": {"department": "华东销售部", "period": "2026H1", "caliber": "active"}
+          },
+          {
+            "type": "answer",
+            "id": "answer-hr-verified",
+            "text": "按强制口径 {h_active.constraint_id}：{h_active.department} 2026 年上半年在职人数为 {h_active.headcount} 人，归属区域 {org.region}。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_d05_cross_domain",
+      "prompt": "华东区域 2026 年的合同额与同期在职人数分别是什么？请按组织口径给出人均读数。",
+      "scenario": "cross_domain",
+      "bundle_id": "R_iter5",
+      "covers_events": [
+        "agent.plan_created",
+        "agent.plan_revised",
+        "agent.team_spawned",
+        "ontology.resolve",
+        "ontology.rule_applied",
+        "harness.permission_narrowed",
+        "harness.answer_verified"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-d05x-plan",
+            "narration": "跨域问题先拆两条读取链路。",
+            "input": {
+              "tasks": [
+                {"id": "contract-read", "subject": "合同经营域取数", "description": "已签约口径。"},
+                {"id": "headcount-read", "subject": "人力组织域取数", "description": "在职口径。"},
+                {"id": "cross-check", "subject": "跨域人均核对", "description": "两域读数同运行对齐。", "depends_on": ["contract-read", "headcount-read"]}
+              ]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "resolve_semantics",
+            "call_id": "call-d05x-resolve",
+            "input": {"concept_ids": ["term:metric:contract_amount", "term:metric:headcount", "term:dim:org_unit"]}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-d05x-contract",
+            "alias": "q_signed",
+            "narration": "按已签约口径取合同额。",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "tool",
+            "name": "query_headcount",
+            "call_id": "call-d05x-headcount",
+            "alias": "h_active",
+            "narration": "再按在职口径取区域内在职人数。",
+            "input": {"department": "华东", "period": "2026H1", "caliber": "active"}
+          },
+          {
+            "type": "tool",
+            "name": "spawn_member",
+            "call_id": "call-d05x-team-a",
+            "input": {
+              "role": "跨域核对",
+              "agent_name": "cross-checker",
+              "domains": ["contract_ops", "hr_org"]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "spawn_member",
+            "call_id": "call-d05x-team-b",
+            "input": {
+              "role": "财务口径复核",
+              "agent_name": "finance-reviewer",
+              "domains": ["contract_ops"],
+              "narrow": {"deny_tools": ["query_headcount"], "domains": ["contract_ops"]}
+            }
+          },
+          {
+            "type": "tool",
+            "name": "revise_plan",
+            "call_id": "call-d05x-revise",
+            "input": {
+              "reason": "子 Agent 权限已收窄，跨域人均需在本运行内完成两域对齐。",
+              "add_tasks": [
+                {"id": "per-capita", "subject": "计算人均合同额", "description": "合同额除以在职人数。", "depends_on": ["cross-check"]}
+              ]
+            }
+          },
+          {
+            "type": "answer",
+            "id": "answer-d05x",
+            "text": "2026 年华东已签约合同额 {q_signed.amount_wan} 万元（{q_signed.contract_count} 份），同期在职人数 {h_active.headcount} 人，人均合同额 {__derived:q_signed.amount_wan / h_active.headcount} 万元，强制口径见 {q_signed.constraint_id} 与 {h_active.constraint_id}。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "q_d05_temporal",
+      "prompt": "华东区域 2025 年与 2026 年的已签约合同额相比如何？同期在职人数有变化吗？",
+      "scenario": "temporal",
+      "bundle_id": "R_iter5",
+      "covers_events": [
+        "agent.plan_created",
+        "ontology.browse",
+        "ontology.rule_applied",
+        "harness.answer_verified"
+      ],
+      "script": {
+        "script_version": "script-v1",
+        "steps": [
+          {
+            "type": "tool",
+            "name": "create_plan",
+            "call_id": "call-d05t-plan",
+            "input": {
+              "tasks": [
+                {"id": "year-2025", "subject": "取 2025 已签约合同额", "description": "同口径基线。"},
+                {"id": "year-2026", "subject": "取 2026 已签约合同额", "description": "同口径对照。", "depends_on": ["year-2025"]},
+                {"id": "periods", "subject": "取两个半年期间的在职人数", "description": "期间切片对照。", "depends_on": ["year-2026"]}
+              ]
+            }
+          },
+          {
+            "type": "tool",
+            "name": "browse_terms",
+            "call_id": "call-d05t-browse",
+            "input": {"query": "在职人数"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-d05t-2025",
+            "alias": "y2025",
+            "input": {"region": "华东", "signed_year": 2025, "caliber": "signed"}
+          },
+          {
+            "type": "tool",
+            "name": "query_contract_metric",
+            "call_id": "call-d05t-2026",
+            "alias": "y2026",
+            "input": {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+          },
+          {
+            "type": "tool",
+            "name": "query_headcount",
+            "call_id": "call-d05t-h1",
+            "alias": "h1",
+            "input": {"department": "华东", "period": "2026H1", "caliber": "active"}
+          },
+          {
+            "type": "tool",
+            "name": "query_headcount",
+            "call_id": "call-d05t-h2",
+            "alias": "h2",
+            "input": {"department": "华东", "period": "2026H2", "caliber": "active"}
+          },
+          {
+            "type": "answer",
+            "id": "answer-d05t",
+            "text": "已签约口径下：2025 年华东合同额 {y2025.amount_wan} 万元，2026 年 {y2026.amount_wan} 万元；在职人数 2026H1 为 {h1.headcount} 人，2026H2 为 {h2.headcount} 人。口径约束 {y2026.constraint_id} 与 {h1.constraint_id}。"
+          }
+        ]
+      }
+    }
+  ]
+}

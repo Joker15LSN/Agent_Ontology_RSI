@@ -1,0 +1,169 @@
+{
+  "experience_seed_version": "exp-v1",
+  "description": "迭代 5 经验漏斗的种子：晋升门槛（版本化策略）+ 已脱敏的历史经验条目。原始轨迹由 funnel.py 现场派生，本文件只登记那些需要长期展示与复核的经验。",
+  "tenant": "T_ACME",
+  "domain_departments": {
+    "contract_ops": "华东销售部",
+    "hr_org": "经营分析中心"
+  },
+  "policy": {
+    "episode_max_tokens": 600,
+    "pattern_min_questions": 3,
+    "promotion": {
+      "require_success": true,
+      "domain_skill": {
+        "pass_rate_gain_pp": 8,
+        "latency_reduction_ratio": 0.2
+      },
+      "policy": {
+        "min_domains": 2
+      }
+    },
+    "desensitization_version": "redact-v4"
+  },
+  "question_scopes": {
+    "q_d05_caliber_fix": "public",
+    "q_d05_caliber_block": "public",
+    "q_d05_hr_headcount": "department",
+    "q_d05_cross_domain": "public",
+    "q_d05_temporal": "public",
+    "q_full_event_coverage": "public"
+  },
+  "question_domains": {
+    "q_d05_caliber_fix": ["contract_ops"],
+    "q_d05_caliber_block": ["contract_ops"],
+    "q_d05_hr_headcount": ["hr_org"],
+    "q_d05_cross_domain": ["contract_ops", "hr_org"],
+    "q_d05_temporal": ["contract_ops", "hr_org"],
+    "q_full_event_coverage": ["contract_ops"]
+  },
+  "entries": [
+    {
+      "id": "exp-verified-caliber-repair",
+      "stage": "verified",
+      "kind": "policy",
+      "title": "披露口径必须先复核再作答",
+      "summary": "凡引用合同额对外披露，取数须落在强制口径 signed；命中非权威口径时由内核自动改判并复核一次，答复中带出约束标识。跨两个业务域验证通过。",
+      "domains": ["contract_ops", "hr_org"],
+      "scope": "public",
+      "tenant": "T_ACME",
+      "updated_at": "2026-12-05T02:10:00Z",
+      "evidence": [
+        {"id": "ev-caliber-1", "label": "L3 双域复核（合同经营）", "trace_id": null},
+        {"id": "ev-caliber-2", "label": "L3 双域复核（人力组织）", "trace_id": null}
+      ],
+      "metrics": {"runs": 46, "pass_rate": 0.96, "p95_latency_ms": 940, "validated_domains": 2},
+      "promotion": {
+        "promotion_id": "promo-d05-policy-caliber",
+        "candidate_component": "verification-v1",
+        "baseline_pass_rate": 0.81,
+        "candidate_pass_rate": 0.96,
+        "validated_domains": ["contract_ops", "hr_org"],
+        "approved_by": "demo-authoritative-owner",
+        "promoted_at": "2026-12-05T02:10:00Z"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "exp-pattern-retry-before-answer",
+      "stage": "pattern",
+      "kind": "pattern",
+      "title": "上游抖动下先重试再取数",
+      "summary": "多次运行显示：本体索引或上游读数首次失败后，带参数差别的重试显著降低最终答复的口径错误率。",
+      "domains": ["contract_ops"],
+      "scope": "public",
+      "tenant": "T_ACME",
+      "updated_at": "2026-12-03T08:00:00Z",
+      "evidence": [
+        {"id": "ev-retry-1", "label": "3 道独立题目的复发记录", "trace_id": null}
+      ],
+      "metrics": {"questions": 4, "runs": 28, "pass_rate": 0.89, "p95_latency_ms": 1120},
+      "promotion": null,
+      "status": "open"
+    },
+    {
+      "id": "exp-episode-hr-org-alignment",
+      "stage": "episode",
+      "kind": "episode",
+      "title": "部门归属需先对齐组织树",
+      "summary": "人力口径取数前先用组织单元解析确认部门归属区域，避免把区域读数当作部门读数。",
+      "domains": ["hr_org"],
+      "scope": "department",
+      "tenant": "T_ACME",
+      "department": "经营分析中心",
+      "updated_at": "2026-12-07T01:20:00Z",
+      "evidence": [
+        {"id": "ev-hr-1", "label": "经营分析中心的复核运行（回放句柄见同域派生条目）", "trace_id": null}
+      ],
+      "metrics": {"runs": 6, "pass_rate": 0.83, "p95_latency_ms": 780},
+      "promotion": null,
+      "status": "open"
+    },
+    {
+      "id": "exp-episode-operator-note",
+      "stage": "episode",
+      "kind": "episode",
+      "title": "个人复盘笔记：华东签约额复核",
+      "summary": "操作员本人的复盘草稿，含内部编号 EMP0001 与邮箱 zhangsan@example.com 的线索，脱敏后仍只归属本人。",
+      "domains": ["contract_ops"],
+      "scope": "personal",
+      "tenant": "T_ACME",
+      "owner_subject": "demo-operator",
+      "department": "华东销售部",
+      "updated_at": "2026-12-08T09:30:00Z",
+      "evidence": [
+        {"id": "ev-personal-1", "label": "本人的一次运行（回放句柄见同域派生条目）", "trace_id": null}
+      ],
+      "metrics": {"runs": 1, "pass_rate": 1.0, "p95_latency_ms": 640},
+      "promotion": null,
+      "status": "open"
+    }
+  ],
+  "promotion_candidates": [
+    {
+      "promotion_id": "promo-d05-skill-hr-latency",
+      "target_kind": "domain_skill",
+      "component": "skill-hr_360",
+      "component_version": "skill-v2",
+      "domains": ["hr_org"],
+      "status": "succeeded",
+      "baseline": {"pass_rate": 0.79, "p95_latency_ms": 1250},
+      "candidate": {"pass_rate": 0.86, "p95_latency_ms": 900},
+      "promoted_at": "2026-12-09T04:00:00Z",
+      "note": "延迟下降 28%，同时通过率提升 7pp：按“延迟 ≥20% 或通过率显著提升”即可晋升。"
+    },
+    {
+      "promotion_id": "promo-d05-skill-weak",
+      "target_kind": "domain_skill",
+      "component": "skill-operation_360",
+      "component_version": "skill-v2",
+      "domains": ["contract_ops"],
+      "status": "succeeded",
+      "baseline": {"pass_rate": 0.9, "p95_latency_ms": 1000},
+      "candidate": {"pass_rate": 0.91, "p95_latency_ms": 960},
+      "note": "延迟仅降 4%、通过率 +1pp：两条门槛都没过，必须留在 pattern 阶段。"
+    },
+    {
+      "promotion_id": "promo-d05-policy-single-domain",
+      "target_kind": "policy",
+      "component": "routing-v2",
+      "component_version": "routing-v2",
+      "domains": ["contract_ops"],
+      "status": "succeeded",
+      "baseline": {"pass_rate": 0.7, "p95_latency_ms": 1100},
+      "candidate": {"pass_rate": 0.95, "p95_latency_ms": 700},
+      "note": "指标达标但只在 1 个业务域验证：跨域策略需 ≥2 个域，不晋升。"
+    },
+    {
+      "promotion_id": "promo-d05-failed-run",
+      "target_kind": "domain_skill",
+      "component": "skill-hr_360",
+      "component_version": "skill-v2",
+      "domains": ["hr_org"],
+      "status": "failed",
+      "baseline": {"pass_rate": 0.6, "p95_latency_ms": 1500},
+      "candidate": {"pass_rate": 0.99, "p95_latency_ms": 600},
+      "note": "候选运行本身失败（核验未通过）：失败不得晋升，指标再漂亮也不采信。"
+    }
+  ]
+}

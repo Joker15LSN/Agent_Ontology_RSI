@@ -27,7 +27,10 @@ from .contracts import (
 from .runtime import (
     DEFAULT_MIGRATION_DIR,
     DEFAULT_SEED_FILE,
+    HARNESS_SEED_FILE,
+    HARNESS_SEED_VERSION,
     load_seed_document,
+    load_versioned_document,
     read_migrations,
 )
 
@@ -90,6 +93,12 @@ class RuntimeData(Protocol):
     ) -> dict[str, Any]: ...
 
     def mandatory_constraint(self) -> dict[str, Any]: ...
+
+    def hard_rule(self, tool: str) -> dict[str, Any] | None: ...
+
+    def headcount_metric(self, unit: str, period: str, caliber: str) -> dict[str, Any]: ...
+
+    def org_unit(self, name: str) -> dict[str, Any] | None: ...
 
     def ingest(self, record: TrajectoryRecord) -> IngestResult: ...
 
@@ -179,6 +188,9 @@ class InMemoryStore:
     """Process-local adapter used by unit tests and DB-less self-checks."""
 
     seed_document: dict[str, Any] = field(default_factory=dict)
+    # 迭代 5 的业务事实与发布包锚点单独成版本：demo-v1 文档逐字不动，两个平面在同一进程里
+    # 各自校验版本号，读取面按行自身的 ``demo_version`` 报告来源。
+    harness_document: dict[str, Any] = field(default_factory=dict)
 
     trajectories: dict[str, dict[str, Any]] = field(default_factory=dict)
     quarantine: list[QuarantinedTrace] = field(default_factory=list)
@@ -187,47 +199,66 @@ class InMemoryStore:
     _next_quarantine_id: int = 0
 
     @classmethod
-    def from_seed_file(cls, seed_file: Path = DEFAULT_SEED_FILE) -> "InMemoryStore":
-        return cls(load_seed_document(seed_file))
+    def from_seed_file(
+        cls,
+        seed_file: Path = DEFAULT_SEED_FILE,
+        harness_seed_file: Path = HARNESS_SEED_FILE,
+    ) -> "InMemoryStore":
+        harness: dict[str, Any] = {}
+        if harness_seed_file.exists():
+            harness = load_versioned_document(harness_seed_file, "harness_seed_version", HARNESS_SEED_VERSION)
+        return cls(load_seed_document(seed_file), harness)
+
+    def _documents(self) -> list[dict[str, Any]]:
+        """Every versioned seed plane this adapter reads."""
+        return [doc for doc in (self.seed_document, self.harness_document) if doc]
+
+    def _rows(self, key: str) -> list[dict[str, Any]]:
+        return [row for doc in self._documents() for row in doc.get(key, [])]
+
+    @staticmethod
+    def _version_of(row: dict[str, Any], document: dict[str, Any]) -> str:
+        return str(row.get("demo_version") or document.get("demo_version") or document.get("harness_seed_version") or "")
 
     def _bundles(self) -> dict[str, dict[str, Any]]:
-        return {bundle["release_bundle_id"]: bundle for bundle in self.seed_document.get("bundles", [])}
+        return {bundle["release_bundle_id"]: bundle for bundle in self._rows("bundles")}
 
     def questions(self) -> list[DemoQuestion]:
-        demo_version = self.seed_document.get("demo_version", "")
         return [
             DemoQuestion(
                 id=row["id"],
                 prompt=row["prompt"],
                 scenario=row["scenario"],
-                demo_version=demo_version,
+                demo_version=self._version_of(row, document),
                 release_bundle_id=row["bundle_id"],
                 covers_events=list(row.get("covers_events", [])),
             )
-            for row in self.seed_document.get("questions", [])
+            for document in self._documents()
+            for row in document.get("questions", [])
         ]
 
     def question(self, question_id: str) -> QuestionRow | None:
-        for row in self.seed_document.get("questions", []):
-            if row["id"] != question_id:
-                continue
-            bundle = self._bundles().get(row["bundle_id"], {})
-            return QuestionRow(
-                id=row["id"],
-                prompt=row["prompt"],
-                scenario=row["scenario"],
-                demo_version=self.seed_document.get("demo_version", ""),
-                bundle_id=row["bundle_id"],
-                covers_events=tuple(row.get("covers_events", [])),
-                script=row["script"],
-                bundle={f"enterprise.{key}": value for key, value in bundle.items()},
-            )
+        for document in self._documents():
+            for row in document.get("questions", []):
+                if row["id"] != question_id:
+                    continue
+                bundle = self._bundles().get(row["bundle_id"], {})
+                return QuestionRow(
+                    id=row["id"],
+                    prompt=row["prompt"],
+                    scenario=row["scenario"],
+                    demo_version=self._version_of(row, document),
+                    bundle_id=row["bundle_id"],
+                    covers_events=tuple(row.get("covers_events", [])),
+                    script=row["script"],
+                    bundle={f"enterprise.{key}": value for key, value in bundle.items()},
+                )
         return None
 
     def browse_terms(self, query: str) -> dict[str, Any]:
         rows = [
             (term["concept_id"], EXACT_SCORE if query in _needles(term) else CONTAINS_SCORE)
-            for term in self.seed_document.get("terms", [])
+            for term in self._rows("terms")
             if _matches(term, query)
         ]
         rows.sort(key=lambda row: (-row[1], row[0]))
@@ -235,16 +266,16 @@ class InMemoryStore:
 
     def resolve_semantics(self, concept_ids: Sequence[str]) -> dict[str, Any]:
         wanted = set(concept_ids)
-        mappings = [mapping for mapping in self.seed_document.get("mappings", []) if mapping["concept_id"] in wanted]
+        mappings = [mapping for mapping in self._rows("mappings") if mapping["concept_id"] in wanted]
         constraints = [
-            constraint for constraint in self.seed_document.get("constraints", []) if constraint["concept_id"] in wanted
+            constraint for constraint in self._rows("constraints") if constraint["concept_id"] in wanted
         ]
         return _resolved(mappings, constraints)
 
     def contract_metric(self, region: str, signed_year: int, caliber: str) -> dict[str, Any]:
         total = Decimal("0")
         rows = 0
-        for contract in self.seed_document.get("contracts", []):
+        for contract in self._rows("contracts"):
             if contract["region"] != region or int(contract["signed_year"]) != int(signed_year):
                 continue
             if caliber != "all" and contract["caliber"] != "signed":
@@ -254,7 +285,7 @@ class InMemoryStore:
         return {"amount_wan": f"{total:.2f}", "contract_count": rows}
 
     def mandatory_constraint(self) -> dict[str, Any]:
-        for constraint in self.seed_document.get("constraints", []):
+        for constraint in self._rows("constraints"):
             if constraint["severity"] == "blocker" and constraint.get("mandatory_caliber"):
                 return {
                     "constraint_id": constraint["constraint_id"],
@@ -262,6 +293,39 @@ class InMemoryStore:
                     "rule": constraint["rule"],
                 }
         raise LookupError("seed has no mandatory caliber constraint")
+
+    def hard_rule(self, tool: str) -> dict[str, Any] | None:
+        for item in self._rows("hard_rules"):
+            if item["tool"] != tool:
+                continue
+            return {
+                **item,
+                "constraint_id": item["rule_id"],
+                "mandatory_caliber": item["mandatory_value"],
+            }
+        return None
+
+    def headcount_metric(self, unit: str, period: str, caliber: str) -> dict[str, Any]:
+        rows = [
+            fact
+            for fact in self._rows("headcount_facts")
+            if fact["period"] == period and unit in (fact["department"], fact["region"])
+            and (caliber == "all" or fact["caliber"] == caliber)
+        ]
+        return {
+            "headcount": sum(int(fact["headcount"]) for fact in rows),
+            "fact_count": len(rows),
+            "departments": sorted({fact["department"] for fact in rows}),
+        }
+
+    def org_unit(self, name: str) -> dict[str, Any] | None:
+        units = self._rows("org_units")
+        for org in units:
+            if org["name"] != name:
+                continue
+            children = sorted(child["name"] for child in units if child.get("parent_org_id") == org["org_id"])
+            return {**org, "children": children}
+        return None
 
     def ingest(self, record: TrajectoryRecord) -> IngestResult:
         trajectory, reason = validate_document(record.document)
@@ -373,7 +437,7 @@ class InMemoryStore:
             "quarantined": len(self.quarantine),
             "spool_pending": sum(1 for entry in self.spool.values() if entry.status == "pending"),
             "spool_flushed": sum(1 for entry in self.spool.values() if entry.status == "flushed"),
-            "questions": len(self.seed_document.get("questions", [])),
+            "questions": len(self._rows("questions")),
         }
 
 
@@ -395,12 +459,14 @@ class PostgresStore:
         database_url: str,
         migration_dir: Path = DEFAULT_MIGRATION_DIR,
         seed_file: Path = DEFAULT_SEED_FILE,
+        harness_seed_file: Path = HARNESS_SEED_FILE,
     ) -> None:
         if not database_url:
             raise StoreUnavailable("DATABASE_URL is not configured")
         self._database_url = database_url
         self._migration_dir = migration_dir
         self._seed_file = seed_file
+        self._harness_seed_file = harness_seed_file
 
     def _connect(self) -> Any:
         import psycopg
@@ -510,16 +576,185 @@ class PostgresStore:
             list(document["contracts"]),
         )
 
+        harness = self._seed_harness(connection)
+
         connection.execute(
             "INSERT INTO app.seed_run (demo_version, applied_at) "
             "VALUES (%(demo_version)s, now()) "
             "ON CONFLICT (demo_version) DO UPDATE SET applied_at = now()",
             {"demo_version": demo_version},
         )
+        if harness is not None:
+            connection.execute(
+                "INSERT INTO app.seed_run (demo_version, applied_at) "
+                "VALUES (%(demo_version)s, now()) "
+                "ON CONFLICT (demo_version) DO UPDATE SET applied_at = now()",
+                {"demo_version": harness["version"]},
+            )
         return {
+            "questions": len(document["questions"]) + (harness or {"questions": 0})["questions"],
+            "bundles": len(document["bundles"]) + (harness or {"bundles": 0})["bundles"],
+            "contracts": len(document["contracts"]),
+        }
+
+    def _seed_harness(self, connection: Any) -> dict[str, int] | None:
+        """Apply the iteration-5 asset plane on top of the workbench seed.
+
+        The harness plane owns its own version anchor (``harness-v1``) and its own
+        business-fact tables; only the ontology read rows — terms, mappings and the
+        non-mandatory constraint declaration — join the shared read surface, because a
+        run browses one concept list regardless of which plane described it.  A missing
+        file means the image predates iteration 5, so the D01–D04 seed stays valid.
+        """
+        if not self._harness_seed_file.exists():
+            return None
+        document = load_versioned_document(self._harness_seed_file, "harness_seed_version", HARNESS_SEED_VERSION)
+        version = document["harness_seed_version"]
+
+        _execute_all(
+            connection,
+            """
+            INSERT INTO app.release_bundle (
+                release_bundle_id, ontology_version, harness_version, model_version,
+                retrieval_index_version, tool_registry_version, data_snapshot,
+                evaluation_version, user_scope_hash
+            )
+            VALUES (
+                %(release_bundle_id)s, %(ontology_version)s, %(harness_version)s,
+                %(model_version)s, %(retrieval_index_version)s,
+                %(tool_registry_version)s, %(data_snapshot)s, %(evaluation_version)s,
+                %(user_scope_hash)s
+            )
+            ON CONFLICT (release_bundle_id) DO UPDATE SET
+                ontology_version = EXCLUDED.ontology_version,
+                harness_version = EXCLUDED.harness_version,
+                model_version = EXCLUDED.model_version,
+                retrieval_index_version = EXCLUDED.retrieval_index_version,
+                tool_registry_version = EXCLUDED.tool_registry_version,
+                data_snapshot = EXCLUDED.data_snapshot,
+                evaluation_version = EXCLUDED.evaluation_version,
+                user_scope_hash = EXCLUDED.user_scope_hash
+            """,
+            list(document["bundles"]),
+        )
+
+        connection.execute("DELETE FROM app.demo_question WHERE demo_version = %(version)s", {"version": version})
+        _execute_all(
+            connection,
+            "INSERT INTO app.demo_question "
+            "(id, prompt, scenario, demo_version, bundle_id, script, covers_events) "
+            "VALUES (%(id)s, %(prompt)s, %(scenario)s, %(demo_version)s, "
+            "%(bundle_id)s, %(script)s::jsonb, %(covers_events)s)",
+            [
+                {
+                    "id": row["id"],
+                    "prompt": row["prompt"],
+                    "scenario": row["scenario"],
+                    "demo_version": row.get("demo_version", version),
+                    "bundle_id": row["bundle_id"],
+                    "script": json.dumps(row["script"], ensure_ascii=False),
+                    "covers_events": list(row.get("covers_events", [])),
+                }
+                for row in document["questions"]
+            ],
+        )
+
+        _execute_all(
+            connection,
+            "INSERT INTO app.demo_term (concept_id, name, aliases, kind) "
+            "VALUES (%(concept_id)s, %(name)s, %(aliases)s, %(kind)s) "
+            "ON CONFLICT (concept_id) DO UPDATE SET "
+            "name = EXCLUDED.name, aliases = EXCLUDED.aliases, kind = EXCLUDED.kind",
+            list(document.get("terms", [])),
+        )
+        _execute_all(
+            connection,
+            "INSERT INTO app.demo_mapping "
+            "(mapping_id, concept_id, expression, authority) "
+            "VALUES (%(mapping_id)s, %(concept_id)s, %(expression)s, %(authority)s) "
+            "ON CONFLICT (mapping_id) DO UPDATE SET "
+            "expression = EXCLUDED.expression, authority = EXCLUDED.authority",
+            list(document.get("mappings", [])),
+        )
+        _execute_all(
+            connection,
+            "INSERT INTO app.demo_constraint "
+            "(constraint_id, concept_id, rule, severity, mandatory_caliber) "
+            "VALUES (%(constraint_id)s, %(concept_id)s, %(rule)s, %(severity)s, "
+            "%(mandatory_caliber)s) "
+            "ON CONFLICT (constraint_id) DO UPDATE SET "
+            "rule = EXCLUDED.rule, severity = EXCLUDED.severity, "
+            "mandatory_caliber = EXCLUDED.mandatory_caliber",
+            list(document.get("constraints", [])),
+        )
+
+        connection.execute("DELETE FROM harness.org_unit")
+        _execute_all(
+            connection,
+            "INSERT INTO harness.org_unit "
+            "(org_id, kind, name, parent_org_id, region, tenant, positions) "
+            "VALUES (%(org_id)s, %(kind)s, %(name)s, %(parent_org_id)s, %(region)s, "
+            "%(tenant)s, %(positions)s)",
+            [
+                {
+                    "org_id": row["org_id"],
+                    "kind": row["kind"],
+                    "name": row["name"],
+                    "parent_org_id": row.get("parent_org_id"),
+                    "region": row.get("region"),
+                    "tenant": row.get("tenant"),
+                    "positions": row.get("positions"),
+                }
+                for row in document.get("org_units", [])
+            ],
+        )
+
+        connection.execute("DELETE FROM harness.headcount_fact")
+        _execute_all(
+            connection,
+            "INSERT INTO harness.headcount_fact "
+            "(fact_id, department, region, period, caliber, headcount) "
+            "VALUES (%(fact_id)s, %(department)s, %(region)s, %(period)s, %(caliber)s, "
+            "%(headcount)s)",
+            [
+                {
+                    "fact_id": row["fact_id"],
+                    "department": row["department"],
+                    "region": row["region"],
+                    "period": row["period"],
+                    "caliber": row["caliber"],
+                    "headcount": int(row["headcount"]),
+                }
+                for row in document.get("headcount_facts", [])
+            ],
+        )
+
+        connection.execute("DELETE FROM harness.hard_rule")
+        _execute_all(
+            connection,
+            "INSERT INTO harness.hard_rule "
+            "(rule_id, domain, concept_id, tool, mandatory_field, mandatory_value, "
+            "statement, mirror_source) "
+            "VALUES (%(rule_id)s, %(domain)s, %(concept_id)s, %(tool)s, "
+            "%(mandatory_field)s, %(mandatory_value)s, %(statement)s, %(mirror_source)s)",
+            [
+                {
+                    "rule_id": row["rule_id"],
+                    "domain": row["domain"],
+                    "concept_id": row["concept_id"],
+                    "tool": row["tool"],
+                    "mandatory_field": row["mandatory_field"],
+                    "mandatory_value": row["mandatory_value"],
+                    "statement": row["statement"],
+                    "mirror_source": row.get("mirror_source"),
+                }
+                for row in document.get("hard_rules", [])
+            ],
+        )
+        return {
+            "version": version,
             "questions": len(document["questions"]),
             "bundles": len(document["bundles"]),
-            "contracts": len(document["contracts"]),
         }
 
     def questions(self) -> list[DemoQuestion]:
@@ -666,6 +901,70 @@ class PostgresStore:
         if row is None:
             raise LookupError("seed has no mandatory caliber constraint")
         return {"constraint_id": row[0], "mandatory_caliber": row[1], "rule": row[2]}
+
+    def hard_rule(self, tool: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT rule_id, domain, concept_id, tool, mandatory_field, mandatory_value, "
+                "statement, mirror_source FROM harness.hard_rule WHERE tool = %s",
+                (tool,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "rule_id": row[0],
+            "domain": row[1],
+            "concept_id": row[2],
+            "tool": row[3],
+            "mandatory_field": row[4],
+            "mandatory_value": row[5],
+            "statement": row[6],
+            "mirror_source": row[7],
+            "constraint_id": row[0],
+            "mandatory_caliber": row[5],
+        }
+
+    def headcount_metric(self, unit: str, period: str, caliber: str) -> dict[str, Any]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT department, sum(headcount), count(*) FROM harness.headcount_fact "
+                "WHERE period = %(period)s AND %(unit)s IN (department, region) "
+                "AND (%(caliber)s = 'all' OR caliber = %(caliber)s) "
+                "GROUP BY department ORDER BY department",
+                {"unit": unit, "period": period, "caliber": caliber},
+            ).fetchall()
+        return {
+            "headcount": sum(int(row[1]) for row in rows),
+            "fact_count": sum(int(row[2]) for row in rows),
+            "departments": [str(row[0]) for row in rows],
+        }
+
+    def org_unit(self, name: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT org_id, kind, name, parent_org_id, region, tenant, positions "
+                "FROM harness.org_unit WHERE name = %s",
+                (name,),
+            ).fetchone()
+            if row is None:
+                return None
+            children = [
+                str(child[0])
+                for child in connection.execute(
+                    "SELECT name FROM harness.org_unit WHERE parent_org_id = %s ORDER BY name",
+                    (row[0],),
+                ).fetchall()
+            ]
+        return {
+            "org_id": row[0],
+            "kind": row[1],
+            "name": row[2],
+            "parent_org_id": row[3],
+            "region": row[4],
+            "tenant": row[5],
+            "positions": row[6],
+            "children": children,
+        }
 
     def ingest(self, record: TrajectoryRecord) -> IngestResult:
         trajectory, reason = validate_document(record.document)
@@ -918,9 +1217,10 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 def build_store(settings: Any) -> RuntimeData:
     if settings.store_backend == "memory":
-        return InMemoryStore.from_seed_file(settings.seed_file)
+        return InMemoryStore.from_seed_file(settings.seed_file, settings.harness_seed_file)
     return PostgresStore(
         settings.database_url,
         settings.migration_dir,
         settings.seed_file,
+        settings.harness_seed_file,
     )

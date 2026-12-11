@@ -42,8 +42,10 @@ from .evaluation.ledger import (
 from .evaluation.replay import SnapshotData
 from .evaluation.worker import STDDEV_DEFINITION, OracleUnavailable, ReplayWorker, rebuild_truth
 from .experience import append_experience, corpus_path, read_experience, scan_for_leaks
+from .experience_center import verify as experience_plane
 from .harness import RunHarness
 from .identity import authenticate, demo_credentials, mint
+from .kernel.verify import verify_kernel
 from .offline import summarize_trace
 from .online import generate_demo_trace
 from .runtime import Settings, clock_now, parse_clock
@@ -144,6 +146,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     experience = commands.add_parser("build-experience", help="Append desensitized records to the experience corpus.")
     experience.add_argument("--limit", type=int, default=50)
+    # 迭代 5：固定内核的离线证明，与经验漏斗的三个离线入口（发布 / 构建 / 复核）。
+    kernel_verify = commands.add_parser(
+        "kernel-verify",
+        help="Prove the fixed kernel invariants: version binding, no widening, caliber pinning, reply blocking.",
+    )
+    kernel_verify.add_argument("--question", default="q_d05_cross_domain")
+    kernel_verify.add_argument("--role", default="domain_analyst")
+    commands.add_parser(
+        "experience-bootstrap",
+        help="Publish the versioned curated experience entries through the writer identity.",
+    )
+    experience_build = commands.add_parser(
+        "experience-build",
+        help="Run the Raw Trace → Episode → Pattern → Verified funnel over persisted traces.",
+    )
+    experience_build.add_argument("--limit", type=int, default=200)
+    experience_verify = commands.add_parser(
+        "experience-verify",
+        help="Rebuild the funnel and assert the token ceiling, question floor, no-promotion-on-failure and scopes.",
+    )
+    experience_verify.add_argument("--limit", type=int, default=200)
     commands.add_parser("selfcheck", help="Run the deterministic in-memory acceptance checks.")
     commands.add_parser(
         "eval-bootstrap",
@@ -280,6 +303,16 @@ def main(argv: list[str] | None = None) -> int:
         return _echo(replay_observations(store, settings.otel_endpoint))
     if args.command == "build-experience":
         return _echo(_build_experience(store, settings, args.limit))
+    if args.command == "kernel-verify":
+        report = verify_kernel(settings, store, question_id=args.question, role=args.role)
+        return _echo(report, exit_code=0 if report["ok"] else 2)
+    if args.command == "experience-bootstrap":
+        return _echo(experience_plane.bootstrap(settings))
+    if args.command == "experience-build":
+        return _echo(experience_plane.build(settings, store, limit=args.limit))
+    if args.command == "experience-verify":
+        report = experience_plane.verify(settings, store, limit=args.limit)
+        return _echo(report, exit_code=0 if report["ok"] else 2)
     if args.command == "run-demo":
         harness = RunHarness(
             settings=settings,
@@ -330,6 +363,9 @@ def _bootstrap(store: Any) -> int:
         from .governance import verify as governance_verify
 
         report["governance"] = governance_verify.bootstrap(settings)
+    # 迭代 5：经验面随同一次 bootstrap 落库，写入用离线进化身份，页面身份只读（见 0009）。
+    if settings.experience_seed_file.exists():
+        report["experience"] = experience_plane.bootstrap(settings)
     return _echo(report)
 
 

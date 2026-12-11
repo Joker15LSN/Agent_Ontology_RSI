@@ -9,10 +9,11 @@ guessed by the caller.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping
 
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.message import TextBlock
@@ -28,6 +29,21 @@ from .contracts import SemanticEventName
 from .script import DemoScript, TransientFailure
 from .store import RuntimeData
 from .telemetry import record_span_event
+
+if TYPE_CHECKING:  # pragma: no cover - the kernel imports this module, not the reverse
+    from .kernel.permissions import Grant
+    from .kernel.team import TeamRouter
+
+# The registration set a run gets when it is assembled without a release-bundle grant:
+# the governance offline agent keeps exactly the D01-D04 tool surface.
+LEGACY_TOOLS = (
+    "browse_terms",
+    "resolve_semantics",
+    "query_contract_metric",
+    "create_plan",
+    "revise_plan",
+    "spawn_member",
+)
 
 READ_ONLY_PERMISSION = PermissionDecision(
     behavior=PermissionBehavior.ALLOW,
@@ -129,12 +145,31 @@ def failure_key(tool: str, arguments: dict[str, Any]) -> str:
 
 @dataclass
 class DemoTools:
-    """Tool registrations bound to one run's data source and collector."""
+    """Tool registrations bound to one run's data source and collector.
+
+    The registration set is ``grant.scope.tools``, i.e. release bundle ∩ identity role,
+    and every description comes from the versioned tool spec — so a run only ever sees
+    the tools its bundle registered, worded the way that asset version words them.
+    """
 
     data: RuntimeData
     collector: RunCollector
     script: DemoScript
+    grant: "Grant | None" = None
+    team: "TeamRouter | None" = None
+    specs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     _teams: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    _HANDLERS: ClassVar[dict[str, str]] = {
+        "browse_terms": "按关键词浏览经营本体术语，返回命中的概念标识。",
+        "resolve_semantics": "解析概念标识，返回权威映射与约束。",
+        "query_contract_metric": "按区域、年度与口径聚合合同额。",
+        "query_headcount": "按组织单元与期间聚合在职人数。",
+        "resolve_org_unit": "解析组织单元，返回上级区域、下属部门与在编岗位。",
+        "create_plan": "创建本次会话的执行计划。",
+        "revise_plan": "修订已有执行计划并记录修订原因。",
+        "spawn_member": "为本次复盘组建一个复核子 Agent。",
+    }
 
     def build(self) -> list[ToolBase]:
         retry = [TransientFailureMiddleware(self.collector, scripted_failures(self.script))]
@@ -145,50 +180,39 @@ class DemoTools:
             "permission": READ_ONLY_PERMISSION,
             "middlewares": retry,
         }
-        return [
-            FunctionTool(
-                self.browse_terms,
-                name="browse_terms",
-                description="按关键词浏览经营本体术语，返回命中的概念标识。",
-                is_read_only=True,
-                **common,
-            ),
-            FunctionTool(
-                self.resolve_semantics,
-                name="resolve_semantics",
-                description="解析概念标识，返回权威映射与约束。",
-                is_read_only=True,
-                **common,
-            ),
-            FunctionTool(
-                self.query_contract_metric,
-                name="query_contract_metric",
-                description="按区域、年度与口径聚合合同额。",
-                is_read_only=True,
-                **common,
-            ),
-            FunctionTool(
-                self.create_plan,
-                name="create_plan",
-                description="创建本次会话的执行计划。",
-                is_state_injected=True,
-                **common,
-            ),
-            FunctionTool(
-                self.revise_plan,
-                name="revise_plan",
-                description="修订已有执行计划并记录修订原因。",
-                is_state_injected=True,
-                **common,
-            ),
-            FunctionTool(
-                self.spawn_member,
-                name="spawn_member",
-                description="为本次复盘组建一个复核子 Agent。",
-                is_state_injected=True,
-                **common,
-            ),
-        ]
+        handlers = {
+            "browse_terms": self.browse_terms,
+            "resolve_semantics": self.resolve_semantics,
+            "query_contract_metric": self.query_contract_metric,
+            "query_headcount": self.query_headcount,
+            "resolve_org_unit": self.resolve_org_unit,
+            "create_plan": self.create_plan,
+            "revise_plan": self.revise_plan,
+            "spawn_member": self.spawn_member,
+        }
+        registered = list(self.grant.scope.tools) if self.grant is not None else list(LEGACY_TOOLS)
+        tools: list[ToolBase] = []
+        for name in registered:
+            handler = handlers.get(name)
+            if handler is None:
+                # A registry entry with no implementation is a registration bug, not a
+                # permission hole: the guard denies the name before the loop can call it.
+                continue
+            spec = self.specs.get(name) or {}
+            tools.append(
+                FunctionTool(
+                    handler,
+                    name=name,
+                    description=str(spec.get("description") or self._HANDLERS[name]),
+                    is_read_only=bool(spec.get("is_read_only", False)),
+                    # State injection follows the handler signature rather than the spec:
+                    # a tool that takes ``_agent_state`` has to be injected, and an asset
+                    # that forgot to declare it must not silently break the run.
+                    is_state_injected="_agent_state" in inspect.signature(handler).parameters,
+                    **common,
+                ),
+            )
+        return tools
 
     # ------------------------------------------------------------------
     # Ontology tools
@@ -278,6 +302,76 @@ class DemoTools:
         )
 
     # ------------------------------------------------------------------
+    # Human-organisation tools (iteration 5)
+    # ------------------------------------------------------------------
+    async def query_headcount(self, department: str, period: str, caliber: str) -> ToolChunk:
+        """Aggregate the headcount of an organisational unit.
+
+        Args:
+            department (str): a region or department name, such as ``华东`` or
+                ``华东销售部``.
+            period (str): the reporting period, such as ``2026H1``.
+                A unit outside the caller's scope is denied before this handler runs.
+            caliber (str): ``active`` for the authoritative caliber, ``all`` to
+                include pending-leave rows.
+        """
+        metric = self.data.headcount_metric(department, period, caliber)
+        rule = self.data.hard_rule("query_headcount")
+        if rule is None:
+            raise LookupError("harness seed has no headcount hard rule")
+        mandatory = rule["mandatory_caliber"]
+        applied = caliber == mandatory
+        repair: dict[str, Any] = {}
+        if not applied:
+            repaired = self.data.headcount_metric(department, period, mandatory)
+            repair = {
+                "repaired_caliber": mandatory,
+                "repaired_headcount": repaired["headcount"],
+                "repaired_fact_count": repaired["fact_count"],
+            }
+        verdict = {
+            "constraint_id": rule["constraint_id"],
+            "applied": applied,
+            "violation_detail": None if applied else f"使用 caliber={caliber} 取数，强制口径为 {mandatory}。",
+            **repair,
+        }
+        self.collector.record(SemanticEventName.ONTOLOGY_RULE_APPLIED, verdict)
+        return _json_response(
+            {
+                "department": department,
+                "period": period,
+                "caliber": caliber,
+                "headcount": metric["headcount"],
+                "fact_count": metric["fact_count"],
+                "covered_departments": metric["departments"],
+                **verdict,
+            },
+        )
+
+    async def resolve_org_unit(self, name: str) -> ToolChunk:
+        """Resolve one organisational unit.
+
+        Args:
+            name (str): the region or department name to resolve.
+        """
+        org = self.data.org_unit(name)
+        if org is None:
+            payload = {"name": name, "found": False, "reason": "组织单元不在本租户的组织树内。"}
+            return _json_response(payload)
+        payload = {
+            "name": org["name"],
+            "found": True,
+            "org_id": org["org_id"],
+            "kind": org["kind"],
+            "region": org.get("region") or (org["name"] if org["kind"] == "region" else ""),
+            "parent_org_id": org.get("parent_org_id"),
+            "child_departments": org["children"],
+            "positions": org.get("positions"),
+            "tenant": org.get("tenant"),
+        }
+        return _json_response(payload)
+
+    # ------------------------------------------------------------------
     # Harness tools
     # ------------------------------------------------------------------
     async def create_plan(self, tasks: list[dict], _agent_state: AgentState) -> ToolChunk:
@@ -355,28 +449,60 @@ class DemoTools:
         agent_name: str,
         domains: list[str],
         _agent_state: AgentState,
+        narrow: dict | None = None,
     ) -> ToolChunk:
         """Spawn a review member for the run.
 
         Args:
-            role (str): the responsibility of the member.
+            role (str): the responsibility of the member, one of the team-v1
+                templates.
             agent_name (str): the member agent identifier.
-            domains (list[str]): the business domains this member covers.
+            domains (list[str]): the business domains this member covers. A
+                domain the parent run does not hold is dropped, never added.
+            narrow (dict): optional further restriction, ``deny_tools`` and
+                ``domains``. It can only shrink the inherited grant.
         """
         team_id = f"team-{_agent_state.session_id}"
         team = self._teams.setdefault(team_id, {"members": [], "roles": [], "domains": []})
+        payload = {
+            "team_id": team_id,
+            "permission_inherited": True,
+            "policy_rule_id": self.data.mandatory_constraint()["constraint_id"],
+        }
+        if self.team is None:
+            # An assembly without a team router (the offline governance agent) keeps the
+            # legacy bookkeeping: it has no release-bundle grant to inherit from.
+            pass
+        else:
+            try:
+                narrowing = self.team.spawn(
+                    role=role,
+                    member=agent_name,
+                    domains=tuple(domains),
+                    narrow=narrow or {},
+                    parent_scope_hash=self.team.summary()["parent_scope_hash"],
+                )
+            except ValueError as error:
+                # ``PolicyAssemblyError`` is a ValueError; catching it by base class keeps
+                # the tool layer free of a kernel import while a refused spawn — capacity
+                # or widening — still reports why instead of quietly succeeding.
+                return _json_response({**payload, "spawned": False, "reason": str(error)})
+            payload["denied_tools"] = list(narrowing.denied_tools)
+            payload["dropped_tools"] = list(narrowing.dropped_tools)
+            payload["widening_rejected"] = list(narrowing.rejected)
+            payload["member_scope_hash"] = narrowing.grant.scope_hash
+            payload["spawned"] = True
         team["members"].append({"name": agent_name, "role": role})
         team["roles"].append(role)
         team["domains"].extend(domains)
-        payload = {
-            "team_id": team_id,
-            "members": list(team["members"]),
-            "member_count": len(team["members"]),
-            "permission_inherited": True,
-            "spawned_roles": list(team["roles"]),
-            "domains_covered": sorted(set(team["domains"])),
-            "policy_rule_id": self.data.mandatory_constraint()["constraint_id"],
-        }
+        payload.update(
+            {
+                "members": list(team["members"]),
+                "member_count": len(team["members"]),
+                "spawned_roles": list(team["roles"]),
+                "domains_covered": sorted(set(team["domains"])),
+            },
+        )
         self.collector.record(SemanticEventName.TEAM_SPAWNED, payload)
         return _json_response(payload)
 
