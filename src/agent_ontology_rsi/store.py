@@ -1022,7 +1022,9 @@ class PostgresStore:
         if missing:
             raise LookupError(
                 f"声明的只读快照 {data_snapshot} 未冻结（{'、'.join(missing)} 无行）；"
-                "先随 migrate 的 bootstrap 物化 frozen 投影，再做实况配对复验"
+                "先随 migrate 的 bootstrap 物化 frozen 投影再做实况配对复验——已登记的快照"
+                "只在活表内容与登记指纹/行数完全相符时原样恢复，内容已变请按新 data_snapshot"
+                "首冻，或从可信备份还原原内容"
             )
 
     def frozen_contract_metric(self, data_snapshot: str, region: str, signed_year: int, caliber: str) -> dict[str, Any]:

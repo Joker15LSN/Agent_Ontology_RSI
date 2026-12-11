@@ -1058,7 +1058,7 @@ class _StubRows:
 
 
 class _FrozenStub:
-    """按 (快照, 投影表) 回放指纹读数，并按序记下每一条落到库上的写语句。"""
+    """按 (快照, 投影表) 回放指纹/行数读数，并按序记下每一条落到库上的写语句。"""
 
     def __init__(self, *, snapshots: list[str], frozen=None, manifest=None, live=None) -> None:
         self.snapshots = snapshots
@@ -1071,9 +1071,9 @@ class _FrozenStub:
         text = " ".join(sql.split())
         if text.startswith("SELECT DISTINCT data_snapshot"):
             return _StubRows([{"data_snapshot": item} for item in self.snapshots])
-        if text.startswith("SELECT content_digest FROM frozen.snapshot_manifest"):
-            digest = self.manifest.get((params["snapshot"], params["table"]))
-            return _StubRows([{"content_digest": digest}] if digest is not None else [])
+        if text.startswith("SELECT content_digest, row_count FROM frozen.snapshot_manifest"):
+            registered = self.manifest.get((params["snapshot"], params["table"]))
+            return _StubRows([{"content_digest": registered[0], "row_count": registered[1]}] if registered else [])
         if text.startswith("SELECT coalesce(md5"):
             table = re.search(r"FROM ([\w.]+) t", text).group(1)
             if "WHERE data_snapshot" in text:
@@ -1093,7 +1093,7 @@ class _FrozenStub:
             return _StubRows([])
         if text.startswith("INSERT INTO frozen.snapshot_manifest"):
             self.writes.append(text)
-            self.manifest[(params["snapshot"], params["table"])] = params["digest"]
+            self.manifest[(params["snapshot"], params["table"])] = (params["digest"], params["total"])
             return _StubRows([])
         raise AssertionError(f"unexpected statement: {text[:90]}")
 
@@ -1104,12 +1104,12 @@ SEALED = {
     ("D_iter5", CONTRACTS): ("c-2450", 9),
     ("D_iter5", HEADCOUNT): ("h-sealed", 8),
 }
-REGISTERED = {("D_iter5", CONTRACTS): "c-2450", ("D_iter5", HEADCOUNT): "h-sealed"}
+REGISTERED = dict(SEALED)
 LIVE = {"app.demo_contract": ("c-2450", 9), "harness.headcount_fact": ("h-sealed", 8)}
 
 
 class FrozenSnapshotLifecycleTests(unittest.TestCase):
-    """T06 三轮阻塞 1：同 ID 只读冻结快照随常规引导不可变，新预期靠显式登记新快照。"""
+    """T06 三轮阻塞 1 + 四轮补修：同 ID 冻结投影不可变，丢失只按登记内容原样恢复。"""
 
     def setUp(self):
         from agent_ontology_rsi.evolution_center.bootstrap import FROZEN_TABLES
@@ -1119,17 +1119,23 @@ class FrozenSnapshotLifecycleTests(unittest.TestCase):
     def test_action_matrix(self):
         from agent_ontology_rsi.evolution_center.bootstrap import _frozen_action
 
-        keep = {"manifest_digest": "x", "frozen_digest": "x", "frozen_count": 9, "live_digest": "x"}
+        keep = {"manifest_digest": "x", "manifest_count": 9, "frozen_digest": "x", "frozen_count": 9,
+                "live_digest": "x", "live_count": 9}
         self.assertEqual(_frozen_action(keep), ("keep", []))
-        drifted = dict(keep, live_digest="y")
+        drifted = dict(keep, live_digest="y", live_count=10)
         self.assertEqual(_frozen_action(drifted), ("keep", ["drift"]))
-        tampered = dict(keep, frozen_digest="z", live_digest="z")
+        tampered = dict(keep, frozen_digest="z", live_digest="z", live_count=9)
         self.assertEqual(_frozen_action(tampered), ("keep", ["conflict"]))
         # 冻结行被直改而活表已走远：两条附记同时出现，仍不触发改写。
         self.assertEqual(_frozen_action(dict(keep, frozen_digest="z")), ("keep", ["conflict", "drift"]))
-        self.assertEqual(_frozen_action(dict(keep, frozen_digest="", frozen_count=0)), ("refreeze", []))
-        self.assertEqual(_frozen_action(dict(keep, manifest_digest=None, frozen_digest="", frozen_count=0)), ("freeze", []))
-        self.assertEqual(_frozen_action(dict(keep, manifest_digest=None)), ("adopt", []))
+        # 投影丢失 + 活表与登记一致 → 原样恢复；指纹或行数任一对不上 → 只报告，不重用同 ID。
+        lost = dict(keep, frozen_digest="", frozen_count=0)
+        self.assertEqual(_frozen_action(lost), ("restore", []))
+        self.assertEqual(_frozen_action(dict(lost, live_digest="y")), ("unrecovered", ["content_mismatch"]))
+        self.assertEqual(_frozen_action(dict(lost, live_count=8)), ("unrecovered", ["content_mismatch"]))
+        self.assertEqual(_frozen_action(dict(keep, manifest_digest=None, manifest_count=None,
+                                             frozen_digest="", frozen_count=0)), ("freeze", []))
+        self.assertEqual(_frozen_action(dict(keep, manifest_digest=None, manifest_count=None)), ("adopt", []))
 
     def _stats(self, stub: _FrozenStub) -> dict[str, Any]:
         from agent_ontology_rsi.evolution_center.bootstrap import _materialize_frozen
@@ -1142,7 +1148,7 @@ class FrozenSnapshotLifecycleTests(unittest.TestCase):
             live={"app.demo_contract": ("c-2500", 9), "harness.headcount_fact": ("h-sealed", 8)},
         )
         stats = self._stats(stub)
-        self.assertEqual((stats["kept"], stats["materialized"], stats["refrozen"]), (2, 0, 0))
+        self.assertEqual((stats["kept"], stats["materialized"], stats["restored"]), (2, 0, 0))
         self.assertEqual((stats["conflicts"], stats["drift"]), (0, 1))
         # 三轮复现的缺陷正是这里：常规引导把同 ID 投影整段重写成活表新值。
         self.assertEqual(stub.writes, [])
@@ -1159,15 +1165,33 @@ class FrozenSnapshotLifecycleTests(unittest.TestCase):
         self.assertEqual(stats["drift"], 1)  # 篡改后的投影与活表也对不上：两条附记并存，仍不触发改写
         self.assertEqual(stub.writes, [])  # 不自愈：留指纹差给审计，引导不改写
 
-    def test_lost_projection_is_refrozen_once_then_kept(self):
+    def test_lost_projection_with_drifted_live_is_reported_not_reused(self):
+        """四轮阻塞：活表已 +50 万时，丢失的投影不得以同一快照 ID 重冻成新内容。"""
+        stub = _FrozenStub(
+            snapshots=["D_iter5"], frozen={}, manifest=REGISTERED,
+            live={"app.demo_contract": ("c-2500", 9), "harness.headcount_fact": ("h-sealed", 8)},
+        )
+        before = dict(stub.manifest)
+        stats = self._stats(stub)
+        self.assertEqual((stats["unrecovered"], stats["restored"], stats["materialized"]), (1, 1, 0))
+        self.assertEqual(stats["content_mismatch"], 1)
+        self.assertEqual(stats["unrecovered_detail"], ["D_iter5/frozen.demo_contract"])
+        self.assertEqual(stub.frozen[("D_iter5", HEADCOUNT)], ("h-sealed", 8))  # 相符的那张表照常恢复
+        self.assertNotIn(("D_iter5", CONTRACTS), stub.frozen)  # 不符的那张保持缺行，复验继续被拦着
+        self.assertFalse([w for w in stub.writes if CONTRACTS in w])
+        self.assertEqual(stub.manifest, before)  # 原登记一字不改
+
+    def test_lost_projection_restores_from_matching_content_once(self):
         stub = _FrozenStub(snapshots=["D_iter5"], frozen={}, manifest=REGISTERED, live=LIVE)
         stats = self._stats(stub)
-        self.assertEqual((stats["refrozen"], stats["materialized"], stats["kept"]), (2, 0, 0))
-        self.assertTrue(any("DELETE FROM frozen.demo_contract" in w for w in stub.writes))
-        refrozen_writes = len(stub.writes)
+        self.assertEqual((stats["restored"], stats["unrecovered"], stats["materialized"]), (2, 0, 0))
+        self.assertEqual(stub.frozen[("D_iter5", CONTRACTS)], ("c-2450", 9))
+        # 恢复只重灌投影：登记身份（指纹/行数/时间）不被重写
+        self.assertFalse([w for w in stub.writes if "snapshot_manifest" in w])
+        restored_writes = len(stub.writes)
         again = self._stats(stub)
-        self.assertEqual((again["kept"], again["refrozen"], again["materialized"]), (2, 0, 0))
-        self.assertEqual(len(stub.writes), refrozen_writes)  # 重冻一次即收敛
+        self.assertEqual((again["kept"], again["restored"], again["unrecovered"]), (2, 0, 0))
+        self.assertEqual(len(stub.writes), restored_writes)  # 恢复一次即收敛
 
     def test_empty_volume_freezes_and_registers_fingerprints(self):
         stub = _FrozenStub(snapshots=["D_iter5"], live=LIVE)
@@ -1179,8 +1203,9 @@ class FrozenSnapshotLifecycleTests(unittest.TestCase):
     def test_rows_without_manifest_are_adopted_not_rewritten(self):
         stub = _FrozenStub(snapshots=["D_iter5"], frozen=SEALED, live=LIVE)
         stats = self._stats(stub)
-        self.assertEqual((stats["kept"], stats["materialized"], stats["refrozen"]), (0, 0, 0))
+        self.assertEqual((stats["kept"], stats["materialized"], stats["restored"]), (2, 0, 0))
         self.assertEqual(stub.frozen[("D_iter5", CONTRACTS)], ("c-2450", 9))
+        self.assertEqual(set(stub.manifest), {("D_iter5", CONTRACTS), ("D_iter5", HEADCOUNT)})
         self.assertFalse([w for w in stub.writes if w.startswith(("DELETE FROM frozen", "INSERT INTO frozen.demo", "INSERT INTO frozen.headcount"))])
 
     def test_new_snapshot_id_freezes_without_touching_the_old_one(self):
