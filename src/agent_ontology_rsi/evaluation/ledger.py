@@ -518,41 +518,79 @@ def anchor_report(settings: Settings) -> dict[str, Any]:
     }
 
 
+_READ_TARGETS = (
+    "evaluation.question",
+    "evaluation.run_item",
+    "evaluation.replay_trace",
+    "snapshot.metric_fact",
+    "app.evaluation_run",
+    "app.eval_metric_baseline",
+    "app.eval_freeze_window",
+)
+# (label, table, privilege, statement) —— 语句只指向不存在的 id 或 ``WHERE false``，
+# 走的是权限而不是数据，且每个分支都以 rollback 收尾。
+_WRITE_TARGETS = (
+    ("update_run_status", "app.evaluation_run", "UPDATE", "UPDATE app.evaluation_run SET status = 'succeeded' WHERE id = 'probe-no-such-run'"),
+    ("delete_run", "app.evaluation_run", "DELETE", "DELETE FROM app.evaluation_run WHERE id = 'probe-no-such-run'"),
+    ("rewrite_evaluation_option", "app.evaluation_option", "DELETE", "DELETE FROM app.evaluation_option WHERE false"),
+    ("rewrite_eval_dataset_version", "app.eval_dataset_version", "DELETE", "DELETE FROM app.eval_dataset_version WHERE false"),
+    ("rewrite_eval_freeze_window", "app.eval_freeze_window", "DELETE", "DELETE FROM app.eval_freeze_window WHERE false"),
+)
+
+
+def _catalog_probes(connection: Any, role: str) -> dict[str, Any]:
+    """Ask the catalog what a role holds when this process was never given its DSN.
+
+    T06 三轮阻塞 2 deliberately keeps the offline writer credential off the online service,
+    so ``isolation_probe`` can no longer log in as ``demo_evolution`` from the API. The
+    catalog answer is the same grant the live statement would hit, and the verdicts keep the
+    ``READABLE`` / ``DENIED …`` prefixes the caller greps for.
+    """
+    probes: dict[str, Any] = {}
+
+    def granted(table: str, privilege: str) -> bool:
+        schema, _, name = table.partition(".")
+        # 走 OID 重载：按名字解析 regclass 需要调用方对该 schema 有 USAGE，
+        # 而探针的执行身份恰恰是被检查边界的一方。
+        row = connection.execute(
+            """
+            SELECT has_table_privilege(%(role)s, c.oid, %(privilege)s) AS granted
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = %(schema)s AND c.relname = %(name)s
+            """,
+            {"role": role, "schema": schema, "name": name, "privilege": privilege},
+        ).fetchone()
+        return bool(row and row[0])
+
+    for table in _READ_TARGETS:
+        probes[table] = "READABLE" if granted(table, "SELECT") else f"DENIED (catalog: {role} has no SELECT)"
+    for label, table, privilege, _statement in _WRITE_TARGETS:
+        probes[label] = (
+            "WRITABLE" if granted(table, privilege) else f"DENIED (catalog: {role} has no {privilege})"
+        )
+    return probes
+
+
 def isolation_probe(settings: Settings) -> dict[str, Any]:
     """Show that no report reader keeps a database path past the authorized HTTP aggregate.
 
-    The write probes name an id that never exists, so they exercise the privilege
-    without touching a row, and every branch ends in a rollback.
+    A role with a DSN in this process is probed by executing the statements; a role whose
+    credential was deliberately kept off this service (the offline writer) is probed through
+    the privilege catalog, so the isolation claim stays verifiable from the online identity.
     """
-    targets = (
-        "SELECT count(*) FROM evaluation.question",
-        "SELECT count(*) FROM evaluation.run_item",
-        "SELECT count(*) FROM evaluation.replay_trace",
-        "SELECT count(*) FROM snapshot.metric_fact",
-        "SELECT count(*) FROM app.evaluation_run",
-        "SELECT count(*) FROM app.eval_metric_baseline",
-        "SELECT count(*) FROM app.eval_freeze_window",
-    )
-    writes = (
-        ("update_run_status", "UPDATE app.evaluation_run SET status = 'succeeded' WHERE id = 'probe-no-such-run'"),
-        ("delete_run", "DELETE FROM app.evaluation_run WHERE id = 'probe-no-such-run'"),
-    ) + tuple(
-        (f"rewrite_{table.rpartition('.')[2]}", f"DELETE FROM {table} WHERE false")
-        for table in ("app.evaluation_option", "app.eval_dataset_version", "app.eval_freeze_window")
-    )
     report: dict[str, Any] = {}
     for name, url in (("demo_app", settings.app_database_url), ("demo_evolution", settings.evolution_database_url)):
         probes: dict[str, Any] = {}
         try:
             with _connect(url) as connection:
-                for statement in targets:
+                for statement in tuple(f"SELECT count(*) FROM {table}" for table in _READ_TARGETS):
                     try:
                         connection.execute(statement)
                         probes[statement.split("FROM")[1].strip()] = "READABLE"
                     except Exception as error:
                         connection.rollback()
                         probes[statement.split("FROM")[1].strip()] = f"DENIED ({_short(error)})"
-                for label, statement in writes:
+                for label, _table, _privilege, statement in _WRITE_TARGETS:
                     try:
                         connection.execute(statement)
                         probes[label] = "WRITABLE"
@@ -566,7 +604,18 @@ def isolation_probe(settings: Settings) -> dict[str, Any]:
                 except Exception as error:
                     probes["app.evaluation_option"] = f"DENIED ({_short(error)})"
         except StoreUnavailable as error:
-            probes["error"] = str(error)
+            if name != "demo_evolution":
+                probes["error"] = str(error)
+                report[name] = probes
+                continue
+            # 离线写凭据不在本进程：这是部署边界生效的证据，用目录权限给出同一套判定。
+            try:
+                with _connect(settings.app_database_url) as connection:
+                    probes = _catalog_probes(connection, name)
+                    probes["probe"] = "catalog (writer credential not held by this service)"
+                    connection.rollback()
+            except StoreUnavailable as catalog_error:
+                probes["error"] = f"{error} / catalog fallback unavailable: {catalog_error}"
         report[name] = probes
     return report
 

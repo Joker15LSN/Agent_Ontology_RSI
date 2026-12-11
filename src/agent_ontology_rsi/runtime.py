@@ -52,7 +52,9 @@ DEMO_SECRET = "ontology-rsi-demo-bearer-secret"
 DEMO_TOKEN_IAT = 1796947200  # 2026-12-11T00:00:00Z，固定值使文档里的令牌可复现
 DEMO_TOKEN_TTL_DAYS = 180
 DEMO_APP_DATABASE_URL = "postgresql://demo_app:demo_app@db:5432/ontology_demo"
-DEMO_EVOLUTION_DATABASE_URL = "postgresql://demo_evolution:demo_evolution@db:5432/ontology_demo"
+# 离线演化写侧凭据刻意**没有**代码内默认值（T06 三轮阻塞 2）：只有 compose 里显式注入
+# ONTOLOGY_EVOLUTION_DATABASE_URL 的一次性进程（evolution-writer / experience-funnel /
+# migrate）才拿得到 demo_evolution；在线 api 即使被要求跑离线写命令也造不出这条连接。
 # 迭代 3：本体只读身份。api 与 mcp 两个容器只能拿到这条串，工作台身份 demo_app 对
 # ontology schema 没有使用权，因此页面侧不可能绕过网关直连本体表。
 DEMO_ONTOLOGY_DATABASE_URL = "postgresql://demo_ontology:demo_ontology@db:5432/ontology_demo"
@@ -92,7 +94,7 @@ class Settings:
     demo_token_iat: int = DEMO_TOKEN_IAT
     demo_token_ttl_days: int = DEMO_TOKEN_TTL_DAYS
     app_database_url: str = DEMO_APP_DATABASE_URL
-    evolution_database_url: str = DEMO_EVOLUTION_DATABASE_URL
+    evolution_database_url: str = ""  # 仅离线写侧进程经 env 注入，见上方注释
     ontology_database_url: str = ""
     ontology_seed_file: Path = ONTOLOGY_SEED_FILE
     governance_database_url: str = DEMO_GOVERNANCE_DATABASE_URL
@@ -139,10 +141,7 @@ class Settings:
             demo_secret=_env("ONTOLOGY_DEMO_SECRET", DEMO_SECRET),
             demo_token_ttl_days=int(_env("DEMO_TOKEN_TTL_DAYS", str(DEMO_TOKEN_TTL_DAYS))),
             app_database_url=_env("ONTOLOGY_APP_DATABASE_URL", DEMO_APP_DATABASE_URL),
-            evolution_database_url=_env(
-                "ONTOLOGY_EVOLUTION_DATABASE_URL",
-                DEMO_EVOLUTION_DATABASE_URL,
-            ),
+            evolution_database_url=_env("ONTOLOGY_EVOLUTION_DATABASE_URL"),
             # 本体读取默认走 PostgreSQL 只读身份；留空时退回内存种子适配器（单测与离线复核用）。
             ontology_database_url=_env("ONTOLOGY_ONTOLOGY_DATABASE_URL"),
             ontology_seed_file=Path(_env("ONTOLOGY_SEED_FILE", str(ONTOLOGY_SEED_FILE))),

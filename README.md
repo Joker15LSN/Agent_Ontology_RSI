@@ -252,7 +252,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(docker comp
 
 ## Harness 优化与版本中心（迭代 6）
 
-迭代 6 把"证据 → 判定 → 放量"收成两本分离的账：`evolution` schema 存**证据账本**（GEPA 候选池与谱系、ACE 增量、配对复验报告、参考轨迹对齐、门控运行），`versioncenter` schema 存**运行时权重**（发布状态机 + 决策/审计）。数据全部来自版本化种子 `docker/seed/evolution-v1.json`（`evo-v3`），随 `migrate` 的一次 `bootstrap` 装载——`evo-v2` 为盲测与安全配对报告补齐 `eval_batch_id` 与 `aggregate.item_count`，聚合值因此可回溯到一次真实批次而不是孤立数字；`evo-v3` 再为每条门控运行登记报告内容指纹（`measured.report_digests`），发布绑定从此拒绝"同 ID 换了内容"的旧放行。迁移 `0011_iteration6_evolution_release.sql` 新增 HTTP 身份 `demo_release`——它对 `evolution` 只有 SELECT、对 `versioncenter` 只能走"修订号乐观锁 + Idempotency-Key"的合法写路径；迁移 `0012_iteration6_release_grants.sql` 进一步收紧：发布行只允许 SELECT+UPDATE（增删行不是 API 身份的动作），决策与审计只允许追加（无 UPDATE/DELETE），未来新建的 `versioncenter` 表也默认不授予写权限——API 与只读身份在数据库层就无法自改证据、账本或审计。迁移 `0013_iteration6_db_identities.sql` 把运行/API 身份 `demo_app` 对 `evolution`、`versioncenter` 同样收口为只读——证据写面移交 compose 里 `ONTOLOGY_EVOLUTION_DATABASE_URL` 指向的 `demo_evolution`，发布变更只剩服务端乐观锁路径。迁移 `0014_iteration6_frozen_projection.sql` 建立 `frozen` 冻结业务投影：合同与编制事实按发布锚点声明的每个 `data_snapshot` 各冻结一份（随 bootstrap 物化），`evolution-replay` 的两侧业务读取钉在候选声明的只读快照上——事后改活表改写不了已声明快照的证据，快照未冻结即拒出证据。
+迭代 6 把"证据 → 判定 → 放量"收成两本分离的账：`evolution` schema 存**证据账本**（GEPA 候选池与谱系、ACE 增量、配对复验报告、参考轨迹对齐、门控运行），`versioncenter` schema 存**运行时权重**（发布状态机 + 决策/审计）。数据全部来自版本化种子 `docker/seed/evolution-v1.json`（`evo-v3`），随 `migrate` 的一次 `bootstrap` 装载——`evo-v2` 为盲测与安全配对报告补齐 `eval_batch_id` 与 `aggregate.item_count`，聚合值因此可回溯到一次真实批次而不是孤立数字；`evo-v3` 再为每条门控运行登记报告内容指纹（`measured.report_digests`），发布绑定从此拒绝"同 ID 换了内容"的旧放行。迁移 `0011_iteration6_evolution_release.sql` 新增 HTTP 身份 `demo_release`——它对 `evolution` 只有 SELECT、对 `versioncenter` 只能走"修订号乐观锁 + Idempotency-Key"的合法写路径；迁移 `0012_iteration6_release_grants.sql` 进一步收紧：发布行只允许 SELECT+UPDATE（增删行不是 API 身份的动作），决策与审计只允许追加（无 UPDATE/DELETE），未来新建的 `versioncenter` 表也默认不授予写权限——API 与只读身份在数据库层就无法自改证据、账本或审计。迁移 `0013_iteration6_db_identities.sql` 把运行/API 身份 `demo_app` 对 `evolution`、`versioncenter` 同样收口为只读——证据写面只剩 `demo_evolution`，发布变更只剩服务端乐观锁路径。迁移 `0014_iteration6_frozen_projection.sql` 建立 `frozen` 冻结业务投影：合同与编制事实按发布锚点声明的每个 `data_snapshot` 各冻结一份，`evolution-replay` 的两侧业务读取钉在候选声明的只读快照上——事后改活表改写不了已声明快照的证据，快照未冻结即拒出证据。迁移 `0015_iteration6_frozen_manifest.sql` 给冻结面补上登记簿 `frozen.snapshot_manifest`（每个 快照×投影表 一行内容指纹与行数），引导自此是 **freeze-once**：已登记的快照 ID 不会被常规引导按活表新值重写，活表继续演化只在回执里进 `drift`；绕过引导直改冻结行按指纹进 `conflicts` 且不自愈；只有"登记过但投影行丢失"允许引导角色受控重冻（`refrozen`）。要发布新的预期读数，走发布包锚点**显式登记**新的 `data_snapshot`，由下一次引导首冻——同 ID 的证据不随重启、重导入漂移。
 
 三个新角色沿用既有 Demo Bearer 体系：L1/L2 签批走 `governance_approver`、L3 必须 `authoritative_owner`、放量只认新发的 `release_manager`；`security_reviewer` 有否决权（含灰度中回退）但没有放行权。租户归属由服务端按角色映射指派，调用方自报的租户字段一律不参与判定：不属于发布租户（如 `tenant_b_operator`）的请求在读账本之前就得 `403`，既不泄露资源存在，也拿不到任何投影内容。
 
@@ -260,12 +260,17 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(docker comp
 P=ontology-d06-backend
 DEMO_PORT=19772 DEMO_MCP_PORT=19872 DEMO_LANGFUSE_PORT=19972 \
   docker compose -p $P up --build -d --wait
-docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-verify                 # 种子证据可复算，"ok": true
-docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-replay --candidate C_evo6_missing_blind   # 真实重跑：发布级配对报告 + 预测核对 + τ* 对齐
-docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-gate --candidate C_evo6_ops_recall        # 门控重算（--write 才落账）
+docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-verify                 # 种子证据可复算，"ok": true（只读面，在线身份即可跑）
+docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-gate --candidate C_evo6_ops_recall        # 只读门控重算，同样在 api 里跑
+docker compose -p $P run --rm -T --no-deps evolution-writer .venv/bin/ontology-rsi \
+  evolution-replay --candidate C_evo6_missing_blind                                       # 真实重跑：发布级配对报告 + 预测核对 + τ* 对齐（写侧）
+docker compose -p $P run --rm -T --no-deps evolution-writer .venv/bin/ontology-rsi \
+  evolution-gate --candidate C_evo6_ops_recall --write                                    # 门控落账并推进候选状态机（写侧）
 docker compose -p $P exec -T api .venv/bin/python -m unittest tests.test_evolution_release -v
 docker compose -p $P exec -T api .venv/bin/ontology-rsi selfcheck                        # evolution_release 段 ok: true
 ```
+
+离线写侧的凭据边界是部署事实而不是应用自觉：`runtime.Settings` 里 `evolution_database_url` **没有代码内默认值**，只有 compose 显式注入 `ONTOLOGY_EVOLUTION_DATABASE_URL` 的进程才拿得到 `demo_evolution`——即 `migrate`（bootstrap 链要发布经验条目）、`experience-funnel` 与 profile 隔离的一次性服务 `evolution-writer`。常驻 `api` 不再持有这条串，`make_ledger(writer=True)` 与 `make_store(writer=True)` 在缺凭据时直接给出点名变量的错误，而不是回退到页面身份或悄悄落文件；因此在 api 里 `evolution-replay`、`evolution-gate --write` 会以可读的引导信息失败，只读的 `evolution-gate`/`evolution-verify`/审批与灰度仍照常工作。`eval-verify` 的身份探针同步改成目录回退：DSN 在进程里就直连执行语句，不在就经 `has_table_privilege` 读同一套授权事实，判定值仍保持 `READABLE`/`DENIED …` 前缀。
 
 HTTP 面与工作台同源同凭证（契约细节在 [docs/architecture.md](docs/architecture.md) 演化证据面与版本中心一节）：`GET /api/evolution/candidates[/{id}]` 只读投影候选的 `pareto/prediction/actual/gates/report_ids/release_bundle_id`——未运行的格位返回 `null` 并带状态说明，盲测报告只有聚合值，题干、标签与答案在响应结构里没有落点；`GET /api/releases[/{id}]` 返回服务端按角色算出的 `allowed_actions` 与 `evidence` 投影——门控证据与发布行不同源时投影为 `blocked` 并列出原因，`allowed_actions` 同步抑制 `approve`，两处判断共用同一个纯函数模块而不是各算各的；`POST /api/releases/{id}/decision` 与 `.../rollout` 必须携带 `Idempotency-Key`：不带 `422`、伪造凭据 `401`、角色或租户不匹配 `403`、不可见发布 `404`、陈旧 `expected_revision`、同键换体或**证据失效** `409`、同键被另一签名身份重放 `403`。批准与放量上调在提交前按同一候选重验当前活跃基线下的门控判定、配对报告与发布包锚点，证据缺失/过期/被拒即拒绝写入；下调与回退不受此门阻拦，逃生通道始终可用。
 
@@ -326,7 +331,7 @@ DEMO_PORT=18872 DEMO_MCP_PORT=18972 DEMO_LANGFUSE_PORT=19072 \
 | [docs/roadmap.md](docs/roadmap.md) | 需求映射、AgentScope 正式版策略、Demo 资产、容器与迭代验收 |
 | [docs/architecture.md](docs/architecture.md) | 执行面、进化面、前端和数据库接口，含运行接口的事件次序与失败行为 |
 | [compose.yaml](compose.yaml) | 工作台、API、数据库、迁移任务与观测 profile |
-| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`，迭代 6 起含 `0011_iteration6_evolution_release.sql`、`0012_iteration6_release_grants.sql`、`0013_iteration6_db_identities.sql` 与 `0014_iteration6_frozen_projection.sql`） |
+| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`，迭代 6 起含 `0011_iteration6_evolution_release.sql`、`0012_iteration6_release_grants.sql`、`0013_iteration6_db_identities.sql`、`0014_iteration6_frozen_projection.sql` 与 `0015_iteration6_frozen_manifest.sql`） |
 | [docker/seed/demo-v1.json](docker/seed/demo-v1.json) | `demo-v1` 题库、发布包与只读业务快照 |
 | [docker/seed/ontology-v1.json](docker/seed/ontology-v1.json) | `onto-v1` 本体资产：双时态概念、映射、规则、证据、守卫样本与确定性扩展 |
 | [docker/seed/harness-v1.json](docker/seed/harness-v1.json) | `harness-v1` 内核锚点：角色作用域（含 `experience_scopes`）、迭代 5 题目与脚本、强制口径与业务事实 |

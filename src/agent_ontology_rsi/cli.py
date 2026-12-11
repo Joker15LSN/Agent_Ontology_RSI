@@ -421,7 +421,7 @@ def _active_baseline(settings: Settings) -> dict[str, Any] | None:
 
 
 def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
-    """迭代 6 离线命令面：写侧身份与库层权限由 0011 迁移约束，这里只走状态机校验。"""
+    """迭代 6 离线命令面：写侧凭据只在写命令时申请，库层权限由 0011/0013 迁移约束。"""
     from .evolution_center import bootstrap as evolution_plane
     from .evolution_center.contracts import EvolutionFailure
     from .evolution_center.gate import DeterministicReleaseGate, GateInputs, thresholds_from_document
@@ -445,7 +445,9 @@ def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
         return _echo(report, exit_code=0 if report["ok"] else 2)
 
     try:
-        ledger = make_ledger(settings, writer=True)
+        # 只有真正落账的命令才申请离线写凭据（T06 三轮阻塞 2）：只读门控从在线身份也能跑，
+        # 写命令则在缺少 ONTOLOGY_EVOLUTION_DATABASE_URL 时由 make_ledger 显式拒绝。
+        ledger = make_ledger(settings, writer=args.command == "evolution-replay" or bool(args.write))
         seed = load_evolution_seed(settings)
         if args.command == "evolution-replay":
             result = _run(replay_candidate(settings, ledger, seed, args.candidate, questions=args.questions))

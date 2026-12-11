@@ -402,11 +402,12 @@ class PostgresEvolutionLedger:
 def make_ledger(settings: Settings, *, writer: bool = False) -> Any:
     """组合根：Compose 里读面用 demo_release 只读身份、写面用离线演化身份；否则回退内存种子。
 
-    写侧 DSN 是 ``evolution_database_url``（demo_evolution——0013 起对 ``evolution`` 有
-    DML）；正常运行/API 的 ``database_url``（demo_app）已被回收为只读，拿它写证据账本
-    会在数据库层直接 42501。``release_database_url`` 只有 SELECT，Python 的 writer
-    标志只是第二道锁。GEPA 池文档随镜像里的版本化种子进入两个适配器，前沿在读侧现算，
-    账本不复制一份可能漂移的池。
+    写侧 DSN 只有 ``evolution_database_url``（demo_evolution——0013 起对 ``evolution`` 有
+    DML），且该凭据刻意不经 env 注入就拿不到（T06 三轮阻塞 2）：在线 API 的身份即使被
+    要求跑离线写命令，也会在这里显式拒绝，而不是回退到 ``database_url``（demo_app 对证据
+    账本只读，写会在数据库层直接 42501）。``release_database_url`` 只有 SELECT，Python 的
+    writer 标志只是第二道锁。GEPA 池文档随镜像里的版本化种子进入两个适配器，前沿在读侧
+    现算，账本不复制一份可能漂移的池。
     """
     pool: list[dict[str, Any]] = []
     seed: SeedDocument | None = None
@@ -414,7 +415,15 @@ def make_ledger(settings: Settings, *, writer: bool = False) -> Any:
         seed = load_evolution_seed(settings)
         pool = seed.pool
     if settings.store_backend == "postgres" and settings.release_database_url:
-        dsn = (settings.evolution_database_url or settings.database_url) if writer else settings.release_database_url
+        if writer:
+            if not settings.evolution_database_url:
+                raise EvolutionLedgerUnavailable(
+                    "离线演化写侧需要 ONTOLOGY_EVOLUTION_DATABASE_URL（demo_evolution）："
+                    "运行/API 身份不持有证据写凭据，请在 evolution-writer 一次性服务里执行本命令。",
+                )
+            dsn = settings.evolution_database_url
+        else:
+            dsn = settings.release_database_url
         return PostgresEvolutionLedger(dsn, pool=pool, writer=writer)
     if seed is None:
         raise EvolutionLedgerUnavailable(f"演化种子文件缺失: {settings.evolution_seed_file}")

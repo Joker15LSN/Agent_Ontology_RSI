@@ -8,7 +8,11 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import unittest
+from dataclasses import replace
+from unittest import mock
 
 from agent_ontology_rsi.evolution_center.alignment import align_trajectory
 from agent_ontology_rsi.evolution_center.contracts import (
@@ -1040,6 +1044,227 @@ class ReplayMatrixShapeTests(unittest.TestCase):
         after = ledger.candidate("C_evo6_missing_blind")["report_ids"]
         self.assertEqual(len(after), before + 1)
         self.assertIn("rep_live_C_evo6_missing_blind_candidate_release", after)
+
+
+class _StubRows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[Any]:
+        return list(self._rows)
+
+
+class _FrozenStub:
+    """按 (快照, 投影表) 回放指纹读数，并按序记下每一条落到库上的写语句。"""
+
+    def __init__(self, *, snapshots: list[str], frozen=None, manifest=None, live=None) -> None:
+        self.snapshots = snapshots
+        self.frozen = dict(frozen or {})
+        self.manifest = dict(manifest or {})
+        self.live = dict(live or {})
+        self.writes: list[str] = []
+
+    def execute(self, sql: str, params: Any = None) -> _StubRows:
+        text = " ".join(sql.split())
+        if text.startswith("SELECT DISTINCT data_snapshot"):
+            return _StubRows([{"data_snapshot": item} for item in self.snapshots])
+        if text.startswith("SELECT content_digest FROM frozen.snapshot_manifest"):
+            digest = self.manifest.get((params["snapshot"], params["table"]))
+            return _StubRows([{"content_digest": digest}] if digest is not None else [])
+        if text.startswith("SELECT coalesce(md5"):
+            table = re.search(r"FROM ([\w.]+) t", text).group(1)
+            if "WHERE data_snapshot" in text:
+                digest, total = self.frozen.get((params["snapshot"], table), ("", 0))
+            else:
+                digest, total = self.live.get(table, ("", 0))
+            return _StubRows([{"digest": digest, "total": total}])
+        match = re.match(r"DELETE FROM ([\w.]+) WHERE data_snapshot", text)
+        if match:
+            self.writes.append(text)
+            self.frozen.pop((params["snapshot"], match.group(1)), None)
+            return _StubRows([])
+        match = re.match(r"INSERT INTO ([\w.]+) SELECT .* FROM ([\w.]+) s", text)
+        if match:
+            self.writes.append(text)
+            self.frozen[(params["snapshot"], match.group(1))] = self.live.get(match.group(2), ("", 0))
+            return _StubRows([])
+        if text.startswith("INSERT INTO frozen.snapshot_manifest"):
+            self.writes.append(text)
+            self.manifest[(params["snapshot"], params["table"])] = params["digest"]
+            return _StubRows([])
+        raise AssertionError(f"unexpected statement: {text[:90]}")
+
+
+CONTRACTS = "frozen.demo_contract"
+HEADCOUNT = "frozen.headcount_fact"
+SEALED = {
+    ("D_iter5", CONTRACTS): ("c-2450", 9),
+    ("D_iter5", HEADCOUNT): ("h-sealed", 8),
+}
+REGISTERED = {("D_iter5", CONTRACTS): "c-2450", ("D_iter5", HEADCOUNT): "h-sealed"}
+LIVE = {"app.demo_contract": ("c-2450", 9), "harness.headcount_fact": ("h-sealed", 8)}
+
+
+class FrozenSnapshotLifecycleTests(unittest.TestCase):
+    """T06 三轮阻塞 1：同 ID 只读冻结快照随常规引导不可变，新预期靠显式登记新快照。"""
+
+    def setUp(self):
+        from agent_ontology_rsi.evolution_center.bootstrap import FROZEN_TABLES
+
+        self.tables = dict(FROZEN_TABLES)
+
+    def test_action_matrix(self):
+        from agent_ontology_rsi.evolution_center.bootstrap import _frozen_action
+
+        keep = {"manifest_digest": "x", "frozen_digest": "x", "frozen_count": 9, "live_digest": "x"}
+        self.assertEqual(_frozen_action(keep), ("keep", []))
+        drifted = dict(keep, live_digest="y")
+        self.assertEqual(_frozen_action(drifted), ("keep", ["drift"]))
+        tampered = dict(keep, frozen_digest="z", live_digest="z")
+        self.assertEqual(_frozen_action(tampered), ("keep", ["conflict"]))
+        # 冻结行被直改而活表已走远：两条附记同时出现，仍不触发改写。
+        self.assertEqual(_frozen_action(dict(keep, frozen_digest="z")), ("keep", ["conflict", "drift"]))
+        self.assertEqual(_frozen_action(dict(keep, frozen_digest="", frozen_count=0)), ("refreeze", []))
+        self.assertEqual(_frozen_action(dict(keep, manifest_digest=None, frozen_digest="", frozen_count=0)), ("freeze", []))
+        self.assertEqual(_frozen_action(dict(keep, manifest_digest=None)), ("adopt", []))
+
+    def _stats(self, stub: _FrozenStub) -> dict[str, Any]:
+        from agent_ontology_rsi.evolution_center.bootstrap import _materialize_frozen
+
+        return _materialize_frozen(stub)
+
+    def test_registered_snapshot_is_never_rewritten_even_when_live_drifts(self):
+        stub = _FrozenStub(
+            snapshots=["D_iter5"], frozen=SEALED, manifest=REGISTERED,
+            live={"app.demo_contract": ("c-2500", 9), "harness.headcount_fact": ("h-sealed", 8)},
+        )
+        stats = self._stats(stub)
+        self.assertEqual((stats["kept"], stats["materialized"], stats["refrozen"]), (2, 0, 0))
+        self.assertEqual((stats["conflicts"], stats["drift"]), (0, 1))
+        # 三轮复现的缺陷正是这里：常规引导把同 ID 投影整段重写成活表新值。
+        self.assertEqual(stub.writes, [])
+
+    def test_tampered_frozen_rows_report_conflict_without_self_heal(self):
+        stub = _FrozenStub(
+            snapshots=["D_iter5"],
+            frozen={("D_iter5", CONTRACTS): ("c-tampered", 9), ("D_iter5", HEADCOUNT): ("h-sealed", 8)},
+            manifest=REGISTERED, live=LIVE,
+        )
+        stats = self._stats(stub)
+        self.assertEqual(stats["conflicts"], 1)
+        self.assertIn("D_iter5/frozen.demo_contract", stats["conflict_detail"])
+        self.assertEqual(stats["drift"], 1)  # 篡改后的投影与活表也对不上：两条附记并存，仍不触发改写
+        self.assertEqual(stub.writes, [])  # 不自愈：留指纹差给审计，引导不改写
+
+    def test_lost_projection_is_refrozen_once_then_kept(self):
+        stub = _FrozenStub(snapshots=["D_iter5"], frozen={}, manifest=REGISTERED, live=LIVE)
+        stats = self._stats(stub)
+        self.assertEqual((stats["refrozen"], stats["materialized"], stats["kept"]), (2, 0, 0))
+        self.assertTrue(any("DELETE FROM frozen.demo_contract" in w for w in stub.writes))
+        refrozen_writes = len(stub.writes)
+        again = self._stats(stub)
+        self.assertEqual((again["kept"], again["refrozen"], again["materialized"]), (2, 0, 0))
+        self.assertEqual(len(stub.writes), refrozen_writes)  # 重冻一次即收敛
+
+    def test_empty_volume_freezes_and_registers_fingerprints(self):
+        stub = _FrozenStub(snapshots=["D_iter5"], live=LIVE)
+        stats = self._stats(stub)
+        self.assertEqual(stats["materialized"], 2)
+        self.assertEqual(set(stub.manifest), {("D_iter5", CONTRACTS), ("D_iter5", HEADCOUNT)})
+        self.assertEqual(stub.frozen[("D_iter5", CONTRACTS)], ("c-2450", 9))
+
+    def test_rows_without_manifest_are_adopted_not_rewritten(self):
+        stub = _FrozenStub(snapshots=["D_iter5"], frozen=SEALED, live=LIVE)
+        stats = self._stats(stub)
+        self.assertEqual((stats["kept"], stats["materialized"], stats["refrozen"]), (0, 0, 0))
+        self.assertEqual(stub.frozen[("D_iter5", CONTRACTS)], ("c-2450", 9))
+        self.assertFalse([w for w in stub.writes if w.startswith(("DELETE FROM frozen", "INSERT INTO frozen.demo", "INSERT INTO frozen.headcount"))])
+
+    def test_new_snapshot_id_freezes_without_touching_the_old_one(self):
+        stub = _FrozenStub(
+            snapshots=["D_iter5", "D_iter9"], frozen=SEALED, manifest=REGISTERED,
+            live={"app.demo_contract": ("c-2500", 9), "harness.headcount_fact": ("h-sealed", 8)},
+        )
+        stats = self._stats(stub)
+        self.assertEqual(stats["materialized"], 2)  # 只有新登记的快照会被首冻
+        self.assertEqual(stats["kept"], 2)
+        self.assertEqual(set(stub.frozen), {("D_iter5", CONTRACTS), ("D_iter5", HEADCOUNT), ("D_iter9", CONTRACTS), ("D_iter9", HEADCOUNT)})
+        self.assertEqual(stub.frozen[("D_iter5", CONTRACTS)], ("c-2450", 9))
+        self.assertFalse([w for w in stub.writes if "%(snapshot)s = 'D_iter5'" in w or ("D_iter5" in w and w.startswith("DELETE"))])
+
+
+class OfflineWriterCredentialTests(unittest.TestCase):
+    """T06 三轮阻塞 2：离线演化写凭据只经 env 注入一次性进程，在线身份造不出这条连接。"""
+
+    def _settings(self, **overrides: Any) -> Settings:
+        base = replace(
+            Settings.from_env(),
+            database_url="postgresql://demo_app:demo_app@db:5432/ontology_demo",
+            app_database_url="postgresql://demo_app:demo_app@db:5432/ontology_demo",
+            store_backend="postgres",
+            release_database_url="postgresql://demo_release:demo_release@db:5432/ontology_demo",
+            evolution_database_url="",
+        )
+        return replace(base, **overrides)
+
+    def test_env_only_credential_with_no_code_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(Settings.from_env().evolution_database_url, "")
+        with mock.patch.dict(os.environ, {"ONTOLOGY_EVOLUTION_DATABASE_URL": "postgresql://demo_evolution:e@db:5432/ontology_demo"}, clear=True):
+            self.assertIn("demo_evolution", Settings.from_env().evolution_database_url)
+
+    def test_writer_ledger_refuses_without_the_offline_dsn(self):
+        from agent_ontology_rsi.evolution_center.ledger import make_ledger
+
+        with self.assertRaises(EvolutionLedgerUnavailable) as ctx:
+            make_ledger(self._settings(), writer=True)
+        self.assertIn("ONTOLOGY_EVOLUTION_DATABASE_URL", str(ctx.exception))
+
+    def test_writer_ledger_uses_the_offline_dsn_and_reader_uses_release(self):
+        from agent_ontology_rsi.evolution_center.ledger import PostgresEvolutionLedger, make_ledger
+
+        offline = self._settings(evolution_database_url="postgresql://demo_evolution:e@db:5432/ontology_demo")
+        self.assertEqual(make_ledger(offline, writer=True).dsn, "postgresql://demo_evolution:e@db:5432/ontology_demo")
+        reader = make_ledger(self._settings(), writer=False)
+        self.assertIsInstance(reader, PostgresEvolutionLedger)
+        self.assertFalse(reader.writer)
+        self.assertEqual(reader.dsn, "postgresql://demo_release:demo_release@db:5432/ontology_demo")
+
+    def test_experience_writer_does_not_fall_back_to_files_under_postgres(self):
+        from agent_ontology_rsi.experience_center.repository import ExperienceStoreUnavailable, make_store
+
+        with self.assertRaises(ExperienceStoreUnavailable):
+            make_store(self._settings(), writer=True)
+        self.assertEqual(make_store(self._settings())._dsn, "postgresql://demo_app:demo_app@db:5432/ontology_demo")
+
+    def test_catalog_probe_reads_privileges_by_relation_oid(self):
+        """目录回退必须走 OID 重载：按名字解析 regclass 会卡在调用方的 schema USAGE 上。"""
+        from agent_ontology_rsi.evaluation.ledger import _catalog_probes
+
+        seen: list[Any] = []
+
+        class Res:
+            def __init__(self, value: bool) -> None:
+                self._value = value
+
+            def fetchone(self) -> tuple[bool]:
+                return (self._value,)
+
+        class Conn:
+            def execute(self, sql: str, params: Any = None) -> Res:
+                seen.append((" ".join(sql.split()), params))
+                return Res(params["privilege"] == "SELECT" and params["name"] == "eval_metric_baseline")
+
+        probes = _catalog_probes(Conn(), "demo_evolution")
+        self.assertTrue(seen)
+        self.assertTrue(all("c.oid" in sql and "pg_class" in sql for sql, _ in seen))
+        self.assertEqual(probes["app.eval_metric_baseline"], "READABLE")
+        self.assertTrue(str(probes["app.evaluation_run"]).startswith("DENIED"), probes["app.evaluation_run"])
+        self.assertTrue(str(probes["update_run_status"]).startswith("DENIED"), probes["update_run_status"])
+        self.assertTrue(str(probes["rewrite_eval_freeze_window"]).startswith("DENIED"), probes["rewrite_eval_freeze_window"])
 
 
 if __name__ == "__main__":
