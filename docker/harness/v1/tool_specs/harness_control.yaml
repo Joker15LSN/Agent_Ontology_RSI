@@ -1,0 +1,20 @@
+component: tool_selection
+version: toolspec-v1
+group: harness_control
+# 计划与组队工具会改写 agent state，因此内核固定它们不可并发（execution.yaml 的 concurrency 同向约束）。
+tools:
+  create_plan:
+    description: 创建本次会话的执行计划。
+    is_read_only: false
+    state_injected: true
+    concurrency_safe: false
+  revise_plan:
+    description: 修订已有执行计划并记录修订原因。
+    is_read_only: false
+    state_injected: true
+    concurrency_safe: false
+  spawn_member:
+    description: 为本次复盘组建一个复核子 Agent（继承父权限，可再收窄）。
+    is_read_only: false
+    state_injected: true
+    concurrency_safe: false

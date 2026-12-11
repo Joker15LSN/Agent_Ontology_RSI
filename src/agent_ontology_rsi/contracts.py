@@ -47,10 +47,21 @@ class SemanticEventName(StrEnum):
     RULE_VIOLATION = "evaluation.rule_violation"
 
 
+# 迭代 5 的内核事件。规格 §5.1 的八个名称是冻结的评测覆盖面，评测与工作台仍只按那八个
+# 计数；内核事件是固定内核自身留下的证据，单独成枚举，因此不会改写评测的覆盖分母。
+class KernelEventName(StrEnum):
+    ANSWER_BLOCKED = "harness.answer_blocked"
+    ANSWER_VERIFIED = "harness.answer_verified"
+    PERMISSION_NARROWED = "harness.permission_narrowed"
+
+
+EventName = SemanticEventName | KernelEventName
+
+
 class SemanticEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: SemanticEventName
+    name: EventName
     payload: dict[str, JsonValue]
 
 
@@ -95,6 +106,19 @@ CORE_EVENT_FIELDS: dict[str, tuple[str, ...]] = {
         "check_id",
         "constraint_id",
         "auto_repaired",
+    ),
+    KernelEventName.ANSWER_BLOCKED.value: (
+        "check_id",
+        "constraint_id",
+        "violations",
+        "correction_round",
+    ),
+    KernelEventName.ANSWER_VERIFIED.value: ("check_id", "checks", "evidence", "correction_rounds"),
+    KernelEventName.PERMISSION_NARROWED.value: (
+        "member",
+        "policy_rule_id",
+        "denied_tools",
+        "parent_scope_hash",
     ),
 }
 
@@ -301,4 +325,10 @@ def envelope_from_bundle(bundle: dict[str, str | None]) -> dict[str, JsonValue]:
 
 
 def event_names() -> list[str]:
+    """The frozen §5.1 semantic events: the coverage denominator the evaluation uses."""
     return [name.value for name in SemanticEventName]
+
+
+def kernel_event_names() -> list[str]:
+    """Evidence the fixed kernel adds, outside the frozen §5.1 coverage set."""
+    return [name.value for name in KernelEventName]

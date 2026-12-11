@@ -41,6 +41,8 @@ from .evaluation.ledger import (
     RollingBatchUnavailable,
 )
 from .experience import corpus_path, read_experience
+from .experience_center.http import router as experience_router
+from .experience_center.repository import make_store as make_experience_store
 from .harness import RunHarness
 from .identity import Identity, authenticate
 from .online import generate_demo_trace
@@ -77,6 +79,8 @@ async def lifespan(app: FastAPI):
     app.state.evaluation = AppEvaluationLedger(settings=settings)
     # 迭代 3：本体读取走独立只读身份；构造不连库，因此 D01/D02 的入口不受本体可用性影响。
     app.state.ontology = make_reader(settings)
+    # 迭代 5：经验浏览同样只给读身份，写入口径只存在于离线命令里（构造同样不连库）。
+    app.state.experience = make_experience_store(settings)
     try:
         yield
     finally:
@@ -88,6 +92,8 @@ app = FastAPI(title="Agent Ontology RSI Demo", lifespan=lifespan)
 app.include_router(ontology_router)
 # 迭代 4 治理面同样同源：/api/governance 复用服务端签发的 Demo Bearer。
 app.include_router(governance_router)
+# 迭代 5 经验浏览面：同源同凭证，只读，授权与脱敏都在服务端（见 experience_center/http.py）。
+app.include_router(experience_router)
 
 
 def _store(request: Request) -> RuntimeData:
@@ -222,15 +228,28 @@ async def run(request: Request, payload: RunRequest) -> Any:
         raise HTTPException(status_code=404, detail=f"unknown question {payload.question_id!r}")
 
     harness: RunHarness = request.app.state.harness
+    # 迭代 5：运行身份只来自服务端验签。不带令牌时是 Demo 操作员（服务端默认，不是调用方
+    # 可声明的角色）；带令牌就必须验得过，伪造的令牌不会退化成默认作用域。
+    identity = _run_identity(request)
 
     async def frames() -> AsyncIterator[str]:
         try:
-            async for frame in harness.stream(question.id):
+            async for frame in harness.stream(question.id, identity=identity):
                 yield _sse(frame)
         except Exception as error:  # the stream already started: report, never raise
             yield _sse(RunFrame(name="run_error", data={"message": f"{type(error).__name__}: {error}"}))
 
     return StreamingResponse(frames(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def _run_identity(request: Request) -> Identity | None:
+    header = request.headers.get("Authorization")
+    if not header:
+        return None
+    identity = authenticate(request.app.state.settings, header)
+    if identity is None:
+        raise HTTPException(status_code=401, detail="缺少有效 bearer token")
+    return identity
 
 
 @app.get("/api/traces/{trace_id}")

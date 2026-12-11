@@ -28,6 +28,7 @@ server = [
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pyyaml" },
     { name = "uvicorn" },
 ]
 
@@ -40,6 +41,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'server'", specifier = ">=3.2,<4" },
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pyshacl", marker = "extra == 'governance'", specifier = ">=0.27,<0.35" },
+    { name = "pyyaml", marker = "extra == 'server'", specifier = ">=6,<7" },
     { name = "rdflib", marker = "extra == 'governance'", specifier = ">=7.1,<8" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.34,<1" },
 ]

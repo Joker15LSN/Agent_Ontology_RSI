@@ -1,0 +1,23 @@
+component: intent_routing
+version: routing-v1
+# 场景路由：把问题场景映射到已登记的提示词变体与领域 Skill。策略只能挑选清单内的资产，
+# 未登记的场景回退 default 变体；路由本身不新增工具、租户、业务域或数据范围（scope_delta 必须为空）。
+seam: MiddlewareBase.on_reply
+scope_delta: {}
+variants:
+  default: base
+  business: base
+  hr: caliber_guard
+  coverage: base
+  isolation: base
+  failure: base
+  caliber: caliber_guard
+  cross_domain: cross_domain
+  temporal: cross_domain
+skills_by_scenario:
+  business: [operation_360]
+  hr: [hr_360]
+  coverage: [operation_360]
+  caliber: [operation_360]
+  cross_domain: [operation_360, hr_360]
+  temporal: [operation_360, hr_360]

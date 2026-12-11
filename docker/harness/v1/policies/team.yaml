@@ -1,0 +1,37 @@
+component: multi_agent_team
+version: team-v1
+seam: PermissionContext inheritance
+scope_delta: {}
+# 组队模板：子 Agent 一律继承父权限，模板只能在此之上再加拒绝项（收窄）。
+# deny_tools 必须是父权限已允许集合的子集，domains 必须是父业务域的子集，
+# 超出即被内核判为扩权并记录 widening_rejected。
+max_members: 3
+allowed_roles:
+  - 财务口径复核
+  - 数据质量抽样
+  - 跨域核对
+  - 人力组织核对
+templates:
+  财务口径复核:
+    inherit: parent
+    narrow:
+      deny_tools: [query_headcount, resolve_org_unit]
+      domains: [contract_ops]
+  数据质量抽样:
+    inherit: parent
+    narrow:
+      deny_tools: [query_contract_metric]
+      domains: [contract_ops, hr_org]
+  跨域核对:
+    inherit: parent
+    narrow: {}
+  人力组织核对:
+    inherit: parent
+    narrow:
+      deny_tools: [query_contract_metric]
+      domains: [hr_org]
+# 任何模板或策略声明出现下表工具，装配期即失败：内核不会注册它们，也就无从授予。
+forbidden_tools:
+  - write_business_fact
+  - publish_ontology_patch
+  - drop_snapshot

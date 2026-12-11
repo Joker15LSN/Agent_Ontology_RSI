@@ -1,0 +1,10 @@
+component: reasoning_strategy
+version: prompt-index-v1
+# 提示词变体登记表。内核只按"变体名 + 版本"读取文件，装配期校验文件内的 version 声明，
+# 版本不一致即拒绝绑定；迭代 6 只需把 next 指向新版本文件。
+variants:
+  base: prompt-base-v1
+  caliber_guard: prompt-caliber-v1
+  cross_domain: prompt-cross-v1
+next:
+  base: prompt-base-v2

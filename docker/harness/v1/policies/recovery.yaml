@@ -1,0 +1,11 @@
+component: runtime_control
+version: recovery-v1
+seam: MiddlewareBase.on_model_call
+scope_delta: {}
+# 运行兜底：步数、模型调用数与耗时上限由策略给出，内核在超限处收敛并以 run_error 收口，
+# 避免脚本外因素把一次运行拖成无限循环。
+max_iters: 12
+model_call_budget: 12
+cost_ceiling_ms: 60000
+loop_guard:
+  repeat_window: 3

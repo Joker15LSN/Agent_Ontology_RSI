@@ -1,0 +1,14 @@
+component: context_engineering
+version: context-v1
+seam: MiddlewareBase.on_compress_context
+scope_delta: {}
+# 上下文压缩预算。硬规则置顶是内核不变量：压缩后必须仍能读出强制口径与约束标识，
+# 缺失时内核按 pinned_keys 回填，并记录回填次数（不是策略可关闭的开关）。
+trigger_ratio: 0.8
+reserve_ratio: 0.1
+pin_hard_rules: true
+pinned_keys:
+  - constraint_id
+  - mandatory_caliber
+  - release_bundle_id
+max_pin_blocks: 3

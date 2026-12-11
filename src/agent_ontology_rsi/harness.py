@@ -23,34 +23,39 @@ inside one task, while the HTTP consumer keeps yielding frames as they arrive.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, AsyncIterator
 
-from agentscope.agent import Agent
 from agentscope.event import TextBlockDeltaEvent
-from agentscope.message import Msg, ToolCallBlock, UserMsg
-from agentscope.middleware import MiddlewareBase, TracingMiddleware
-from agentscope.tool import ToolResponse, Toolkit
+from agentscope.message import Msg, UserMsg
 
-from .contracts import RunFrame, SemanticEventName, TrajectoryRecord
-from .demo_model import DemoModelFailure, ScriptedChatModel
-from .runtime import DEMO_VERSION, Settings
+from .contracts import RunFrame, TrajectoryRecord
+from .demo_model import DemoModelFailure
+from .identity import Identity
+from .kernel.assembly import AGENT_NAME, MODEL_MODE, GovernedRun, build_governed_run
+from .kernel.assets import HarnessAssets
+from .kernel.middlewares import CALIBER_CHECK_ID
+from .runtime import DEMO_VERSION, HARNESS_SEED_VERSION, Settings, load_versioned_document
 from .script import DemoScript, ScriptError
 from .store import QuestionRow, RuntimeData
 from .telemetry import Observability, new_trace_id
-from .tools import DemoTools, RunCollector
+from .tools import RunCollector
 
-MODEL_MODE = "scripted-demo"
-AGENT_NAME = "ontology-rsi-demo"
-# The §5.1 check identifier for the caliber guard; it moves with harness_version.
-CALIBER_CHECK_ID = "caliber-compliance-v1"
+__all__ = [
+    "AGENT_NAME",
+    "CALIBER_CHECK_ID",
+    "MODEL_MODE",
+    "RunHarness",
+    "RunOutcome",
+    "UnknownQuestion",
+    "load_harness_assets",
+]
 
-SYSTEM_PROMPT = """你是经营本体复盘助手（Demo）。
-严格按会话中给出的问题推进：先用 browse_terms 浏览术语，再用 resolve_semantics 取回权威映射与约束，
-然后只使用强制口径调用 query_contract_metric 取数，并使用 create_plan、revise_plan、spawn_member
-记录计划、修订与复核组队。所有结论必须来自工具返回的数值，不要臆测。"""
+# 迭代 5 起提示词、口径与权限都来自版本化资产（``kernel/assembly.py``）。这两个名称仍然
+# 从这里导出：评测回放面与工作台风扇共用同一个 §5.1 校验标识，它属于冻结契约。
 
 
 class UnknownQuestion(LookupError):
@@ -61,58 +66,15 @@ class UnknownQuestion(LookupError):
         self.question_id = question_id
 
 
-class RuleComplianceMiddleware(MiddlewareBase):
-    """Emit ``evaluation.rule_violation`` from the real tool result."""
-
-    def __init__(self, collector: RunCollector) -> None:
-        self._collector = collector
-
-    async def on_acting(self, agent: Agent, input_kwargs: dict, next_handler):
-        tool_call = input_kwargs.get("tool_call")
-        final: ToolResponse | None = None
-        async for chunk in next_handler(**input_kwargs):
-            if isinstance(chunk, ToolResponse):
-                final = chunk
-            else:
-                yield chunk
-        if final is not None:
-            self._evaluate(tool_call, final)
-            yield final
-
-    def _evaluate(self, tool_call: Any, response: ToolResponse) -> None:
-        metadata = response.metadata or _result_text(response)
-        if metadata.get("applied") is not False:
-            return
-        name = tool_call.name if isinstance(tool_call, ToolCallBlock) else str(tool_call or "")
-        call_id = tool_call.id if isinstance(tool_call, ToolCallBlock) else ""
-        repaired = metadata.get("repaired_amount_wan")
-        payload: dict[str, Any] = {
-            "check_id": CALIBER_CHECK_ID,
-            "constraint_id": str(metadata.get("constraint_id") or ""),
-            "tool": name,
-            "call_id": call_id,
-            "detail": str(metadata.get("violation_detail") or "非权威口径"),
-            "severity": "blocker",
-            "recovered": repaired is not None,
-            "auto_repaired": repaired is not None,
-        }
-        if repaired is not None:
-            payload["repaired_amount_wan"] = repaired
-            payload["repaired_contract_count"] = metadata.get("repaired_contract_count")
-        self._collector.record(SemanticEventName.RULE_VIOLATION, payload)
+@lru_cache(maxsize=4)
+def _assets(assets_dir: str, seed_file: str) -> HarnessAssets:
+    seed = load_versioned_document(Path(seed_file), "harness_seed_version", HARNESS_SEED_VERSION)
+    return HarnessAssets.load(assets_dir, seed=seed)
 
 
-def _result_text(response: ToolResponse) -> dict[str, Any]:
-    """Fallback to the tool result body when metadata did not survive."""
-    for block in response.content:
-        text = getattr(block, "text", "")
-        try:
-            parsed = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return {}
+def load_harness_assets(settings: Settings) -> HarnessAssets:
+    """The versioned asset set one process executes against, read once."""
+    return _assets(str(settings.harness_assets_dir), str(settings.harness_seed_file))
 
 
 @dataclass
@@ -122,6 +84,7 @@ class RunOutcome:
     answer: str = ""
     error: str | None = None
     duration_ms: int = 0
+    verification: dict[str, Any] | None = None
 
 
 @dataclass
@@ -131,8 +94,15 @@ class RunHarness:
     settings: Settings
     store: RuntimeData
     observability: Observability
+    assets: HarnessAssets | None = None
 
-    async def stream(self, question_id: str) -> AsyncIterator[RunFrame]:
+    async def stream(
+        self,
+        question_id: str,
+        *,
+        identity: Identity | None = None,
+        outcome: RunOutcome | None = None,
+    ) -> AsyncIterator[RunFrame]:
         row = self.store.question(question_id)
         if row is None:
             raise UnknownQuestion(question_id)
@@ -143,9 +113,9 @@ class RunHarness:
 
         collector = RunCollector()
         queue: asyncio.Queue[RunFrame | None] = asyncio.Queue()
-        outcome = RunOutcome()
+        outcome = outcome or RunOutcome()
         worker = asyncio.create_task(
-            self._execute(row, trace_id, envelope, collector, queue, outcome),
+            self._execute(row, trace_id, envelope, collector, queue, outcome, identity),
         )
         try:
             while (frame := await queue.get()) is not None:
@@ -186,13 +156,15 @@ class RunHarness:
         collector: RunCollector,
         queue: asyncio.Queue[RunFrame | None],
         outcome: RunOutcome,
+        identity: Identity | None,
     ) -> None:
         started = time.perf_counter()
+        run: GovernedRun | None = None
         try:
             with self.observability.run_span(trace_id, envelope):
                 script = DemoScript.parse(row.script, scenario=row.scenario)
-                agent = self._build_agent(script, collector, envelope)
-                async for event in agent.reply_stream(
+                run = self._build_run(row, script, collector, envelope, identity)
+                async for event in run.agent.reply_stream(
                     UserMsg("user", row.prompt),
                     yield_final_msg=True,
                 ):
@@ -207,28 +179,30 @@ class RunHarness:
         except Exception as error:  # a broken run must still reach the stream
             outcome.error = f"{type(error).__name__}: {error}"
         finally:
+            if run is not None:
+                outcome.verification = run.account()
             self._drain(collector, queue)
             outcome.duration_ms = int((time.perf_counter() - started) * 1000)
             queue.put_nowait(None)
 
-    def _build_agent(
+    def _build_run(
         self,
+        row: QuestionRow,
         script: DemoScript,
         collector: RunCollector,
         envelope: dict[str, Any],
-    ) -> Agent:
-        tools = DemoTools(data=self.store, collector=collector, script=script)
-        toolkit = Toolkit(tools=tools.build())
-        return Agent(
-            name=AGENT_NAME,
-            system_prompt=SYSTEM_PROMPT,
-            model=ScriptedChatModel(
-                script,
-                pacing_ms=self.settings.frame_pacing_ms,
-                meta={key.removeprefix("enterprise."): value for key, value in envelope.items()},
-            ),
-            toolkit=toolkit,
-            middlewares=[TracingMiddleware(), RuleComplianceMiddleware(collector)],
+        identity: Identity | None,
+    ) -> GovernedRun:
+        """Assemble the governed agent: the kernel owns scope, tools, prompt and gate."""
+        return build_governed_run(
+            settings=self.settings,
+            assets=self.assets or load_harness_assets(self.settings),
+            store=self.store,
+            row=row,
+            script=script,
+            collector=collector,
+            envelope=envelope,
+            identity=identity,
         )
 
     @staticmethod
@@ -238,11 +212,14 @@ class RunHarness:
                 RunFrame(name="semantic_event", data={"name": name, "payload": payload}),
             )
 
-    async def collect(self, question_id: str) -> dict[str, Any]:
+    async def collect(self, question_id: str, *, identity: Identity | None = None) -> dict[str, Any]:
         """Run to completion and return the whole frame sequence (self-check path)."""
-        frames = [frame async for frame in self.stream(question_id)]
+        outcome = RunOutcome()
+        frames = [frame async for frame in self.stream(question_id, identity=identity, outcome=outcome)]
         return {
             "frames": [frame.model_dump() for frame in frames],
             "terminal": frames[-1].name if frames else None,
             "trace_id": frames[-1].data.get("trace_id") if frames else None,
+            "answer": outcome.answer,
+            "verification": outcome.verification,
         }
