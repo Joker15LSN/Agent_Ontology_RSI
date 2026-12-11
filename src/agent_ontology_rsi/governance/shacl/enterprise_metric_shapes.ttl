@@ -1,0 +1,29 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ent: <https://enterprise.internal/ontology#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# 权威业务指标的语义标准形状。Patch Validator 把候选版本变更子图在内存中映射为
+# 轻量 RDFLib 图后离线校验（零外部图库依赖）；与 validate.py 的确定性检查互为孪生，
+# 结果不一致时门控按更严的一侧报告。
+ent:BusinessMetricShape a sh:NodeShape ;
+    sh:targetClass ent:BusinessMetric ;
+    # 硬约束 1：任何权威业务指标必须至少绑定 1 条有效数据映射 (Mapping)
+    sh:property [
+        sh:path ent:mappedTo ;
+        sh:minCount 1 ;
+        sh:class ent:Mapping ;
+        sh:message "业务指标缺少可执行的数据映射 (Mapping)，禁止发布" ;
+    ] ;
+    # 硬约束 2：口径约束引用必须指向 Constraint 资产。演示数据并非每个指标都已挂
+    # 口径规则（那是迭代 4 治理工单要补齐的差距），故此处校验引用类型而非强制存在。
+    sh:property [
+        sh:path ent:governedBy ;
+        sh:class ent:Constraint ;
+        sh:message "业务指标的口径约束引用未指向有效 Constraint 资产" ;
+    ] ;
+    # 硬约束 3：双时态完整性校验，validAt 必填
+    sh:property [
+        sh:path ent:validAt ;
+        sh:minCount 1 ;
+        sh:datatype xsd:dateTime ;
+    ] .

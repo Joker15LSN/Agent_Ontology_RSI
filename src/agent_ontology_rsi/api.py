@@ -46,6 +46,7 @@ from .identity import Identity, authenticate
 from .online import generate_demo_trace
 from .ontology.http import make_reader
 from .ontology.http import router as ontology_router
+from .governance.http import router as governance_router
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
 from .telemetry import Observability
@@ -85,6 +86,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Agent Ontology RSI Demo", lifespan=lifespan)
 # 本体读取面与工作台同源同凭证：同一身份、同一服务端授权、同一版本锚点。
 app.include_router(ontology_router)
+# 迭代 4 治理面同样同源：/api/governance 复用服务端签发的 Demo Bearer。
+app.include_router(governance_router)
 
 
 def _store(request: Request) -> RuntimeData:

@@ -1,0 +1,39 @@
+{
+ "id": "iss:cli_smoke_alias",
+ "source": "manual",
+ "tier": "L1",
+ "domain": "operation_360",
+ "budget": 2,
+ "title": "示例：合同状态别名热修（governance-issue 入口演示）",
+ "reason": "演示 governance-issue 现场造单并驱动全状态机；L1 过闸自动发布，可再用 governance-rollback 退役。",
+ "evidence_refs": ["evid:traj_channel_alias_202612"],
+ "expected_improvements": [
+  {
+   "metric": "subgraph_f1",
+   "baseline": 0.4,
+   "target": 0.4,
+   "min_delta_pp": 0.0,
+   "note": "别名热修不应扰动子图质量"
+  }
+ ],
+ "proposals": [
+  [
+   {
+    "op": "ADD_ALIAS",
+    "concept_id": "term:attribute:contract_status",
+    "aliases": ["签约状态"],
+    "summary": "合同状态补口语别名"
+   },
+   {
+    "op": "ATTACH_EVIDENCE",
+    "evidence_id": "evid:traj_channel_alias_202612",
+    "target_ids": ["term:attribute:contract_status"],
+    "evidence_type": "verified_trajectory",
+    "title": "坐席话术轨迹",
+    "description": "会话中稳定出现「签约状态」措辞。",
+    "ttl_days": 90,
+    "summary": "附话术佐证"
+   }
+  ]
+ ]
+}

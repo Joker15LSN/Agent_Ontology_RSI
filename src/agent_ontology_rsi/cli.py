@@ -72,6 +72,41 @@ def main(argv: list[str] | None = None) -> int:
         help="Replay the guard cases, role isolation, RLS, pool-identity and token proofs.",
     )
     commands.add_parser(
+        "governance-bootstrap",
+        help="Register the versioned Demo issues and drive each through the candidate state machine.",
+    )
+    commands.add_parser(
+        "governance-verify",
+        help="Read back state-machine, DSL-coverage, probe, isolation and rollback-residue proofs from PostgreSQL.",
+    )
+    governance_issue = commands.add_parser(
+        "governance-issue",
+        help="Create and drive one issue from a JSON spec shaped like docker/seed/governance-v1.json issues.",
+    )
+    governance_issue.add_argument("spec", help="A UTF-8 JSON file or - for standard input.")
+    governance_probe = commands.add_parser(
+        "governance-probe",
+        help="Read-only semantic probe over a registered mapping (whitelisted columns, <=20 rows).",
+    )
+    governance_probe.add_argument("mapping_id")
+    governance_probe.add_argument(
+        "--filter",
+        default="",
+        help='Structured filter JSON, e.g. {"contract_status": {"in": ["SIGNED", "VOID"]}}.',
+    )
+    governance_probe.add_argument("--limit", type=int, default=20)
+    governance_probe.add_argument("--tenant", default="T_ACME")
+    governance_rollback = commands.add_parser(
+        "governance-rollback",
+        help="Roll back a published candidate issue (retire the whole candidate version).",
+    )
+    governance_rollback.add_argument("issue_id")
+    governance_rollback.add_argument("--actor", default="demo-ops")
+    governance_rollback.add_argument(
+        "--reason",
+        default="Manual rollback: candidate assets retired, the online read path is unchanged.",
+    )
+    commands.add_parser(
         "ontology-slices",
         help="Print the documented temporal slices, their answers and the expected diff.",
     )
@@ -161,6 +196,12 @@ def main(argv: list[str] | None = None) -> int:
     # 这样本体校验不会因工作台数据不可用而被连带拖垮。
     if args.command in {"ontology-bootstrap", "ontology-verify", "ontology-slices", "ontology-bench"}:
         return _ontology_command(args)
+
+    if args.command in {
+        "governance-bootstrap", "governance-verify",
+        "governance-issue", "governance-probe", "governance-rollback",
+    }:
+        return _governance_command(args)
 
     try:
         settings = Settings.from_env()
@@ -281,6 +322,10 @@ def _bootstrap(store: Any) -> int:
         from .ontology import verify as ontology_verify
 
         report["ontology"] = ontology_verify.bootstrap(settings)
+    if settings.governance_seed_file.exists():
+        from .governance import verify as governance_verify
+
+        report["governance"] = governance_verify.bootstrap(settings)
     return _echo(report)
 
 
@@ -314,6 +359,89 @@ def _ontology_command(args: argparse.Namespace) -> int:
             )
             passed = bool(report["passed"])
     except (RuntimeError, OSError, ValueError) as error:
+        return _echo({"error": str(error), "command": args.command}, exit_code=2)
+    return _echo(report, exit_code=0 if passed else 2)
+
+
+def _issue_view(record: Any) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "state": record.state,
+        "tier": record.tier,
+        "revision": record.revision,
+        "attempts": record.attempts,
+        "candidate_ver": record.candidate_ver,
+        "patch_ops": [op["op"] for op in record.patch],
+        "transitions": [t["state"] for t in record.transitions],
+        "impact": record.impact,
+        "evaluation": [{"level": r["level"], "passed": r["passed"], "summary": r["summary"]} for r in record.evaluation],
+        "approval": record.approval,
+    }
+
+
+def _governance_command(args: argparse.Namespace) -> int:
+    """治理面命令同样只需要连接串与种子，不触碰工作台存储。"""
+    from .governance.contracts import GovernanceFailure
+    from .governance import probe as probe_mod
+    from .governance.verify import bootstrap as governance_bootstrap
+
+    settings = Settings.from_env()
+    try:
+        if args.command == "governance-bootstrap":
+            report = governance_bootstrap(settings)
+            passed = bool(report["passed"])
+        elif args.command == "governance-verify":
+            from .governance.verify import verify as governance_verify
+
+            report = governance_verify(settings)
+            passed = bool(report["passed"])
+        else:
+            from .governance.engine import GovernanceEngine
+            from .governance.ledger import PostgresGovernanceLedger
+            from .ontology.http import make_reader
+
+            ledger = PostgresGovernanceLedger(
+                settings.governance_database_url, clock=lambda: clock_now(settings)
+            )
+            engine = GovernanceEngine(ledger=ledger, settings=settings, reader=make_reader(settings))
+            if args.command == "governance-issue":
+                raw = sys.stdin.read() if args.spec == "-" else Path(args.spec).read_text(encoding="utf-8")
+                spec = json.loads(raw)
+                issue_id = spec["id"]
+                if ledger.fetch(issue_id) is None:
+                    ledger.create_issue(
+                        id=issue_id,
+                        tenant_id=spec.get("tenant_id", "T_ACME"),
+                        business_domain=spec["domain"],
+                        title=spec["title"],
+                        reason=spec["reason"],
+                        source=spec.get("source", "manual"),
+                        governance_tier=spec.get("tier", "L1"),
+                        budget=spec.get("budget", 2),
+                        owner_binding=spec.get("owner_binding", ""),
+                        base_version=spec.get("base_version", "O_demo"),
+                        evidence_refs=spec.get("evidence_refs", []),
+                        expected_improvements=spec.get("expected_improvements", []),
+                    )
+                record = engine.drive_to_decision(issue_id, meta={"proposals": spec.get("proposals", [])})
+                report = _issue_view(record)
+                passed = record.state != "DETECTED"
+            elif args.command == "governance-probe":
+                registry = ledger.fixtures("probe_sources")
+                source = probe_mod.registration_for(registry, args.mapping_id)
+                report = probe_mod.verify_semantic_probe(
+                    settings.probe_database_url,
+                    source,
+                    tenant_id=args.tenant,
+                    sample_filter=json.loads(args.filter) if args.filter else None,
+                    limit=args.limit,
+                )
+                passed = True
+            else:
+                record = engine.rollback(args.issue_id, actor=args.actor, reason=args.reason)
+                report = _issue_view(record)
+                passed = record.state == "ROLLED_BACK"
+    except (RuntimeError, OSError, ValueError, json.JSONDecodeError, GovernanceFailure) as error:
         return _echo({"error": str(error), "command": args.command}, exit_code=2)
     return _echo(report, exit_code=0 if passed else 2)
 

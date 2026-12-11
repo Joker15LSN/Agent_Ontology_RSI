@@ -1,0 +1,590 @@
+"""治理面离线孪生自检：状态机、DSL 模式、授权矩阵、守卫语义、探针契约、评估数学与种子完整性。
+
+不依赖 PostgreSQL——真库侧同一批断言由 ``ontology-rsi governance-verify`` 负责；
+本文件守的是"规则只写一份"的那份规则本身。
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from agent_ontology_rsi.governance import patch as patch_mod
+from agent_ontology_rsi.governance import probe as probe_mod
+from agent_ontology_rsi.governance.contracts import (
+    LEGAL_TRANSITIONS,
+    PIPELINE_STAGES,
+    PATCH_OPS,
+    TERMINAL_STATES,
+    DecisionForbidden,
+    GovernanceGrant,
+    IllegalTransition,
+    InvalidPatch,
+    IssueRecord,
+    RevisionConflict,
+    allowed_actions,
+    may_decide,
+    may_read,
+    may_transition,
+    parse_patch,
+)
+from agent_ontology_rsi.governance.evaluation import l2_facts_report, verify_predictions
+from agent_ontology_rsi.governance.grants import GOVERNANCE_GRANTS
+from agent_ontology_rsi.governance.impact import analyze_impact
+from agent_ontology_rsi.governance.ledger import InMemoryGovernanceLedger
+from agent_ontology_rsi.identity import (
+    AUTHORITATIVE_OWNER,
+    GOVERNANCE_APPROVER,
+    OPERATOR,
+    SECURITY_REVIEWER,
+    TENANT_B_OPERATOR,
+)
+
+NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
+SEED_FILE = Path(__file__).resolve().parents[1] / "docker" / "seed" / "governance-v1.json"
+
+
+def issue(state: str, **overrides) -> IssueRecord:
+    fields = {
+        "id": "iss:test",
+        "tenant_id": "T_ACME",
+        "domain": "operation_360",
+        "title": "t",
+        "reason": "r",
+        "source": "manual",
+        "state": state,
+        "tier": "L2",
+        "revision": 0,
+        "updated_at": NOW,
+        "created_at": NOW,
+    }
+    return IssueRecord(**{**fields, **overrides})
+
+
+def term(term_id: str, *, track: str = "authoritative", kind: str = "business_metric", **extra) -> dict:
+    row = {
+        "tenant_id": "T_ACME",
+        "ontology_ver": "O_demo_cX",
+        "term_id": term_id,
+        "business_domain": "operation_360",
+        "name": term_id.split(":")[-1],
+        "aliases": [],
+        "entity_kind": kind,
+        "description": "",
+        "track": track,
+        "governance_tier": "L2_CONTROLLED" if track == "authoritative" else "L1_ADAPTIVE",
+        "owner_role": "",
+        "acl_tags": [],
+        "embedding": [0.01] * 384,
+        "properties": {},
+        "valid_from": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        "valid_to": None,
+        "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        "expired_at": None,
+    }
+    return {**row, **extra}
+
+
+def fresh_graph(**rows) -> patch_mod.CandidateGraph:
+    graph = patch_mod.CandidateGraph(
+        tenant_id="T_ACME", base_version="O_demo", candidate_ver="O_demo_cX"
+    )
+    graph.terms = rows.get("terms", [term("term:metric:a"), term("term:metric:b", track="adaptive")])
+    graph.relations = rows.get("relations", [])
+    graph.mappings = rows.get("mappings", [
+        {
+            "tenant_id": "T_ACME", "ontology_ver": "O_demo_cX", "mapping_id": "map:a",
+            "term_id": "term:metric:a", "business_domain": "operation_360", "source_type": "table",
+            "physical_ref": "probe_sources://ps_a", "aggregation_expr": "sum(x)", "join_paths": [],
+            "grain": "daily", "priority": 100, "title": "", "description": "",
+            "track": "authoritative", "evidence_ids": [], "acl_tags": [], "schema_profile": {},
+            "valid_from": datetime(2026, 1, 1, tzinfo=timezone.utc), "valid_to": None,
+            "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "expired_at": None,
+        }
+    ])
+    graph.constraints = rows.get("constraints", [
+        {
+            "tenant_id": "T_ACME", "ontology_ver": "O_demo_cX", "constraint_id": "rule:a",
+            "target_ids": ["term:metric:a"], "business_domain": "operation_360",
+            "natural_language_rule": "口径说明", "executable_predicate": "", "constraint_type": "metric_caliber",
+            "severity": "HARD_INVARIANT", "priority": 100, "title": "", "description": "",
+            "track": "authoritative", "evidence_ids": [], "acl_tags": [],
+            "valid_from": datetime(2026, 1, 1, tzinfo=timezone.utc), "valid_to": None,
+            "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "expired_at": None,
+        }
+    ])
+    graph.evidences = rows.get("evidences", [])
+    return graph
+
+
+def apply(ops, *, graph=None, tier="L2"):
+    return patch_mod.apply_patch(graph or fresh_graph(), parse_patch(ops), source_tier=tier, now=NOW)
+
+
+class StateMachineTests(unittest.TestCase):
+    def test_pipeline_chain_is_legal(self) -> None:
+        for current, nxt in zip(PIPELINE_STAGES, PIPELINE_STAGES[1:]):
+            self.assertTrue(may_transition(current, nxt), f"{current}->{nxt}")
+
+    def test_gate_forks_and_decision_edges(self) -> None:
+        self.assertTrue(may_transition("GATED", "PENDING_APPROVAL"))
+        self.assertTrue(may_transition("GATED", "PUBLISHED"))
+        self.assertTrue(may_transition("PENDING_APPROVAL", "PUBLISHED"))
+        self.assertTrue(may_transition("PENDING_APPROVAL", "REJECTED"))
+        self.assertTrue(may_transition("PUBLISHED", "ROLLED_BACK"))
+
+    def test_illegal_jumps_and_terminal_states(self) -> None:
+        self.assertFalse(may_transition("DETECTED", "GATED"))
+        self.assertFalse(may_transition("PATCH_PROPOSED", "IMPACT_ANALYZED"))
+        self.assertFalse(may_transition("PENDING_APPROVAL", "GAP_ANALYZED"))  # 重试只在校验/门控前
+        self.assertFalse(may_transition("REJECTED", "DETECTED"))
+        self.assertFalse(may_transition("ROLLED_BACK", "PUBLISHED"))
+        for state in ("REJECTED", "INCOMPLETE", "ROLLED_BACK"):
+            self.assertEqual(LEGAL_TRANSITIONS[state], ())
+
+    def test_all_transition_targets_are_known_states(self) -> None:
+        from agent_ontology_rsi.governance.contracts import ISSUE_STATES
+
+        for current, items in LEGAL_TRANSITIONS.items():
+            self.assertIn(current, ISSUE_STATES)
+            for item in items:
+                self.assertIn(item.to, ISSUE_STATES)
+
+    def test_pipeline_plus_decision_states_cover_the_state_enum(self) -> None:
+        from agent_ontology_rsi.governance.contracts import ISSUE_STATES
+
+        self.assertEqual(len(PIPELINE_STAGES), 7)
+        self.assertEqual(
+            set(PIPELINE_STAGES)
+            | {"PENDING_APPROVAL", "PUBLISHED", "REJECTED", "INCOMPLETE", "ROLLED_BACK"},
+            set(ISSUE_STATES),
+        )
+
+
+class DecisionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ledger = InMemoryGovernanceLedger(clock=lambda: NOW)
+        self.ledger.create_issue(
+            id="iss:x", tenant_id="T_ACME", business_domain="operation_360", title="t",
+            reason="r", source="manual", governance_tier="L2", budget=2, base_version="O_demo",
+            evidence_refs=["evid:x"], expected_improvements=[],
+        )
+        for state in ("EVIDENCE_COLLECTED", "GAP_ANALYZED", "PATCH_PROPOSED", "VALIDATED",
+                      "IMPACT_ANALYZED", "GATED", "PENDING_APPROVAL"):
+            self.ledger.transition("iss:x", to_state=state, actor="governance-engine", reason=state)
+
+    def _decide(self, role, decision="approve", revision=None, key="k1", reason="r"):
+        grant = GOVERNANCE_GRANTS[role]
+        return self.ledger.decide(
+            grant=grant, subject=f"demo-{role}", role=role, issue_id="iss:x",
+            decision=decision, reason=reason,
+            expected_revision=self.ledger.fetch("iss:x").revision if revision is None else revision,
+            idempotency_key=key,
+        )
+
+    def test_approver_can_decide_l2(self) -> None:
+        record = self._decide(GOVERNANCE_APPROVER)
+        self.assertEqual(record.state, "PUBLISHED")
+        self.assertEqual(record.approval["decision"], "approve")
+
+    def test_approver_forbidden_on_l3(self) -> None:
+        self.ledger.issues["iss:x"]["governance_tier"] = "L3"
+        self.ledger.issues["iss:x"]["owner_binding"] = "data_owner"
+        with self.assertRaises(DecisionForbidden):
+            self._decide(GOVERNANCE_APPROVER)
+        record = self._decide(AUTHORITATIVE_OWNER)
+        self.assertEqual(record.state, "PUBLISHED")
+
+    def test_owner_binding_must_match(self) -> None:
+        self.ledger.issues["iss:x"]["governance_tier"] = "L3"
+        self.ledger.issues["iss:x"]["owner_binding"] = "unbound_role"
+        with self.assertRaises(DecisionForbidden):
+            self._decide(AUTHORITATIVE_OWNER)
+
+    def test_readonly_roles_cannot_decide(self) -> None:
+        for role in (SECURITY_REVIEWER, OPERATOR, TENANT_B_OPERATOR):
+            with self.assertRaises((DecisionForbidden,)):
+                self._decide(role)
+
+    def test_idempotent_replay_and_conflict(self) -> None:
+        first = self._decide(GOVERNANCE_APPROVER, key="same-key", reason="同一请求体")
+        self.assertFalse(first.approval.get("replayed"))
+        again = self._decide(GOVERNANCE_APPROVER, key="same-key", reason="同一请求体")
+        self.assertTrue(again.approval.get("replayed"))
+        self.assertEqual(again.state, "PUBLISHED")
+        with self.assertRaises(RevisionConflict):
+            self._decide(GOVERNANCE_APPROVER, key="same-key", reason="换了请求体")
+
+    def test_stale_revision_rejected(self) -> None:
+        with self.assertRaises(RevisionConflict):
+            self._decide(GOVERNANCE_APPROVER, revision=3)
+        self.assertEqual(self.ledger.fetch("iss:x").state, "PENDING_APPROVAL")
+
+    def test_allowed_actions_tracks_state(self) -> None:
+        record = self.ledger.fetch("iss:x")
+        self.assertEqual(
+            set(allowed_actions(GOVERNANCE_GRANTS[GOVERNANCE_APPROVER], record)), {"approve", "reject"}
+        )
+        self.assertEqual(allowed_actions(GOVERNANCE_GRANTS[SECURITY_REVIEWER], record), [])
+
+
+class ReadScopeTests(unittest.TestCase):
+    def test_cross_tenant_and_domain_are_404_not_403(self) -> None:
+        record = issue("PENDING_APPROVAL", tenant_id="T_ACME", domain="hr_360")
+        self.assertFalse(may_read(GOVERNANCE_GRANTS[OPERATOR], record))  # 域外 → 读不到
+        north = GovernanceGrant(tenant_id="T_NORTH", domains=("operation_360",))
+        self.assertFalse(may_read(north, record))  # 跨租户 → 读不到
+        self.assertTrue(may_read(GOVERNANCE_GRANTS[SECURITY_REVIEWER], record))  # 全域只读
+
+    def test_decide_requires_pending_state(self) -> None:
+        grant = GovernanceGrant(
+            tenant_id="T_ACME", domains=("operation_360",), decide_tiers=("L2",)
+        )
+        self.assertFalse(may_decide(grant, issue("GATED"), "approve"))
+        self.assertFalse(may_decide(grant, issue("PENDING_APPROVAL"), "close"))
+
+
+class PatchDslSchemaTests(unittest.TestCase):
+    VALID = {
+        "ADD_CONCEPT": {"op": "ADD_CONCEPT", "concept_id": "term:metric:new", "name": "新指标",
+                        "entity_kind": "business_metric", "domain": "operation_360", "summary": "s"},
+        "ADD_ALIAS": {"op": "ADD_ALIAS", "concept_id": "term:metric:a", "aliases": ["别名"], "summary": "s"},
+        "ADD_PROPERTY": {"op": "ADD_PROPERTY", "concept_id": "term:metric:a", "property_name": "p",
+                         "property_type": "enum", "enum_values": ["X"], "summary": "s"},
+        "ADD_RELATION": {"op": "ADD_RELATION", "relation_id": "rel:new", "source_id": "term:metric:a",
+                         "target_id": "term:metric:b", "relation_type": "derivation", "label": "派生", "summary": "s"},
+        "UPDATE_MAPPING": {"op": "UPDATE_MAPPING", "mapping_id": "map:a", "set": {"grain": "monthly"}, "summary": "s"},
+        "UPDATE_RULE": {"op": "UPDATE_RULE", "constraint_id": "rule:a",
+                        "set": {"severity": "SOFT_GUIDANCE"}, "summary": "s"},
+        "DEPRECATE_CONCEPT": {"op": "DEPRECATE_CONCEPT", "concept_id": "term:metric:a",
+                              "valid_to": "2027-01-01T00:00:00+00:00", "summary": "s"},
+        "MERGE_CONCEPT": {"op": "MERGE_CONCEPT", "from_id": "term:metric:b", "into_id": "term:metric:a", "summary": "s"},
+        "SPLIT_CONCEPT": {"op": "SPLIT_CONCEPT", "from_id": "term:metric:a",
+                          "into": [{"concept_id": "term:metric:a1", "name": "A1"},
+                                   {"concept_id": "term:metric:a2", "name": "A2"}], "summary": "s"},
+        "UPDATE_SCHEMA": {"op": "UPDATE_SCHEMA", "mapping_id": "map:a", "added_columns": ["c"],
+                          "enum_changes": [{"col": ["V"]}], "summary": "s"},
+        "ATTACH_EVIDENCE": {"op": "ATTACH_EVIDENCE", "evidence_id": "evid:n", "target_ids": ["term:metric:a"],
+                            "evidence_type": "sql_probe", "title": "t", "summary": "s"},
+    }
+
+    def test_all_eleven_ops_parse(self) -> None:
+        self.assertEqual(len(self.VALID), len(PATCH_OPS))
+        for name in PATCH_OPS:
+            ops = parse_patch([self.VALID[name]])
+            self.assertEqual(ops[0].op, name)
+
+    def test_rejects_freeform_sql_and_identity_fields(self) -> None:
+        for bad in (
+            {"op": "ADD_CONCEPT", "sql": "DROP TABLE ontology.term", "concept_id": "x", "name": "n",
+             "entity_kind": "domain_concept", "domain": "operation_360", "summary": "s"},
+            {"op": "EXECUTE_SQL", "statement": "SELECT 1", "summary": "s"},
+            {"op": "ADD_ALIAS", "concept_id": "term:metric:a", "aliases": ["ok"], "summary": "s",
+             "actor_role": "authoritative_owner"},
+            {"op": "ADD_CONCEPT", "concept_id": "term:metric:ok; DELETE", "name": "n",
+             "entity_kind": "domain_concept", "domain": "operation_360", "summary": "s"},
+            {"op": "ADD_ALIAS", "concept_id": "term:metric:a", "aliases": ["ok"], "summary": "   "},
+            {"op": "UPDATE_MAPPING", "mapping_id": "map:a", "set": {}, "summary": "s"},
+        ):
+            with self.assertRaises(InvalidPatch, msg=str(bad)):
+                parse_patch([bad])
+
+    def test_patch_list_is_bounded(self) -> None:
+        with self.assertRaises(InvalidPatch):
+            parse_patch([self.VALID["ADD_ALIAS"]] * 25)
+
+
+class PatchGuardTests(unittest.TestCase):
+    def test_add_concept_and_alias_flow(self) -> None:
+        graph = fresh_graph()
+        applied = patch_mod.apply_patch(graph, parse_patch([
+            self._add(),
+            {"op": "ADD_ALIAS", "concept_id": "term:metric:campaign_roi", "aliases": ["投放 ROI"], "summary": "s"},
+        ]), source_tier="L2", now=NOW)
+        new_row = graph.primary_term("term:metric:campaign_roi")
+        self.assertIsNotNone(new_row)
+        self.assertEqual(new_row["track"], "adaptive")  # L1 等级 → 自适应轨
+        self.assertEqual(new_row["aliases"], ["投放 ROI"])
+        self.assertEqual(applied[0]["new"]["term_id"], "term:metric:campaign_roi")
+
+    @staticmethod
+    def _add():
+        return {"op": "ADD_CONCEPT", "concept_id": "term:metric:campaign_roi", "name": "投放ROI",
+                "entity_kind": "business_metric", "domain": "operation_360",
+                "governance_tier": "L1", "summary": "新增营销指标"}
+
+    def test_authority_override_guard(self) -> None:
+        ops = [{"op": "UPDATE_MAPPING", "mapping_id": "map:a", "set": {"priority": 5}, "summary": "s"}]
+        with self.assertRaises(patch_mod.GuardViolation) as ctx:
+            patch_mod.apply_patch(fresh_graph(), parse_patch(ops), source_tier="L1", now=NOW)
+        self.assertEqual(ctx.exception.code, "AUTHORITY_OVERRIDE")
+        # 权威通道则放行
+        graph = fresh_graph()
+        patch_mod.apply_patch(graph, parse_patch(ops), source_tier="L2", now=NOW)
+        self.assertEqual(graph.mapping("map:a")["priority"], 5)
+
+    def test_add_relation_rejects_dangling_and_self_loop(self) -> None:
+        with self.assertRaises(patch_mod.GuardViolation):
+            apply([{"op": "ADD_RELATION", "relation_id": "rel:x", "source_id": "term:metric:a",
+                    "target_id": "term:metric:missing", "relation_type": "derivation", "label": "x", "summary": "s"}])
+        with self.assertRaises(patch_mod.GuardViolation) as ctx:
+            apply([{"op": "ADD_RELATION", "relation_id": "rel:x", "source_id": "term:metric:a",
+                    "target_id": "term:metric:a", "relation_type": "derivation", "label": "x", "summary": "s"}])
+        self.assertEqual(ctx.exception.code, "CYCLE")
+
+    def test_merge_rewires_and_retires_source(self) -> None:
+        graph = fresh_graph(relations=[{
+            "relation_id": "rel:ab", "source_id": "term:metric:b", "target_id": "term:metric:a",
+            "relation_type": "derivation", "expired_at": None, "ontology_ver": "O_demo_cX",
+        }])
+        apply([{"op": "MERGE_CONCEPT", "from_id": "term:metric:b", "into_id": "term:metric:a", "summary": "s"}],
+              graph=graph)
+        # b 的边重挂到 a 后成为自环 → 直接退役，关系表里不再留下自引用。
+        self.assertTrue(all(e["source_id"] != e["target_id"] for e in graph.relations))
+        retired = [row for row in graph.terms if row["term_id"] == "term:metric:b"]
+        self.assertTrue(all(row["valid_to"] == NOW for row in retired))
+        self.assertIn("b", graph.primary_term("term:metric:a")["aliases"] or [])
+
+    def test_split_products_are_adaptive_drafts(self) -> None:
+        graph = fresh_graph()
+        apply([{"op": "SPLIT_CONCEPT", "from_id": "term:metric:a",
+                "into": [{"concept_id": "term:metric:a1", "name": "A1"},
+                         {"concept_id": "term:metric:a2", "name": "A2"}], "summary": "s"}], graph=graph)
+        for new_id in ("term:metric:a1", "term:metric:a2"):
+            row = graph.primary_term(new_id)
+            self.assertEqual(row["track"], "adaptive")
+            self.assertEqual(row["governance_tier"], "L1_ADAPTIVE")
+
+    def test_deprecate_temporal_guard(self) -> None:
+        graph = fresh_graph()
+        with self.assertRaises(patch_mod.GuardViolation) as ctx:
+            patch_mod.apply_patch(graph, parse_patch([
+                {"op": "DEPRECATE_CONCEPT", "concept_id": "term:metric:a",
+                 "valid_to": "2025-01-01T00:00:00+00:00", "summary": "s"}]), source_tier="L2", now=NOW)
+        self.assertEqual(ctx.exception.code, "TEMPORAL")
+        patch_mod.apply_patch(graph, parse_patch([
+            {"op": "DEPRECATE_CONCEPT", "concept_id": "term:metric:a",
+             "valid_to": "2027-01-01T00:00:00+00:00", "summary": "s"}]), source_tier="L2", now=NOW)
+        self.assertEqual(graph.primary_term("term:metric:a")["valid_to"], datetime(2027, 1, 1, tzinfo=timezone.utc))
+
+    def test_update_schema_records_drift_profile(self) -> None:
+        graph = fresh_graph()
+        apply([{"op": "UPDATE_SCHEMA", "mapping_id": "map:a", "added_columns": ["fulfillment_channel"],
+                "removed_columns": [], "enum_changes": [{"contract_status": ["CANCELLED"]}], "summary": "s"}],
+              graph=graph)
+        profile = graph.mapping("map:a")["schema_profile"]
+        self.assertIn("fulfillment_channel", profile["registered_columns"])
+        self.assertEqual(profile["enum_changes"], [{"contract_status": ["CANCELLED"]}])
+
+    def test_attach_evidence_rejects_dangling_target(self) -> None:
+        with self.assertRaises(patch_mod.GuardViolation) as ctx:
+            apply([{"op": "ATTACH_EVIDENCE", "evidence_id": "evid:x", "target_ids": ["term:metric:nope"],
+                    "evidence_type": "sql_probe", "title": "t", "summary": "s"}])
+        self.assertEqual(ctx.exception.code, "REFERENCE")
+
+
+class ProbeContractTests(unittest.TestCase):
+    SOURCE = {
+        "source_key": "ps:a", "mapping_id": "map:a", "tenant_id": "T_ACME",
+        "table_name": "tbl_a", "columns": [{"name": "status"}, {"name": "amount"}],
+        "filterable_columns": ["status"],
+    }
+
+    def test_registry_is_the_only_entrypoint(self) -> None:
+        with self.assertRaises(InvalidPatch):
+            probe_mod.registration_for([self.SOURCE], "map:unregistered")
+        self.assertEqual(probe_mod.registration_for([self.SOURCE], "map:a")["table_name"], "tbl_a")
+
+    def test_filter_compilation(self) -> None:
+        where, params = probe_mod._compile_filter(self.SOURCE, {"status": "SIGNED"})
+        self.assertEqual(where, " WHERE status = %(f0)s")
+        self.assertEqual(params, {"f0": "SIGNED"})
+        where, params = probe_mod._compile_filter(self.SOURCE, {"status": {"in": ["A", "B"]}})
+        self.assertIn("= ANY(%(f0)s)", where)
+        where, _ = probe_mod._compile_filter(self.SOURCE, {"status": {"is_null": True}})
+        self.assertEqual(where, " WHERE status IS NULL")
+        for bad in ({"amount": {"eq": 1}}, {"status": {"like": "%"}},
+                    {"status": {"eq": 1, "in": [1]}}, {"status": {"in": []}}):
+            with self.assertRaises(InvalidPatch, msg=str(bad)):
+                probe_mod._compile_filter(self.SOURCE, bad)
+
+    def test_distribution_and_non_null_rate(self) -> None:
+        rows = [{"status": "A"}, {"status": None}, {"status": "B"}, {"status": "B"}]
+        dist, nn = probe_mod._distribution(rows, ["status"])
+        self.assertEqual(dist["status"], {"B": 2, "A": 1})
+        self.assertEqual(nn["status"], 0.75)
+
+    def test_revalidate_accepts_both_spec_shapes(self) -> None:
+        probe_result = {"distributions": {"status": {"SIGNED": 3, "CANCELLED": 1}},
+                        "non_null_rate": {"status": 1.0}, "columns": ["status"]}
+        for expected in ({"status": {"enum": ["SIGNED", "DRAFT"]}}, {"status": ["SIGNED", "DRAFT"]}):
+            verdict = probe_mod.revalidate_evidence(
+                {"evidence_id": "evid:x", "observed_sample": expected}, probe_result
+            )
+            self.assertTrue(verdict["stale"], str(expected))
+            self.assertIn("CANCELLED", verdict["diffs"][0]["unexpected_values"])
+            self.assertIn("DRAFT", verdict["diffs"][0]["missing_values"])
+
+    def test_revalidate_ttl(self) -> None:
+        verdict = probe_mod.revalidate_evidence(
+            {"evidence_id": "e", "observed_sample": {}, "verified_at": datetime(2026, 1, 1, tzinfo=timezone.utc)},
+            {"distributions": {}, "non_null_rate": {}, "columns": []},
+            ttl_days=30, now=NOW,
+        )
+        self.assertTrue(verdict["stale"])
+        self.assertIn("TTL", verdict["reasons"][0])
+
+
+class EvaluationMathTests(unittest.TestCase):
+    def test_predictions_met_by_measured_delta(self) -> None:
+        paired = {"deltas_pp": {"entity_recall@5": 12.5, "task_pass_rate": 0.0}}
+        rows = verify_predictions(
+            [{"metric": "entity_recall@5", "min_delta_pp": 10.0},
+             {"metric": "task_pass_rate", "min_delta_pp": 5.0},
+             {"metric": "subgraph_f1", "min_delta_pp": 0.0}],
+            paired,
+            {"stale_fixed_rate": 0.0},
+        )
+        self.assertEqual([r["met"] for r in rows], [True, False, False])  # subgraph_f1 未测得 → 不成立
+
+    def test_stale_evidence_fixed_measured_from_l2(self) -> None:
+        rows = verify_predictions(
+            [{"metric": "stale_evidence_fixed", "min_delta_pp": 50.0}],
+            {"deltas_pp": {}},
+            {"stale_fixed_rate": 1.0},
+        )
+        self.assertTrue(rows[0]["met"])
+        self.assertEqual(rows[0]["measured_delta_pp"], 100.0)
+
+    def test_l2_empty_probes_pass_trivially(self) -> None:
+        report = l2_facts_report([])
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["metrics"]["stale_fixed_rate"], 0.0)
+
+    def test_l2_probe_failure_fails_gate(self) -> None:
+        report = l2_facts_report([{"stale_parent": False, "stale_candidate": False, "probe_failed": True}])
+        self.assertFalse(report["passed"])
+
+
+class ImpactTests(unittest.TestCase):
+    def graph(self):
+        graph = fresh_graph(terms=[term("term:metric:s"), term("term:metric:m"), term("term:metric:n")],
+                            relations=[
+                                self._edge("r1", "term:metric:s", "term:metric:m", "derivation"),
+                                self._edge("r2", "term:metric:m", "term:metric:n", "composition"),
+                                # 回程 association 也参与传播：visited 必须挡住无限循环
+                                self._edge("r3", "term:metric:n", "term:metric:s", "association"),
+                            ])
+        return graph
+
+    @staticmethod
+    def _edge(rel_id: str, src: str, dst: str, kind: str) -> dict:
+        return {
+            "relation_id": rel_id, "source_id": src, "target_id": dst, "relation_type": kind,
+            "valid_from": datetime(2026, 1, 1, tzinfo=timezone.utc), "valid_to": None, "expired_at": None,
+        }
+
+    def test_bfs_depths_and_cycle_protection(self) -> None:
+        items = analyze_impact(self.graph(), ["term:metric:s"], agents=[], now=NOW)
+        hops = {i["id"]: i["hop"] for i in items if i["kind"] in ("concept", "metric")}
+        self.assertEqual(hops, {"term:metric:m": 1, "term:metric:n": 2})
+
+    def test_rules_and_agents_attach(self) -> None:
+        graph = self.graph()
+        graph.constraints.append({
+            "constraint_id": "rule:m", "target_ids": ["term:metric:m"], "expired_at": None,
+            "natural_language_rule": "口径", "title": "口径",
+        })
+        agents = [{"agent_id": "agent:x", "label": "X", "watches": ["term:metric:n"]}]
+        items = analyze_impact(graph, ["term:metric:s"], agents=agents, now=NOW)
+        kinds = {i["id"]: i["kind"] for i in items}
+        self.assertEqual(kinds.get("rule:m"), "rule")
+        self.assertEqual(kinds.get("agent:x"), "agent")
+
+    def test_expired_edges_do_not_propagate(self) -> None:
+        graph = self.graph()
+        graph.relations[0]["expired_at"] = NOW
+        items = analyze_impact(graph, ["term:metric:s"], agents=[], now=NOW)
+        self.assertEqual(items, [])
+
+    def test_max_hops_cap(self) -> None:
+        graph = self.graph()
+        graph.terms.append(term("term:metric:o"))
+        graph.relations.append(self._edge("r4", "term:metric:n", "term:metric:o", "derivation"))
+        graph.relations.append(self._edge("r5", "term:metric:o", "term:metric:p", "derivation"))
+        graph.terms.append(term("term:metric:p"))
+        items = analyze_impact(graph, ["term:metric:s"], agents=[], now=NOW, max_hops=2)
+        self.assertNotIn("term:metric:p", {i["id"] for i in items})
+
+
+class SeedDocumentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.doc = json.loads(SEED_FILE.read_text(encoding="utf-8"))
+        cls.ops = [
+            op for i in cls.doc["issues"] for proposal in i.get("proposals", []) for op in proposal
+        ]
+
+    def test_document_header_and_uniqueness(self) -> None:
+        self.assertEqual(self.doc["governance_version"], "gov-v1")
+        self.assertEqual(self.doc["tenant_id"], "T_ACME")
+        self.assertEqual(self.doc["base_version"], "O_demo")
+        self.assertEqual(len({i["id"] for i in self.doc["issues"]}), len(self.doc["issues"]))
+        self.assertEqual(len({e["dedupe_key"] for e in self.doc["events"]}), 5)
+
+    def test_five_workload_triggers_covered(self) -> None:
+        kinds = {e["kind"] for e in self.doc["events"]}
+        self.assertEqual(kinds, {"workload_cold_start", "trace_cluster", "user_correction",
+                                 "schema_drift", "authoritative_release"})
+
+    def test_eleven_ops_all_appear_in_proposals(self) -> None:
+        names = {o["op"] for o in self.ops}
+        self.assertEqual(names, set(PATCH_OPS))
+
+    def test_every_issue_has_evidence_and_falsifiable_predictions(self) -> None:
+        for spec in self.doc["issues"]:
+            self.assertTrue(spec["evidence_refs"], spec["id"])
+            self.assertTrue(spec["expected_improvements"], spec["id"])
+            for pred in spec["expected_improvements"]:
+                self.assertGreaterEqual(pred["target"], pred["baseline"])
+
+    def test_ops_parse_and_summaries_present(self) -> None:
+        for spec in self.doc["issues"]:
+            for index, proposal in enumerate(spec.get("proposals", [])):
+                parsed = parse_patch(proposal)
+                self.assertTrue(all(op.summary.strip() for op in parsed))
+
+    def test_probe_fixtures_match_registry(self) -> None:
+        # 物理列清单与 0006 的 probe_sources 三张替身表一致（登记列是 SELECT 白名单）。
+        physical = {
+            "dws_contract_summary": {"contract_id", "contract_status", "contract_amt_cny", "signed_date",
+                                     "internal_transfer", "fulfillment_channel", "snapshot_month"},
+            "dws_campaign_cost": {"campaign_id", "campaign_status", "cost_cny", "settle_flag",
+                                  "region_code", "stat_month"},
+            "dws_headcount_snapshot": {"stat_date", "org_unit_id", "headcount", "cost_center"},
+        }
+        registered = {p["table_name"]: p for p in self.doc["probe_sources"]}
+        for table, rows in self.doc["probe_data"].items():
+            self.assertIn(table, registered)
+            columns = {c["name"] for c in registered[table]["columns"]}
+            self.assertTrue(columns <= physical[table], f"{table} 登记了未建物理列")
+            for row in rows:
+                self.assertTrue(set(row) <= physical[table], f"{table} 出现未建物理列")
+            for column in registered[table]["filterable_columns"]:
+                self.assertIn(column, physical[table])
+
+    def test_issue_evidence_targets_resolve_within_seed_or_base(self) -> None:
+        seed_evidences = {o["evidence_id"] for o in self.ops if o["op"] == "ATTACH_EVIDENCE"}
+        ontology_doc = json.loads(
+            (SEED_FILE.parent / "ontology-v1.json").read_text(encoding="utf-8")
+        )
+        base_evidences = {row["evidence_id"] for row in ontology_doc["evidences"]}
+        for spec in self.doc["issues"]:
+            for ref in spec["evidence_refs"]:
+                self.assertIn(ref, seed_evidences | base_evidences, f"{spec['id']} 引用 {ref}")
+
+
+if __name__ == "__main__":
+    unittest.main()
