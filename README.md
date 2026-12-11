@@ -250,6 +250,36 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(docker comp
 
 `domain_analyst` 对同一条 `department` 轨迹得 `200` 与原 `events` 结构；`visibility='public'` 的轨迹不带凭证仍是 `200`，未知 id 对任何身份都是 `404`。前端从经验详情打开受限轨迹时在该同源请求沿用当前 Bearer，凭据只留在当次页面运行内存，切换或清除身份时取消在途请求并清掉该身份的受限内容。
 
+## Harness 优化与版本中心（迭代 6）
+
+迭代 6 把"证据 → 判定 → 放量"收成两本分离的账：`evolution` schema 存**证据账本**（GEPA 候选池与谱系、ACE 增量、配对复验报告、参考轨迹对齐、门控运行），`versioncenter` schema 存**运行时权重**（发布状态机 + 决策/审计）。数据全部来自版本化种子 `docker/seed/evolution-v1.json`（`evo-v1`），随 `migrate` 的一次 `bootstrap` 装载；迁移 `0011_iteration6_evolution_release.sql` 新增 HTTP 身份 `demo_release`——它对 `evolution` 只有 SELECT、对 `versioncenter` 只能走"修订号乐观锁 + Idempotency-Key"的合法写路径，页面伪造门控判定或绕过审批直接改权重在数据库层就不成立。
+
+三个新角色沿用既有 Demo Bearer 体系：L1/L2 签批走 `governance_approver`、L3 必须 `authoritative_owner`、放量只认新发的 `release_manager`；`security_reviewer` 有否决权（含灰度中回退）但没有放行权。
+
+```bash
+P=ontology-d06-backend
+DEMO_PORT=19772 DEMO_MCP_PORT=19872 DEMO_LANGFUSE_PORT=19972 \
+  docker compose -p $P up --build -d --wait
+docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-verify                 # 种子证据可复算，"ok": true
+docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-replay --candidate C_evo6_missing_blind   # 真实重跑 + τ* 对齐
+docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-gate --candidate C_evo6_ops_recall        # 门控重算（--write 才落账）
+docker compose -p $P exec -T api .venv/bin/python -m unittest tests.test_evolution_release -v
+docker compose -p $P exec -T api .venv/bin/ontology-rsi selfcheck                        # evolution_release 段 ok: true
+```
+
+HTTP 面与工作台同源同凭证（契约细节在 [docs/architecture.md](docs/architecture.md) 演化证据面与版本中心一节）：`GET /api/evolution/candidates[/{id}]` 只读投影候选的 `pareto/prediction/actual/gates/report_ids/release_bundle_id`——未运行的格位返回 `null` 并带状态说明，盲测报告只有聚合值，题干、标签与答案在响应结构里没有落点；`GET /api/releases[/{id}]` 返回服务端按角色算出的 `allowed_actions`；`POST /api/releases/{id}/decision` 与 `.../rollout` 必须携带 `Idempotency-Key`：不带 `422`、伪造凭据 `401`、角色不匹配 `403`、不可见发布 `404`、陈旧 `expected_revision` 或同键换体 `409`。
+
+```bash
+TOK=$(docker compose -p $P exec -T api .venv/bin/ontology-rsi eval-credentials |
+  python3 -c 'import json,sys;print(next(i["token"] for i in json.load(sys.stdin) if i["role"]=="release_manager"))')
+curl -s -H "Authorization: Bearer $TOK" localhost:19772/api/releases | head -c 400
+curl -s -o /dev/null -w '%{http_code}\n' localhost:19772/api/releases                                            # 401
+curl -s -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' \
+  -d '{"weight_percent":10,"expected_revision":999,"reason":"演示陈旧修订号"}' localhost:19772/api/releases/R_iter6/rollout   # 409
+```
+
+灰度 Demo 场景：种子把 `R_iter5` 钉在 `stable@90`、`R_iter6` 在 `canary@10`（灰度题集含 `q_d05_hr_headcount`）。对同一题连续 `POST /api/runs`，命中发布包 `R_iter6` 的流其帧内锚点即绑定候选资产树与 `H_iter6`（`assets_version: harness-assets-v2`），装配同时重绑到 `R_iter6` 自己的发布包（`authoritative_owner` 可跑完全程；operator 跑同题仍是迭代 5 的核验拦截演示，回读命中轨迹也仍走既有归属边界）；权重在流开始后无论放量到 100 还是回退到 0，都只影响**之后**的新 run，已在途的会话保持起点归属——放量动作本身用同一个 `Idempotency-Key` 重发只生效一次，`stable+canary` 权重和恒为 100 由迁移 0011 的延迟约束触发器在 COMMIT 时刻兜底。`evolution-gate --candidate C_evo6_missing_blind` 演示"缺配对报告 → 11 条判定全部 `blocked` 而非缺席"，`C_evo6_leaky` 演示题目标识/真值捷径的泄漏拦截。
+
 ## 验证基线
 
 ```bash
@@ -296,11 +326,13 @@ DEMO_PORT=18872 DEMO_MCP_PORT=18972 DEMO_LANGFUSE_PORT=19072 \
 | [docs/roadmap.md](docs/roadmap.md) | 需求映射、AgentScope 正式版策略、Demo 资产、容器与迭代验收 |
 | [docs/architecture.md](docs/architecture.md) | 执行面、进化面、前端和数据库接口，含运行接口的事件次序与失败行为 |
 | [compose.yaml](compose.yaml) | 工作台、API、数据库、迁移任务与观测 profile |
-| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`） |
+| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`，迭代 6 起含 `0011_iteration6_evolution_release.sql`） |
 | [docker/seed/demo-v1.json](docker/seed/demo-v1.json) | `demo-v1` 题库、发布包与只读业务快照 |
 | [docker/seed/ontology-v1.json](docker/seed/ontology-v1.json) | `onto-v1` 本体资产：双时态概念、映射、规则、证据、守卫样本与确定性扩展 |
 | [docker/seed/harness-v1.json](docker/seed/harness-v1.json) | `harness-v1` 内核锚点：角色作用域（含 `experience_scopes`）、迭代 5 题目与脚本、强制口径与业务事实 |
 | [docker/harness/v1](docker/harness/v1) | `H_iter5` 可演进资产：组件清单、Prompt、工具契约、九份声明式策略与两个域 Skill |
 | [docker/seed/experience-v1.json](docker/seed/experience-v1.json) | `exp-v1` 经验漏斗种子：晋升门槛、题目→作用域/业务域映射、curated 条目与四个晋升候选 |
+| [docker/seed/evolution-v1.json](docker/seed/evolution-v1.json) | `evo-v1` 演化证据种子：GEPA 池/谱系、ACE 增量、配对复验报告、τ* 参考轨迹、六个门控运行与三个发布定义 |
+| [docker/harness/v2](docker/harness/v2) | `H_iter6` 候选资产树（`harness-assets-v2`）：v1 之上的最小 ACE 增量，供灰度运行与膨胀率实测 |
 
 Python 契约与运行入口在 `src/agent_ontology_rsi/`，React 工作台位于 `web/`，数据库与观测配置位于 `docker/`。

@@ -167,6 +167,26 @@ def main(argv: list[str] | None = None) -> int:
         help="Rebuild the funnel and assert the token ceiling, question floor, no-promotion-on-failure and scopes.",
     )
     experience_verify.add_argument("--limit", type=int, default=200)
+    commands.add_parser(
+        "evolution-bootstrap",
+        help="Load the versioned evolution seed: GEPA pool, paired reports, gate runs, bundles and release rows.",
+    )
+    evolution_replay = commands.add_parser(
+        "evolution-replay",
+        help="Live paired replay of one candidate against the active baseline; records compatibility and alignments.",
+    )
+    evolution_replay.add_argument("--candidate", required=True)
+    evolution_replay.add_argument("--questions", nargs="*", default=None)
+    evolution_gate = commands.add_parser(
+        "evolution-gate",
+        help="Re-evaluate the two-tier deterministic gate for one candidate from stored evidence.",
+    )
+    evolution_gate.add_argument("--candidate", required=True)
+    evolution_gate.add_argument("--write", action="store_true", help="Record the run and advance the candidate state machine.")
+    commands.add_parser(
+        "evolution-verify",
+        help="Recompute GEPA fronts, gate item statuses and weight conservation, and diff against the seeded ledger.",
+    )
     commands.add_parser("selfcheck", help="Run the deterministic in-memory acceptance checks.")
     commands.add_parser(
         "eval-bootstrap",
@@ -313,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "experience-verify":
         report = experience_plane.verify(settings, store, limit=args.limit)
         return _echo(report, exit_code=0 if report["ok"] else 2)
+    if args.command in {"evolution-bootstrap", "evolution-replay", "evolution-gate", "evolution-verify"}:
+        return _evolution_command(args, settings)
     if args.command == "run-demo":
         harness = RunHarness(
             settings=settings,
@@ -366,7 +388,67 @@ def _bootstrap(store: Any) -> int:
     # 迭代 5：经验面随同一次 bootstrap 落库，写入用离线进化身份，页面身份只读（见 0009）。
     if settings.experience_seed_file.exists():
         report["experience"] = experience_plane.bootstrap(settings)
+    # 迭代 6：演化证据与版本中心定义随行种子装载；只在全新栈缺失时落账，重放幂等。
+    if settings.evolution_seed_file.exists():
+        from .evolution_center import bootstrap as evolution_plane
+
+        try:
+            report["evolution"] = evolution_plane.bootstrap(settings)
+        except RuntimeError as error:  # 无 DATABASE_URL 的内存栈：种子随镜像走内存账本
+            report["evolution"] = {"skipped": str(error)}
     return _echo(report)
+
+
+def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
+    """迭代 6 离线命令面：写侧身份与库层权限由 0011 迁移约束，这里只走状态机校验。"""
+    from .evolution_center import bootstrap as evolution_plane
+    from .evolution_center.contracts import EvolutionFailure
+    from .evolution_center.gate import DeterministicReleaseGate, GateInputs, thresholds_from_document
+    from .evolution_center.ledger import load_evolution_seed, make_ledger
+    from .evolution_center.replay import replay_candidate
+
+    if not settings.evolution_seed_file.exists():
+        return _echo({"error": f"缺少版本化演化种子: {settings.evolution_seed_file}"}, exit_code=2)
+
+    if args.command == "evolution-bootstrap":
+        try:
+            return _echo(evolution_plane.bootstrap(settings))
+        except (RuntimeError, OSError, EvolutionFailure) as error:
+            return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
+
+    if args.command == "evolution-verify":
+        try:
+            report = evolution_plane.verify(settings)
+        except (RuntimeError, OSError, EvolutionFailure) as error:
+            return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
+        return _echo(report, exit_code=0 if report["ok"] else 2)
+
+    try:
+        ledger = make_ledger(settings, writer=True)
+        seed = load_evolution_seed(settings)
+        if args.command == "evolution-replay":
+            result = _run(replay_candidate(settings, ledger, seed, args.candidate, questions=args.questions))
+            return _echo(result, exit_code=0 if result["compatibility"]["all_passed"] else 2)
+        candidate = ledger.candidate(args.candidate)
+        if candidate is None:
+            return _echo({"error": f"候选 {args.candidate} 不在账本内"}, exit_code=2)
+        thresholds = thresholds_from_document(seed.raw)
+        live_compat = ((candidate.get("actual") or {}).get("live_replay") or {}).get("compatibility")
+        inputs = GateInputs(
+            candidate=candidate,
+            reports=ledger.reports_for(args.candidate),
+            thresholds=thresholds,
+            asset_texts=evolution_plane.patch_asset_texts(settings, candidate),
+            compatibility=live_compat or candidate.get("compatibility") or {},
+        )
+        outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
+        run = {"id": f"gate_{args.candidate}_live", "candidate_id": args.candidate, **outcome.as_row()}
+        if args.write:
+            advanced = ledger.record_gate_run(args.candidate, run)
+            run["candidate_status"] = advanced.get("status")
+        return _echo(run, exit_code=0 if outcome.status == "pass" else 2)
+    except (EvolutionFailure, RuntimeError, OSError) as error:
+        return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
 
 
 def _ontology_command(args: argparse.Namespace) -> int:
@@ -623,6 +705,7 @@ async def _selfcheck() -> dict[str, Any]:
     }
 
     checks["stats"] = store.stats()
+    checks["evolution_release"] = _d06_selfcheck(settings)
     checks["passed"] = bool(
         checks["ordering"]["first"] == "started"
         and checks["ordering"]["terminal_unique"]
@@ -636,8 +719,200 @@ async def _selfcheck() -> dict[str, Any]:
         and checks["scripted_failure"]["terminal"] == "run_error"
         and checks["answer_is_grounded"]
         and checks["violation_payload"]
+        and checks["evolution_release"]["ok"]
     )
     return checks
+
+
+class _FixedDraw:
+    """rng 桩：pick_canary 只需要 .random()，固定值让灰度命中成为可断言的确定事件。"""
+
+    def __init__(self, value: float) -> None:
+        self._value = value
+
+    def random(self) -> float:
+        return self._value
+
+
+def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
+    """迭代 6 离线面的内存自检：门控可复算、投影合规、权重原子守恒、路由确定、对齐可判。
+
+    全部落在种子重建的内存账本上：自检可无限次重跑而不改共享库里的运行时权重，
+    Postgres 读写路径的边界由容器内 curl 验收覆盖。
+    """
+    import copy
+
+    from .evolution_center.alignment import align_trajectory
+    from .evolution_center.bootstrap import patch_asset_texts
+    from .evolution_center.contracts import projection_for
+    from .evolution_center.gate import DeterministicReleaseGate, GateInputs, thresholds_from_document
+    from .evolution_center.ledger import InMemoryEvolutionLedger, load_evolution_seed
+    from .evolution_center.pareto import pareto_front, pool_for_domain, validate_merge
+    from .harness import load_release_assets
+    from .release_center.contracts import (
+        DecisionRequest,
+        ReleaseConflict,
+        ReleaseForbidden,
+        RolloutRequest,
+    )
+    from .release_center.ledger import InMemoryReleaseLedger
+    from .release_center.routing import pick_canary, route_release
+
+    out: dict[str, Any] = {}
+    try:
+        seed = load_evolution_seed(settings)
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": str(error)}
+
+    # 1) v2 候选资产树按声明版本装配，清单自报 H_iter6。
+    try:
+        assets = load_release_assets(
+            settings,
+            {"id": "R_iter6", "assets_dir": "docker/harness/v2", "assets_version": "harness-assets-v2", "anchors": {}},
+        )
+        out["assets_v2"] = {
+            "ok": assets.manifest.get("harness_assets_version") == "harness-assets-v2"
+            and (assets.manifest.get("bundle_bindings") or {}).get("R_iter6", {}).get("harness_version") == "H_iter6",
+            "harness_version": (assets.manifest.get("bundle_bindings") or {}).get("R_iter6", {}).get("harness_version"),
+        }
+    except Exception as error:  # noqa: BLE001 —— 自检要报告装配失败而不是中断
+        out["assets_v2"] = {"ok": False, "error": f"{type(error).__name__}: {error}"}
+
+    # 2) 门控重放：pass / 预测被证伪 / 证据缺失 blocked 三类判定逐条目可复算。
+    ledger = InMemoryEvolutionLedger.from_seed(seed, writer=True)
+    thresholds = thresholds_from_document(seed.raw)
+    verdicts: dict[str, bool] = {}
+    for cid, expect in (("C_evo6_ops_recall", "pass"), ("C_evo6_no_gain", "reject"), ("C_evo6_missing_blind", "reject")):
+        candidate = ledger.candidate(cid)
+        inputs = GateInputs(
+            candidate=candidate,
+            reports=ledger.reports_for(cid),
+            thresholds=thresholds,
+            asset_texts=patch_asset_texts(settings, candidate),
+            compatibility=candidate.get("compatibility") or {},
+        )
+        outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
+        statuses = {row["id"]: row["status"] for row in outcome.items}
+        ok = outcome.status == expect and bool(statuses)
+        if cid == "C_evo6_missing_blind":
+            # 证据缺口在入口收紧：11 条逐项 blocked，联合交互不再单独判 not_run。
+            ok = ok and all(status == "blocked" for status in statuses.values())
+        else:
+            ok = ok and statuses.get("joint_interaction") == "not_run"
+            if cid == "C_evo6_no_gain":
+                ok = ok and statuses.get("target_gain_ci") == "fail" and statuses.get("no_test_leakage") == "pass"
+        verdicts[cid] = bool(ok)
+    out["gate_reproducible"] = {"ok": all(verdicts.values()), "verdicts": verdicts}
+
+    # 3) 共享契约投影：11 条门控、双域前沿、合并谱系都在响应结构里。
+    projected = projection_for(ledger.candidate("C_evo6_merged"))
+    out["projection"] = {
+        "ok": len(projected.gates) == 11
+        and sorted(projected.pareto.domains) == ["contract_ops", "hr_org"]
+        and len(projected.pareto.lineage.get("parents") or []) == 2
+        and projected.release_bundle_id == "R_iter6",
+        "gate_items": len(projected.gates),
+        "domains": sorted(projected.pareto.domains),
+    }
+
+    # 4) 发布账本写路径：越权 403、L3 终批、幂等重放、同键异体与陈旧修订 409、权重守恒。
+    rl = InMemoryReleaseLedger(release_rows=copy.deepcopy(seed.releases))
+    approve = DecisionRequest(decision="approve", expected_revision=3, reason="自检：L3 权威属主终批。")
+    flow: dict[str, Any] = {}
+    try:
+        rl.decide("R_iter6hr", approve, actor={"subject": "u_release", "role": "release_manager", "label": "发布经理"},
+                  roles=["release_manager"], idempotency_key="sc-hr-forbidden")
+        flow["forbidden"] = False
+    except ReleaseForbidden:
+        flow["forbidden"] = True
+    except ReleaseConflict:
+        flow["forbidden"] = False
+    _, replayed = rl.decide("R_iter6hr", approve, actor={"subject": "u_owner", "role": "authoritative_owner", "label": "权威属主"},
+                            roles=["authoritative_owner"], idempotency_key="sc-hr-approve")
+    _, replayed_again = rl.decide("R_iter6hr", approve, actor={"subject": "u_owner", "role": "authoritative_owner", "label": "权威属主"},
+                                  roles=["authoritative_owner"], idempotency_key="sc-hr-approve")
+    flow["approved_and_idempotent"] = bool((not replayed) and replayed_again)
+    try:
+        rl.decide("R_iter6hr", DecisionRequest(decision="approve", expected_revision=3, reason="自检：同键换体必须冲突。"),
+                  actor={"subject": "u_owner", "role": "authoritative_owner", "label": "权威属主"},
+                  roles=["authoritative_owner"], idempotency_key="sc-hr-approve")
+        flow["key_conflict"] = False
+    except ReleaseConflict:
+        flow["key_conflict"] = True
+    try:
+        rl.decide("R_iter6hr", DecisionRequest(decision="reject", expected_revision=3, reason="自检：陈旧修订号必须冲突。"),
+                  actor={"subject": "u_owner", "role": "authoritative_owner", "label": "权威属主"},
+                  roles=["authoritative_owner"], idempotency_key="sc-hr-stale")
+        flow["stale_revision"] = False
+    except ReleaseConflict:
+        flow["stale_revision"] = True
+    rl.rollout("R_iter6", RolloutRequest(weight_percent=100, expected_revision=8, reason="自检：全量放量收敛为 stable。"),
+               actor={"subject": "u_release", "role": "release_manager", "label": "发布经理"},
+               roles=["release_manager"], idempotency_key="sc-rollout-100")
+    rows = {row["id"]: row for row in rl.rows()}
+    total = sum(int(row["weight_percent"]) for row in rows.values() if row["status"] in ("stable", "canary"))
+    flow["conservation"] = (
+        rows["R_iter6"]["status"] == "stable" and int(rows["R_iter6"]["weight_percent"]) == 100
+        and rows["R_iter5"]["status"] == "retired" and int(rows["R_iter5"]["weight_percent"]) == 0
+        and total == 100 and rows["R_iter6"]["revision"] == 9 and rows["R_iter5"]["revision"] == 13
+    )
+    flow["ok"] = bool(
+        flow["forbidden"] and flow["approved_and_idempotent"] and flow["key_conflict"]
+        and flow["stale_revision"] and flow["conservation"]
+    )
+    out["release_flow"] = flow
+
+    # 5) 灰度路由：登记题确定命中、未登记题永不命中、账本异常静默降级；路由只在启动解析一次。
+    fresh = InMemoryReleaseLedger(release_rows=copy.deepcopy(seed.releases))
+    eligible = pick_canary(fresh.rows(), "q_d05_hr_headcount", rng=_FixedDraw(0.05))
+    missed = pick_canary(fresh.rows(), "q_d05_hr_headcount", rng=_FixedDraw(0.5))
+    ineligible = pick_canary(fresh.rows(), "q_east_2026_signed", rng=_FixedDraw(0.0))
+    degraded = route_release(object(), "q_d05_hr_headcount", rng=_FixedDraw(0.0))
+    out["canary_routing"] = {
+        "ok": bool(eligible) and eligible["id"] == "R_iter6" and missed is None and ineligible is None and degraded is None,
+        "hit": (eligible or {}).get("id"),
+    }
+
+    # 6) Reference Alignment：实况缺 answer_verified 的最早偏离落在 verification；补齐后无偏离。
+    reference = seed.references["q_d05_caliber_block"]
+    events = [
+        {"name": "agent.plan_created", "payload": {"goal": "复盘"}},
+        {"name": "ontology.browse", "payload": {"matched_terms": ["term:metric:contract_amount"]}},
+        {"name": "ontology.rule_applied", "payload": {"constraint_id": "rule:demo_signed_contracts"}},
+        {"name": "harness.answer_blocked", "payload": {"check_id": "caliber-compliance-v1"}},
+    ]
+    deviating = align_trajectory("C_evo6_missing_blind", "q_d05_caliber_block", "trc_sc_dev", events, reference, seed=20261211)
+    clean = align_trajectory(
+        "C_evo6_missing_blind", "q_d05_caliber_block", "trc_sc_clean",
+        events + [{"name": "harness.answer_verified", "payload": {"check_id": "caliber-compliance-v1"}}],
+        reference, seed=20261211,
+    )
+    out["alignment"] = {
+        "ok": bool(deviating["diverged"]) and deviating["stage"] == "verification"
+        and deviating["responsible_component"] == "verification" and deviating["id"].endswith("_seed20261211_dev")
+        and not clean["diverged"] and clean["responsible_component"] is None,
+        "diverged_stage": deviating["stage"],
+    }
+
+    # 7) GEPA 谱系与前沿：合并声明合法、两域各有非支配成员、无增益候选被前沿复算证伪。
+    merged_row = next(row for row in seed.candidates if row["id"] == "C_evo6_merged")
+    merge_errors = validate_merge(merged_row["lineage"], [row["candidate_id"] for row in seed.pool],
+                                  {"ontology_retrieval", "tool_selection", "reasoning_strategy", "verification", "domain_skills"})
+    front_ops = pareto_front(pool_for_domain(seed.pool, "contract_ops"))
+    front_hr = pareto_front(pool_for_domain(seed.pool, "hr_org"))
+    out["gepa"] = {
+        "ok": not merge_errors and len(front_ops) >= 2 and len(front_hr) >= 2,
+        "merge_errors": merge_errors,
+        "front_contract_ops": front_ops,
+        "front_hr_org": front_hr,
+    }
+
+    out["ok"] = all(
+        bool(section.get("ok") if isinstance(section, dict) else section)
+        for section in out.values()
+        if section is not None
+    )
+    return out
 
 
 EVAL_TIMEOUT_SECONDS = 1800.0

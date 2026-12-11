@@ -117,6 +117,10 @@ ul.details { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; fle
 ul.details > li { border: 1px solid #c6d8d2; border-radius: .35rem; padding: .5rem .75rem; }
 .detail-title { margin: 0 0 .35rem; font-weight: 600; }
 .badge { margin-left: .5rem; padding: .1rem .45rem; border-radius: 999px; background: #145b4b; color: #fff; font-size: .75rem; font-weight: 400; }
+.status-token { margin-left: .5rem; padding: .1rem .45rem; border: 1px solid currentColor; border-radius: 999px; font-size: .75rem; }
+.tone-pass { color: #145b4b; }
+.tone-fail { color: #a5262c; }
+.confirm { margin-top: 1rem; padding: .75rem 1rem; border: 1px solid #145b4b; border-radius: .35rem; background: #f2f6f5; }
 
 .narrative h4 { margin-top: 1.25rem; }
 .narrative h5 { margin: .75rem 0 .25rem; font-size: .95rem; }

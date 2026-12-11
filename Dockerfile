@@ -15,6 +15,8 @@ ENV MIGRATION_DIR=/app/docker/migrations \
     HARNESS_ASSET_DIR=/app/docker/harness/v1 \
     HARNESS_SEED_FILE=/app/docker/seed/harness-v1.json \
     EXPERIENCE_SEED_FILE=/app/docker/seed/experience-v1.json \
+    EVOLUTION_SEED_FILE=/app/docker/seed/evolution-v1.json \
+    HARNESS_ASSET_V2_DIR=/app/docker/harness/v2 \
     ONTOLOGY_WORKSPACE_DIR=/app/data/workspace \
     EXPERIENCE_DIR=/app/data/experience
 

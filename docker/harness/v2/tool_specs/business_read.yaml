@@ -1,0 +1,29 @@
+component: tool_selection
+version: toolspec-v2
+group: business_read
+# 指标平台优先于明细 SQL：priority 决定描述里的推荐顺序，描述变化会体现在工具 schema 上，
+# 因此迭代 6 可以只改本文件做工具描述自动优化的 A/B。
+tools:
+  query_contract_metric:
+    description: 按区域、年度与口径聚合合同额（只允许强制口径对外披露）。
+    is_read_only: true
+    state_injected: false
+    priority: metric_platform
+    examples:
+      - {"region": "华东", "signed_year": 2026, "caliber": "signed"}
+  query_headcount:
+    description: >-
+      按组织单元与期间聚合在职人数（在职口径为强制口径）。先 resolve_org_unit 对齐组织，
+      再按半年期间取数；缺少 period 的调用会退化为全年口径，禁止用其结果回答期间问题。
+    is_read_only: true
+    state_injected: false
+    priority: metric_platform
+    examples:
+      - {"department": "华东销售部", "period": "2026H1", "caliber": "active"}
+  resolve_org_unit:
+    description: 解析组织单元，返回上级区域、下属部门与在编岗位。
+    is_read_only: true
+    state_injected: false
+    priority: metric_platform
+    examples:
+      - {"name": "华东销售部"}

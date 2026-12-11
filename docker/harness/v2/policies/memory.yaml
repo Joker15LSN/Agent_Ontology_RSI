@@ -1,0 +1,23 @@
+component: experiential_memory
+version: memory-v1
+seam: RuntimeData.experience_entries
+scope_delta: {}
+# 经验漏斗的唯一阈值来源：离线构建与在线读取都从这里取值，改阈值即改版本。
+table: experience.entry
+redaction_version: redact-v4
+episode:
+  max_tokens: 600
+  # 单条 Episode 的 Token 上限，超限即截断结论并保留可回溯 trace 锚点。
+pattern:
+  min_independent_questions: 3
+  # 至少 3 个独立问题复现才可成为 Pattern；同一问题的重复运行不计数。
+promotion:
+  pass_rate_gain_pp: 5.0
+  latency_reduction_ratio: 0.2
+  cross_domain_min_domains: 2
+  promote_on_failure: false
+  # 成对数据缺失、样本不足或指标未达标时一律不晋升，只记拒绝原因。
+scope:
+  preserve_personal: true
+  preserve_restricted_department: true
+  server_side_trim: true

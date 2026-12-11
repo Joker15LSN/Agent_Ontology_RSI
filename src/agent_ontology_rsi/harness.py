@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -67,6 +67,7 @@ __all__ = [
     "RunOutcome",
     "UnknownQuestion",
     "load_harness_assets",
+    "load_release_assets",
     "run_provenance",
     "trace_visibility",
 ]
@@ -84,14 +85,37 @@ class UnknownQuestion(LookupError):
 
 
 @lru_cache(maxsize=4)
-def _assets(assets_dir: str, seed_file: str) -> HarnessAssets:
+def _assets(assets_dir: str, seed_file: str, expected_version: str) -> HarnessAssets:
     seed = load_versioned_document(Path(seed_file), "harness_seed_version", HARNESS_SEED_VERSION)
-    return HarnessAssets.load(assets_dir, seed=seed)
+    return HarnessAssets.load(assets_dir, seed=seed, expected_version=expected_version)
 
 
 def load_harness_assets(settings: Settings) -> HarnessAssets:
     """The versioned asset set one process executes against, read once."""
-    return _assets(str(settings.harness_assets_dir), str(settings.harness_seed_file))
+    return _assets(str(settings.harness_assets_dir), str(settings.harness_seed_file), "harness-assets-v1")
+
+
+def load_release_assets(settings: Settings, release: dict[str, Any] | None) -> HarnessAssets:
+    """The asset tree one *routed* run executes against, resolved at run start.
+
+    §5.5 的版本粘滞从这里成立：调用方只在启动时解析一次发布包资产树，运行中权重再怎么
+    改都不会重新走这里；声明的资产版本与目录来自版本中心的注册行，装载失败即整次运行
+    以装配错误收口，绝不静默回退到基线树。
+    """
+    if not release:
+        return load_harness_assets(settings)
+    from .runtime import PROJECT_ROOT
+
+    declared = Path(release["assets_dir"])
+    if declared.is_absolute():
+        base = declared
+    else:
+        # 镜像里包安装在 site-packages，PROJECT_ROOT 解析不到仓库相对路径时退回
+        # 容器工作目录（Compose 各服务 WORKDIR /app，资产随镜像分层拷贝）。
+        base = PROJECT_ROOT / declared
+        if not (base / "manifest.json").exists():
+            base = Path.cwd() / declared
+    return _assets(str(base), str(settings.harness_seed_file), str(release["assets_version"]))
 
 
 def trace_visibility(settings: Settings, question_id: str) -> str:
@@ -174,15 +198,31 @@ class RunHarness:
         *,
         identity: Identity | None = None,
         outcome: RunOutcome | None = None,
+        release: dict[str, Any] | None = None,
     ) -> AsyncIterator[RunFrame]:
         row = self.store.question(question_id)
         if row is None:
             raise UnknownQuestion(question_id)
 
         trace_id = new_trace_id()
-        assets = self.assets or load_harness_assets(self.settings)
+        assets = load_release_assets(self.settings, release) if release else (
+            self.assets or load_harness_assets(self.settings)
+        )
         caller = identity or DEFAULT_RUN_IDENTITY
         envelope = row.envelope_fields(trace_id)
+        if release:
+            # 服务端灰度路由在启动这一刻盖章：发布包锚点整组换成命中发布的注册值，
+            # 之后这条会话的 SSE、入库轨迹与资产树都只认这一份绑定（§5.5 版本粘滞）。
+            anchors = release.get("anchors") or {}
+            for key, value in anchors.items():
+                column = key if key.startswith("enterprise.") else f"enterprise.{key}"
+                if value is not None:
+                    envelope[column] = value
+            # 命中发布的资产树按发布自身的发布包登记组件集；题目行仍指向基线发布包时，
+            # 绑定校验会拿基线包比对候选锚点而误判版本错——灰度运行要重绑到命中的发布包。
+            routed_bundle = str(anchors.get("release_bundle_id") or release.get("id") or row.bundle_id)
+            if routed_bundle != row.bundle_id:
+                row = replace(row, bundle_id=routed_bundle)
         # 版本锚点里的用户范围必须等于这次运行真正持有的授权，而不是发布包里声明的那一份：
         # 先解出 bundle ∩ 角色的交集，再把它写进 SSE 与入库轨迹，两者共用同一个值。
         authority: RunAuthority | None = None
@@ -207,7 +247,7 @@ class RunHarness:
         queue: asyncio.Queue[RunFrame | None] = asyncio.Queue()
         outcome = outcome or RunOutcome()
         worker = asyncio.create_task(
-            self._execute(row, trace_id, envelope, collector, queue, outcome, caller, authority, refusal),
+            self._execute(row, trace_id, envelope, collector, queue, outcome, caller, authority, refusal, assets),
         )
         try:
             while (frame := await queue.get()) is not None:
@@ -252,6 +292,7 @@ class RunHarness:
         identity: Identity,
         authority: RunAuthority | None,
         refusal: str | None,
+        assets: HarnessAssets | None = None,
     ) -> None:
         started = time.perf_counter()
         run: GovernedRun | None = None
@@ -263,7 +304,7 @@ class RunHarness:
                     outcome.error = refusal
                 else:
                     script = DemoScript.parse(row.script, scenario=row.scenario)
-                    run = self._build_run(row, script, collector, envelope, identity, authority)
+                    run = self._build_run(row, script, collector, envelope, identity, authority, assets=assets)
                     async for event in run.agent.reply_stream(
                         UserMsg("user", row.prompt),
                         yield_final_msg=True,
@@ -293,11 +334,13 @@ class RunHarness:
         envelope: dict[str, Any],
         identity: Identity,
         authority: RunAuthority | None = None,
+        *,
+        assets: HarnessAssets | None = None,
     ) -> GovernedRun:
         """Assemble the governed agent: the kernel owns scope, tools, prompt and gate."""
         return build_governed_run(
             settings=self.settings,
-            assets=self.assets or load_harness_assets(self.settings),
+            assets=assets or self.assets or load_harness_assets(self.settings),
             store=self.store,
             row=row,
             script=script,
@@ -314,10 +357,12 @@ class RunHarness:
                 RunFrame(name="semantic_event", data={"name": name, "payload": payload}),
             )
 
-    async def collect(self, question_id: str, *, identity: Identity | None = None) -> dict[str, Any]:
+    async def collect(
+        self, question_id: str, *, identity: Identity | None = None, release: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Run to completion and return the whole frame sequence (self-check path)."""
         outcome = RunOutcome()
-        frames = [frame async for frame in self.stream(question_id, identity=identity, outcome=outcome)]
+        frames = [frame async for frame in self.stream(question_id, identity=identity, outcome=outcome, release=release)]
         return {
             "frames": [frame.model_dump() for frame in frames],
             "terminal": frames[-1].name if frames else None,
