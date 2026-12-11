@@ -54,6 +54,24 @@ DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
     RELEASE_MANAGER: ("demo-release-manager", "发布经理（Demo）"),
 }
 
+ACME = "T_ACME"
+BRIDGE = "T_BRIDGE"
+
+# 角色 → 租户的服务端权威映射，与 harness 种子 role_scopes 的 tenant 列逐行一致
+# （一致性由迭代 6 selfcheck 断言）。release_manager 不在 role_scopes 内：它是平台
+# 发布角色，归属发布租户。租户判定只允许走这张表，绝不采信请求体或查询参数。
+DEMO_ROLE_TENANTS: dict[str, str] = {
+    OPERATOR: ACME,
+    EVALUATOR: ACME,
+    SECURITY_REVIEWER: ACME,
+    EVOLUTION: ACME,
+    DOMAIN_ANALYST: ACME,
+    TENANT_B_OPERATOR: BRIDGE,
+    GOVERNANCE_APPROVER: ACME,
+    AUTHORITATIVE_OWNER: ACME,
+    RELEASE_MANAGER: ACME,
+}
+
 
 @dataclass(frozen=True)
 class Identity:
@@ -62,6 +80,11 @@ class Identity:
     subject: str
     label: str
     role: str
+
+    @property
+    def tenant(self) -> str:
+        """The tenant the server assigns to this role; never a client-declared field."""
+        return DEMO_ROLE_TENANTS.get(self.role, "")
 
     @property
     def scope_hash(self) -> str:

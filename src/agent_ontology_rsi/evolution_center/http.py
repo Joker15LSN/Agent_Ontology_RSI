@@ -1,9 +1,12 @@
 """``/api/evolution``：优化中心只读投影面——浏览器永远只能 GET。
 
-候选、配对报告与门控运行全部由受控离线入口（``cli.py`` 的 evolution-* 命令与
+候选、配对报告、门控运行与实况复验全部由受控离线入口（``cli.py`` 的 evolution-* 命令与
 ``bootstrap.py``）写入；本路由用 ``demo_release`` 只读身份读账本，投影走
 ``contracts.projection_for``——模型 ``extra="forbid"``，盲测题干/标签/答案在这些结构
 里**没有字段可落**，泄漏面在契约层就是空集，而不是靠运行时过滤。
+
+演化证据与发布账本同属发布租户：读面先核租户再碰账本，异租户身份拿到的 403 不区分
+"不存在"与"无权"，存在性不泄漏。
 
 未运行或未授权的指标保持 null 并带 ``status``，前端按 ``gates[].status`` 呈现，
 不自行推断门控结果。
@@ -17,6 +20,7 @@ from typing import Any, Iterator
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from ..experience_center.grants import publishing_tenant
 from ..identity import authenticate
 from .contracts import CandidateSummary, EvolutionFailure, CandidateUnavailable, projection_for
 from .ledger import make_ledger
@@ -42,8 +46,11 @@ router = APIRouter(prefix="/api/evolution", tags=["evolution"])
 
 
 def _guard(request: Request) -> None:
-    if authenticate(request.app.state.settings, request.headers.get("Authorization")) is None:
+    identity = authenticate(request.app.state.settings, request.headers.get("Authorization"))
+    if identity is None:
         raise HTTPException(status_code=401, detail="需要有效的 Demo Bearer 凭证")
+    if identity.tenant != publishing_tenant(request.app.state.settings):
+        raise HTTPException(status_code=403, detail="当前身份所属租户不掌握发布与演化账本")
 
 
 @router.get("/candidates")

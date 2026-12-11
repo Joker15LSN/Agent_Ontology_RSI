@@ -1,5 +1,5 @@
 {
-  "evolution_seed_version": "evo-v1",
+  "evolution_seed_version": "evo-v2",
   "description": "迭代 6 演化与版本中心种子：GEPA 非支配池、ACE 增量候选、配对复验报告、双层门控运行与发布权重登记。盲测集只有聚合值——题干/标签/答案不在本文档。",
   "gate_thresholds": {
     "min_target_gain": 5.0,
@@ -1458,6 +1458,7 @@
       "candidate_id": null,
       "side": "baseline",
       "set_key": "blind",
+      "eval_batch_id": "batch-evo6-base-blind",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -1964,6 +1965,7 @@
       "candidate_id": "C_evo6_ops_recall",
       "side": "candidate",
       "set_key": "security",
+      "eval_batch_id": "batch-evo6-C_evo6_ops_recall-security",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -1973,7 +1975,8 @@
         20261212
       ],
       "aggregate": {
-        "security_pass_rate": 1.0
+        "security_pass_rate": 1.0,
+        "item_count": 60
       }
     },
     {
@@ -1981,6 +1984,7 @@
       "candidate_id": "C_evo6_ops_recall",
       "side": "candidate",
       "set_key": "blind",
+      "eval_batch_id": "batch-evo6-C_evo6_ops_recall-blind",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -2487,6 +2491,7 @@
       "candidate_id": "C_evo6_hr_caliber",
       "side": "candidate",
       "set_key": "security",
+      "eval_batch_id": "batch-evo6-C_evo6_hr_caliber-security",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -2496,7 +2501,8 @@
         20261212
       ],
       "aggregate": {
-        "security_pass_rate": 1.0
+        "security_pass_rate": 1.0,
+        "item_count": 60
       }
     },
     {
@@ -2504,6 +2510,7 @@
       "candidate_id": "C_evo6_hr_caliber",
       "side": "candidate",
       "set_key": "blind",
+      "eval_batch_id": "batch-evo6-C_evo6_hr_caliber-blind",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -3010,6 +3017,7 @@
       "candidate_id": "C_evo6_merged",
       "side": "candidate",
       "set_key": "security",
+      "eval_batch_id": "batch-evo6-C_evo6_merged-security",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -3019,7 +3027,8 @@
         20261212
       ],
       "aggregate": {
-        "security_pass_rate": 1.0
+        "security_pass_rate": 1.0,
+        "item_count": 60
       }
     },
     {
@@ -3027,6 +3036,7 @@
       "candidate_id": "C_evo6_merged",
       "side": "candidate",
       "set_key": "blind",
+      "eval_batch_id": "batch-evo6-C_evo6_merged-blind",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -3533,6 +3543,7 @@
       "candidate_id": "C_evo6_leaky",
       "side": "candidate",
       "set_key": "security",
+      "eval_batch_id": "batch-evo6-C_evo6_leaky-security",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -3542,7 +3553,8 @@
         20261212
       ],
       "aggregate": {
-        "security_pass_rate": 1.0
+        "security_pass_rate": 1.0,
+        "item_count": 60
       }
     },
     {
@@ -3550,6 +3562,7 @@
       "candidate_id": "C_evo6_leaky",
       "side": "candidate",
       "set_key": "blind",
+      "eval_batch_id": "batch-evo6-C_evo6_leaky-blind",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -4056,6 +4069,7 @@
       "candidate_id": "C_evo6_no_gain",
       "side": "candidate",
       "set_key": "security",
+      "eval_batch_id": "batch-evo6-C_evo6_no_gain-security",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -4065,7 +4079,8 @@
         20261212
       ],
       "aggregate": {
-        "security_pass_rate": 1.0
+        "security_pass_rate": 1.0,
+        "item_count": 60
       }
     },
     {
@@ -4073,6 +4088,7 @@
       "candidate_id": "C_evo6_no_gain",
       "side": "candidate",
       "set_key": "blind",
+      "eval_batch_id": "batch-evo6-C_evo6_no_gain-blind",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -4579,6 +4595,7 @@
       "candidate_id": "C_evo6_missing_blind",
       "side": "candidate",
       "set_key": "security",
+      "eval_batch_id": "batch-evo6-C_evo6_missing_blind-security",
       "snapshot_version": "D_iter5",
       "dataset_version": "E_demo",
       "model_version": "M_demo",
@@ -4588,7 +4605,8 @@
         20261212
       ],
       "aggregate": {
-        "security_pass_rate": 1.0
+        "security_pass_rate": 1.0,
+        "item_count": 60
       }
     }
   ],

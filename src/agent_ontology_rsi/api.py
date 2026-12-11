@@ -248,9 +248,10 @@ async def run(request: Request, payload: RunRequest) -> Any:
     identity = _run_identity(request)
 
     # 迭代 6：服务端灰度路由在流开始时解析一次——命中的 run 绑定候选发布包的资产树与
-    # 版本锚点并随流传递（粘滞），此后放量/回退都不改变这次运行；账本不可达返回 None，
+    # 版本锚点并随流传递（粘滞），此后放量/回退都不改变这次运行；灰度题在候选晋升为
+    # 当前稳定发布后按生效全量换绑（登记锚点同源的题面不受影响）；账本不可达返回 None，
     # 即回到既有 D01 在线锚点路径，非灰度场景的入口与行为完全不变。
-    release = route_release(_release_ledger(request), question.id)
+    release = route_release(_release_ledger(request), question.id, serving_bundle=question.bundle_id)
 
     async def frames() -> AsyncIterator[str]:
         try:

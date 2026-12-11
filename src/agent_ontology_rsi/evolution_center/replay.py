@@ -1,15 +1,19 @@
 """受控离线入口之一：候选发布与活跃基线的**实况配对重跑**。
 
-这条路径不产出门控数字——门控吃的是版本化种子里的配对复验报告；它证明的是两件
-真实发生的事：
+重跑证明的是三件真实发生的事，而不只是装配得起来：
 
 * **兼容性**：候选发布包（v2 资产树 + 候选锚点）能在真内核上装配、鉴权、完整流式
-  跑完，锚点盖的是候选 bundle 的版本值——版本中心放行前的兼容性锁在这里有实跑证据；
-* **对齐**：把真实轨迹事件序列（``enterprise.*`` 锚点齐全的入库面）逐题与参考轨迹
-  τ* 语义对齐，产出**最早偏离步点**与责任组件，写进账本的 alignment 行。
+  跑完；`AnswerBlocked` 这类**预期内的业务拦截**按登记预期计通过，不折进兼容性失败——
+  拦截本身就是被测行为；意外异常与"预期被拦截却放行/预期放行却改口"才算失败。
+* **发布级配对报告**：矩阵两侧各产出一条 ``set_key="release"`` 的报告行，锚点
+  （快照/题库/模型/harness）逐字段取自**真运行**的 started 封套，seed、题项、
+  (question, seed) 配对、评测批次号与题量齐全——版本中心的放行证据由此可回溯到实跑，
+  而不是只引用种子里的静态数字。
+* **预测核对**：候选声明的"域内不退化"（经营 + 员工两域）用两侧实跑通过率之差重算，
+  写进 ``actual.prediction_checks``，门控的 ``non_regression:*`` 核对优先取这份实测值。
 
-结果按候选状态机落账（``proposed|aligned → replayed``），``actual`` 块带稳定 ID：
-同候选同题集的 ``align_{candidate}_{question}_seed{n}[_dev]`` 可被验收逐字段复算。
+结果按候选状态机落账（``proposed|aligned → replayed``），报告与 ``actual`` 带稳定 ID：
+同候选同 seed 的 ``rep_live_{candidate}_{side}_release`` 可被验收逐字段复算。
 """
 
 from __future__ import annotations
@@ -25,6 +29,25 @@ from .alignment import align_trajectory
 from .contracts import CandidateUnavailable, InvalidEvidence
 from .ledger import SeedDocument
 
+# 实况矩阵：两侧都必须只差 harness 一代——题集全部登记在活跃稳定发布的发布包上
+# （基线封套 H_iter5），覆盖经营（contract_ops）与员工（hr_org）两个域。
+# `expect` 是登记的可复算预期：q_d05_caliber_block 的强制口径拦截本身就是 D05/D06
+# 的被测行为，两侧都应当以 AnswerBlocked 收口。
+LIVE_MATRIX: tuple[dict[str, Any], ...] = (
+    {"question_id": "q_d05_caliber_fix", "domain": "contract_ops", "expect": "verified"},
+    {"question_id": "q_d05_caliber_block", "domain": "contract_ops", "expect": "blocked"},
+    {"question_id": "q_d05_hr_headcount", "domain": "hr_org", "expect": "verified"},
+)
+_MATRIX_BY_ID = {str(row["question_id"]): row for row in LIVE_MATRIX}
+_ANCHOR_FIELDS = {
+    "snapshot_version": "enterprise.data_snapshot",
+    "dataset_version": "enterprise.evaluation_version",
+    "model_version": "enterprise.model_version",
+    "harness_version": "enterprise.harness_version",
+}
+# 域内退化容忍：与门控 max_global_reg_drop 同一口径（百分点）。
+NON_REGRESSION_FLOOR_PP = -1.0
+
 
 @dataclass
 class ReplaySide:
@@ -34,20 +57,36 @@ class ReplaySide:
     answer: str
     error: str | None
     events: list[dict[str, Any]] = field(default_factory=list)
+    envelope: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def observed(self) -> str:
+        """真运行的收口语义：放行 / 预期拦截 / 意外失败，三者互斥。"""
+        if self.error is None:
+            return "verified"
+        return "blocked" if self.error.startswith("AnswerBlocked") else "failed"
 
     def as_row(self) -> dict[str, Any]:
-        return {
+        row = {
             "question_id": self.question_id,
             "trace_id": self.trace_id,
             "duration_ms": self.duration_ms,
             "answer_chars": len(self.answer),
-            "status": "failed" if self.error else "succeeded",
+            "status": self.observed,
             "events": len(self.events),
         }
+        if self.error and self.observed == "failed":
+            row["error"] = self.error
+        return row
 
 
 def _run_identity(settings: Settings) -> Identity:
-    token = mint(settings, "operator")
+    """重跑身份取口径权威 Owner：两域题集都要能真取数，租户由服务端映射判定。
+
+    用宽权限身份跑证据是刻意的——证据要证明"装配/核验在权威口径下成立"，而不是
+    某个受限角色恰好被放行；无权拦截在迭代 5 已有独立用例。
+    """
+    token = mint(settings, "authoritative_owner")
     identity = authenticate(settings, f"Bearer {token}")
     if identity is None:
         raise InvalidEvidence("无法为离线重跑解析 Demo 身份")
@@ -64,9 +103,12 @@ async def _run_one(
     outcome = RunOutcome()
     events: list[dict[str, Any]] = []
     trace_id: str | None = None
+    envelope: dict[str, Any] = {}
     started = time.perf_counter()
     async for frame in harness.stream(question_id, identity=identity, outcome=outcome, release=release):
-        if frame.name == "semantic_event":
+        if frame.name == "started":
+            envelope = dict(frame.data.get("envelope") or {})
+        elif frame.name == "semantic_event":
             events.append({"name": frame.data.get("name"), "payload": frame.data.get("payload") or {}})
         elif frame.name in ("done", "run_error"):
             trace_id = frame.data.get("trace_id") or trace_id
@@ -77,6 +119,7 @@ async def _run_one(
         answer=outcome.answer,
         error=outcome.error,
         events=events,
+        envelope=envelope,
     )
 
 
@@ -93,6 +136,91 @@ def candidate_release_row(candidate: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _token_cost(prompt: str, answer: str) -> float:
+    from ..demo_model import estimate_tokens
+
+    return round((estimate_tokens(prompt) + estimate_tokens(answer)) / 1000.0, 2)
+
+
+def _side_anchors(rows: Sequence[ReplaySide]) -> dict[str, str]:
+    """一侧的发布级锚点=真运行封套的一致值；矩阵内部不一致即证据不可溯源，直接拒绝落账。"""
+    anchors: dict[str, str] = {}
+    for key, column in _ANCHOR_FIELDS.items():
+        values = {str(row.envelope.get(column) or "") for row in rows}
+        if len(values) != 1 or "" in values:
+            raise InvalidEvidence(f"实况矩阵锚点 {key} 在运行封套里不一致或缺失: {sorted(values)}")
+        anchors[key] = values.pop()
+    return anchors
+
+
+def _release_report(
+    candidate_id: str,
+    side: str,
+    rows: Sequence[ReplaySide],
+    *,
+    seed: int,
+    batch_id: str,
+) -> dict[str, Any]:
+    matrix_rows = [row for row in rows if row.question_id in _MATRIX_BY_ID]
+    anchors = _side_anchors(matrix_rows)
+    items = [
+        {
+            "question_id": row.question_id,
+            "seed": seed,
+            "passed": row.observed == _MATRIX_BY_ID[row.question_id]["expect"],
+            "observed": row.observed,
+            "expected": _MATRIX_BY_ID[row.question_id]["expect"],
+            "cluster": _MATRIX_BY_ID[row.question_id]["domain"],
+            "duration_ms": row.duration_ms,
+            "token_cost": _token_cost("", row.answer),
+            "trace_id": row.trace_id,
+        }
+        for row in matrix_rows
+    ]
+    passed = sum(1 for item in items if item["passed"])
+    return {
+        "id": f"rep_live_{candidate_id}_{side}_release",
+        "candidate_id": candidate_id,
+        "side": side,
+        "set_key": "release",
+        "eval_batch_id": batch_id,
+        **anchors,
+        "seeds": [seed],
+        "items": items,
+        "aggregate": {
+            "pass_rate": round(100.0 * passed / len(items), 2) if items else 0.0,
+            "item_count": len(items),
+        },
+    }
+
+
+def _domain_pass_rate(report: Mapping[str, Any]) -> dict[str, float]:
+    rates: dict[str, list[int]] = {}
+    for item in report.get("items") or []:
+        bucket = rates.setdefault(str(item.get("cluster") or ""), [0, 0])
+        bucket[1] += 1
+        bucket[0] += 1 if item.get("passed") else 0
+    return {domain: 100.0 * hit / total for domain, (hit, total) in rates.items() if total}
+
+
+def _prediction_checks(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """发布级实测的"域内不退化"核对：候选相对活跃基线的逐域通过率差。"""
+    base = _domain_pass_rate(baseline)
+    cand = _domain_pass_rate(candidate)
+    checks: list[dict[str, Any]] = []
+    for domain in sorted(set(base) & set(cand)):
+        delta = round(cand[domain] - base[domain], 2)
+        checks.append({
+            "key": f"non_regression:{domain}",
+            "predicted": f">= {NON_REGRESSION_FLOOR_PP} pp",
+            "measured": delta,
+            "met": delta >= NON_REGRESSION_FLOOR_PP,
+            "baseline_pass_rate": base[domain],
+            "candidate_pass_rate": cand[domain],
+        })
+    return checks
+
+
 async def replay_candidate(
     settings: Settings,
     ledger: Any,
@@ -102,29 +230,55 @@ async def replay_candidate(
     harness: RunHarness | None = None,
     questions: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """两侧各跑一遍题集：基线侧走既有 v1 资产，候选侧走登记的候选发布。"""
+    """两侧各跑一遍（实况矩阵 ∪ 候选重跑题集），落账发布级配对报告与预测核对。"""
     candidate = ledger.candidate(candidate_id)
     if candidate is None:
         raise CandidateUnavailable(f"候选 {candidate_id} 不在账本内")
-    question_ids = list(questions or candidate.get("replay_questions") or [])
-    if not question_ids:
+    focus_ids = list(questions or candidate.get("replay_questions") or [])
+    if not focus_ids:
         raise InvalidEvidence(f"候选 {candidate_id} 未登记重跑题集")
+    question_ids = list(dict.fromkeys([str(row["question_id"]) for row in LIVE_MATRIX] + focus_ids))
     harness = harness or default_harness(settings)
     release = candidate_release_row(candidate)
     identity = _run_identity(settings)
+    replay_seed = int(candidate.get("seed") or 0)
+    batch_id = f"live-{candidate_id}-{replay_seed}"
 
     sides: dict[str, list[ReplaySide]] = {}
     for side, side_release in (("baseline", None), ("candidate", release)):
         sides[side] = [await _run_one(harness, qid, identity=identity, release=side_release) for qid in question_ids]
 
-    failures = [f"{side}/{row.question_id}" for side, rows in sides.items() for row in rows if row.error]
+    failures: list[str] = []
+    for side, rows in sides.items():
+        for row in rows:
+            expected = _MATRIX_BY_ID.get(row.question_id, {}).get("expect")
+            if row.observed == "failed" or (expected is not None and row.observed != expected):
+                failures.append(f"{side}/{row.question_id}")
     compatibility = {
         "all_passed": not failures,
         "failed": failures,
-        "note": f"候选发布 {release['id']} 在真内核完成 {len(question_ids) * 2} 次配对重跑" if not failures else "存在失败运行",
+        "note": (
+            f"候选发布 {release['id']} 在真内核完成 {len(question_ids) * 2} 次配对重跑"
+            if not failures else "存在失败运行或预期偏离"
+        ),
         "envelope_stamped": not failures and all(row.events for rows in sides.values() for row in rows),
+        "blocked_expected": sorted(
+            f"{side}/{row.question_id}"
+            for side, rows in sides.items()
+            for row in rows
+            if row.observed == "blocked"
+        ),
         "evidence_source": "live-replay",
     }
+
+    release_reports = {
+        side: _release_report(candidate_id, side, rows, seed=replay_seed, batch_id=batch_id)
+        for side, rows in sides.items()
+    }
+    for report in release_reports.values():
+        ledger.record_report(report)
+    prediction_checks = _prediction_checks(release_reports["baseline"], release_reports["candidate"])
+
     references = seed.references
     alignment_rows: list[dict[str, Any]] = []
     for row in sides["candidate"]:
@@ -138,26 +292,36 @@ async def replay_candidate(
                 str(row.trace_id),
                 row.events,
                 reference,
-                seed=int(candidate.get("seed") or 0),
+                seed=replay_seed,
             )
         )
     actual = {
-        "status": "live-replay-compatibility",
+        "status": "live-replay-verified" if compatibility["all_passed"] else "live-replay-compatibility",
         "measured": {
             "live_runs": sum(len(rows) for rows in sides.values()),
             "divergences": sum(1 for row in alignment_rows if row.get("diverged")),
             "compatibility": "pass" if compatibility["all_passed"] else "fail",
         },
-        "prediction_checks": [],
+        "prediction_checks": prediction_checks,
         "live_replay": {
-            "seed": int(candidate.get("seed") or 0),
+            "seed": replay_seed,
+            "batch_id": batch_id,
             "questions": question_ids,
+            "matrix": [dict(row) for row in LIVE_MATRIX],
+            "release_report_ids": [report["id"] for report in release_reports.values()],
             "compatibility": compatibility,
             "sides": {side: [row.as_row() for row in rows] for side, rows in sides.items()},
         },
     }
     ledger.record_replay(candidate_id, alignments=alignment_rows, actual=actual)
-    return {"candidate_id": candidate_id, "compatibility": compatibility, "alignments": alignment_rows, "actual": actual}
+    return {
+        "candidate_id": candidate_id,
+        "compatibility": compatibility,
+        "release_reports": [report["id"] for report in release_reports.values()],
+        "prediction_checks": prediction_checks,
+        "alignments": alignment_rows,
+        "actual": actual,
+    }
 
 
 def default_harness(settings: Settings) -> RunHarness:
@@ -178,4 +342,11 @@ def default_harness(settings: Settings) -> RunHarness:
     )
 
 
-__all__ = ["ReplaySide", "candidate_release_row", "default_harness", "replay_candidate"]
+__all__ = [
+    "LIVE_MATRIX",
+    "NON_REGRESSION_FLOOR_PP",
+    "ReplaySide",
+    "candidate_release_row",
+    "default_harness",
+    "replay_candidate",
+]
