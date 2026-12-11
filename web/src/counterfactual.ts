@@ -17,7 +17,9 @@
  * - `cases[]` 的 `id/title/domains/can_run` 与 `runs[]` 的 `id/case_id/status` 必填且类型固定，违反契约按
  *   `invalid` 处理，不静默补齐。
  * - `diagnosis`／`interventions`／`matrix`／`effects`／`confidence_intervals`／`gate` 是"已生成才有"的字段：
- *   缺省或 `null` 一律保留为 `null`，由页面显示"服务端尚未生成"，不从任何示意数据推断放行。
+ *   缺省、`null` 或空对象／空数组一律保留为 `null`，由页面显示"服务端尚未生成"，不从任何示意数据推断放行。
+ * - 服务端说明优先取 `error`／`reason`／`blocked_reason`；后端只在 `notes` 与 `failures` 里给说明时汇总两者，
+ *   不因此误标"服务端未给出说明"。
  * - 契约规定含义的字段在本模块内归一为固定展示结构：矩阵四格的本体／Harness／模型／快照／Dataset／种子／
  *   样本量／通过率，效应与置信区间的 `*_pp`／`low_pp`／`high_pp`，干预的算子／阶段／结果／证据引用，门控的
  *   结论与理由。缺一项即标为缺失并保留空值，不猜测；取值未规定的其余字段按可展示的行原样保留。
@@ -117,7 +119,7 @@ const ANCHOR_ALIASES: Record<AnchorKey, string[]> = {
   ontology: ['ontology', 'ontology_version'],
   harness: ['harness', 'harness_version'],
   model: ['model', 'model_version'],
-  snapshot: ['snapshot', 'data_snapshot', 'snapshot_id'],
+  snapshot: ['snapshot', 'snapshot_version', 'data_snapshot', 'snapshot_id'],
   dataset: ['dataset', 'dataset_version', 'eval_dataset', 'evaluation_dataset'],
   seeds: ['seeds', 'seed', 'seed_list'],
   sample_size: ['sample_size', 'sample_count', 'samples', 'item_count', 'paired_samples', 'n'],
@@ -211,14 +213,23 @@ const CELL_KEY_KEYS = ['cell', 'arm', 'id', 'key', 'slot'];
 const CELL_LABEL_KEYS = ['label', 'name', 'title', 'description'];
 const CELL_STATUS_KEYS = ['status', 'state'];
 const INTERVENTION_OPERATOR_KEYS = ['operator', 'operator_name', 'name', 'intervention', 'oracle', 'id'];
-const INTERVENTION_STAGE_KEYS = ['stage', 'phase', 'injection_point', 'target', 'hook', 'layer'];
+const INTERVENTION_STAGE_KEYS = ['stage', 'seam', 'phase', 'injection_point', 'target', 'hook', 'layer'];
 const INTERVENTION_RESULT_KEYS = ['result', 'outcome', 'verdict', 'status', 'restored'];
+const INTERVENTION_NOTE_KEYS = ['result_note'];
+const INTERVENTION_RECOVERED_KEYS = ['recovered'];
 const INTERVENTION_EVIDENCE_KEYS = [
   'evidence',
   'evidence_refs',
   'evidence_references',
   'evidence_ids',
   'references',
+];
+/** 证据引用对象里按固定顺序展示的字段；被服务端裁剪为空的字段略去，不回填、不伪造。 */
+const EVIDENCE_FIELDS: { key: string; label: string }[] = [
+  { key: 'trace_id', label: '轨迹' },
+  { key: 'question_id', label: '题目' },
+  { key: 'seed', label: '种子' },
+  { key: 'terminal', label: '终态' },
 ];
 const DIAGNOSIS_LABEL_KEYS = ['layer', 'name', 'label', 'stage', 'question', 'id', 'step'];
 const DIAGNOSIS_ARRAY_KEYS = ['layers', 'tree', 'items', 'steps', 'nodes'];
@@ -241,7 +252,10 @@ const REPORT_KNOWN_KEYS = [
   'error',
   'reason',
   'blocked_reason',
+  'notes',
+  'failures',
 ];
+const REPORT_MESSAGE_KEYS = ['error', 'reason', 'blocked_reason'];
 
 const EFFECT_FIELDS: { key: EffectKey; label: string; aliases: string[] }[] = [
   { key: 'ontology', label: '本体独立效应', aliases: ['ontology_pp', 'ontology'] },
@@ -275,10 +289,9 @@ function formatNumber(value: number): string {
   return String(Number(value.toFixed(6)));
 }
 
-/** 通过率原值始终展示；0..1 的原值另附百分比换算，换算不覆盖原值。 */
+/** 通过率与效应同口径：后端统一给百分点（0..100），不再按 0..1 比例二次换算。 */
 function formatPassRate(value: number): string {
-  const raw = formatNumber(value);
-  return value >= 0 && value <= 1 ? `${raw}（${(value * 100).toFixed(1)}%）` : raw;
+  return `${formatNumber(value)}%`;
 }
 
 function anchorOf(key: AnchorKey, label: string, source: JsonRecord): MatrixAnchor {
@@ -320,24 +333,58 @@ function orderCells(cells: MatrixCell[]): MatrixCell[] {
   return [...cells].sort((left, right) => rank(left) - rank(right));
 }
 
+function isBlank(value: unknown): boolean {
+  return value === null || value === undefined || value === '';
+}
+
+/** 干预结果：后端给布尔 `recovered` 与文本 `result_note`，布尔映射为可读结论后与文本合并。 */
+function interventionResult(source: JsonRecord): string | null {
+  const text = firstString(source, INTERVENTION_RESULT_KEYS);
+  if (text) return text;
+  const parts: string[] = [];
+  const recovered = firstPresent(source, INTERVENTION_RECOVERED_KEYS);
+  if (typeof recovered === 'boolean') parts.push(recovered ? '已恢复' : '未恢复');
+  const note = firstString(source, INTERVENTION_NOTE_KEYS);
+  if (note) parts.push(note);
+  return parts.length > 0 ? parts.join('：') : null;
+}
+
+/** 一条证据引用 → 可读文本；对象按登记字段展开，被裁剪为空的字段（如 trace_id）不补。 */
+function formatEvidence(item: unknown): string | null {
+  if (typeof item === 'string') return item === '' ? null : item;
+  if (!isRecord(item)) return isBlank(item) ? null : formatValue(item);
+  const known = new Set(EVIDENCE_FIELDS.map((field) => field.key));
+  const parts: string[] = [];
+  for (const field of EVIDENCE_FIELDS) {
+    if (isBlank(item[field.key])) continue;
+    parts.push(`${field.label} ${formatValue(item[field.key])}`);
+  }
+  for (const [key, value] of Object.entries(item)) {
+    if (known.has(key) || isBlank(value)) continue;
+    parts.push(`${key}=${formatValue(value)}`);
+  }
+  return parts.length > 0 ? parts.join('，') : null;
+}
+
+function parseEvidence(source: JsonRecord): string[] {
+  const raw = firstPresent(source, INTERVENTION_EVIDENCE_KEYS);
+  const items = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
+  return items.map(formatEvidence).filter((text): text is string => text !== null);
+}
+
 function parseIntervention(value: unknown, context: string, operatorFallback: string | null): Intervention {
   const source = asRecord(value, context);
-  const evidenceRaw = firstPresent(source, INTERVENTION_EVIDENCE_KEYS);
-  const evidence =
-    typeof evidenceRaw === 'string'
-      ? [evidenceRaw]
-      : Array.isArray(evidenceRaw)
-        ? evidenceRaw.map((item) => formatValue(item))
-        : [];
   return {
     operator: firstString(source, INTERVENTION_OPERATOR_KEYS) ?? operatorFallback,
     stage: firstString(source, INTERVENTION_STAGE_KEYS),
-    result: firstString(source, INTERVENTION_RESULT_KEYS),
-    evidence,
+    result: interventionResult(source),
+    evidence: parseEvidence(source),
     rows: rowsOf(source, [
       ...INTERVENTION_OPERATOR_KEYS,
       ...INTERVENTION_STAGE_KEYS,
       ...INTERVENTION_RESULT_KEYS,
+      ...INTERVENTION_NOTE_KEYS,
+      ...INTERVENTION_RECOVERED_KEYS,
       ...INTERVENTION_EVIDENCE_KEYS,
     ]),
   };
@@ -436,11 +483,16 @@ function boundNumber(container: unknown, aliases: readonly string[], keys: reado
   return null;
 }
 
-/** 效应点估计与置信区间按同名指标合并成四行；两侧都缺时整段保留为 `null`。 */
+function isEmptyPayload(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (Array.isArray(value)) return value.length === 0;
+  if (isRecord(value)) return Object.keys(value).length === 0;
+  return false;
+}
+
+/** 效应点估计与置信区间按同名指标合并成四行；两侧都没有任何指标时整段视为尚未生成。 */
 function parseEffects(effects: unknown, intervals: unknown): EffectsView | null {
-  if ((effects === null || effects === undefined) && (intervals === null || intervals === undefined)) {
-    return null;
-  }
+  if (isEmptyPayload(effects) && isEmptyPayload(intervals)) return null;
   const consumed = EFFECT_FIELDS.flatMap((field) => field.aliases);
   const extra = [
     ...(isRecord(effects) ? rowsOf(effects, consumed) : []),
@@ -494,13 +546,40 @@ function parseSummary(value: unknown, context: string): CounterfactualRunSummary
   };
 }
 
+function noteTexts(value: unknown): string[] {
+  if (typeof value === 'string') return value === '' ? [] : [value];
+  if (!Array.isArray(value)) return [];
+  return value.filter((item) => !isBlank(item)).map((item) => formatValue(item));
+}
+
+function failureTexts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => {
+      if (!isRecord(item)) return isBlank(item) ? '' : formatValue(item);
+      const id = firstString(item, ['id', 'code', 'kind']);
+      const detail = firstString(item, ['detail', 'message', 'reason']);
+      if (id && detail) return `${id}：${detail}`;
+      return detail ?? id ?? formatValue(item);
+    })
+    .filter((text) => text !== '');
+}
+
+/** 服务端说明：优先单字段；后端未完成或被阻断时把 `notes` 与 `failures` 汇总成可读说明。 */
+function reportMessage(source: JsonRecord): string | null {
+  const explicit = firstString(source, REPORT_MESSAGE_KEYS);
+  if (explicit) return explicit;
+  const parts = [...noteTexts(source.notes), ...failureTexts(source.failures)];
+  return parts.length > 0 ? parts.join('；') : null;
+}
+
 function parseReport(value: unknown, context = 'CounterfactualReport'): CounterfactualReport {
   const source = asRecord(value, context);
   const summary = parseSummary(source, context);
   return {
     ...summary,
     phase: phaseOf(summary.status),
-    message: firstString(source, ['error', 'reason', 'blocked_reason']),
+    message: reportMessage(source),
     gate_note: readNullableString(source, 'gate_reason', context),
     diagnosis: parseDiagnosis(source.diagnosis),
     interventions: parseInterventions(source.interventions),

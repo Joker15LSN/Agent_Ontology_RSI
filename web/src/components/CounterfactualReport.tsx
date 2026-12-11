@@ -36,7 +36,7 @@ function DiagnosisSection({ diagnosis }: { diagnosis: DiagnosisView }) {
 }
 
 function InterventionsSection({ view }: { view: InterventionsView }) {
-  if (view.items.length === 0) return <p className="status">服务端未返回干预条目。</p>;
+  if (view.items.length === 0) return <p className="status">服务端尚未生成干预证据（返回空数组）。</p>;
   const withRows = view.items.filter((item) => item.rows.length > 0);
   return (
     <>
@@ -80,7 +80,7 @@ function InterventionsSection({ view }: { view: InterventionsView }) {
 }
 
 function MatrixSection({ view }: { view: MatrixView }) {
-  if (view.cells.length === 0) return <p className="status">服务端未返回四格数据。</p>;
+  if (view.cells.length === 0) return <p className="status">服务端尚未生成四格回放矩阵（返回空数组）。</p>;
   const withRows = view.cells.filter((cell) => cell.rows.length > 0);
   return (
     <>
@@ -163,6 +163,8 @@ function GateSection({ gate, note }: { gate: GateConclusion | null; note: string
       </p>
     );
   }
+  // `not_run` 只表示服务端还没算过门控：按原值展示并明说尚未出具放行结论，不从空值推断放行。
+  const pending = gate.conclusion?.trim().toLowerCase() === 'not_run';
   return (
     <>
       <p className="detail-title">
@@ -171,6 +173,12 @@ function GateSection({ gate, note }: { gate: GateConclusion | null; note: string
           {gate.conclusion ?? '未给出结论字段'}
         </span>
       </p>
+      {pending && (
+        <p className="status">
+          服务端尚未出具放行结论（服务端取值 {gate.conclusion}）；页面不从空值推断放行。
+          {note ? `说明：${note}` : ''}
+        </p>
+      )}
       {gate.reasons.length > 0 ? (
         <ul>
           {gate.reasons.map((reason, index) => (
@@ -178,7 +186,7 @@ function GateSection({ gate, note }: { gate: GateConclusion | null; note: string
           ))}
         </ul>
       ) : (
-        <p className="status">服务端未给出理由。</p>
+        !pending && <p className="status">服务端未给出理由。</p>
       )}
       {gate.rows.length > 0 && <FieldRows rows={gate.rows} />}
     </>
