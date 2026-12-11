@@ -37,6 +37,7 @@ type StoredState = {
   label: string;
   trajectory: Trajectory | null;
   message: string;
+  identityBound: boolean;
 };
 
 const EMPTY_RUN: RunState = {
@@ -49,7 +50,13 @@ const EMPTY_RUN: RunState = {
   message: '',
 };
 
-const EMPTY_STORED: StoredState = { status: 'idle', label: '', trajectory: null, message: '' };
+const EMPTY_STORED: StoredState = {
+  status: 'idle',
+  label: '',
+  trajectory: null,
+  message: '',
+  identityBound: false,
+};
 
 const RUN_STATUS_TEXT: Record<RunStatus, string> = {
   idle: '尚未提交运行。',
@@ -112,7 +119,11 @@ export default function App() {
   const [traceInput, setTraceInput] = useState('');
   const runController = useRef<AbortController | null>(null);
   const storedController = useRef<AbortController | null>(null);
-  const lastStoredLoad = useRef<{ label: string; load: (signal: AbortSignal) => Promise<Trajectory> } | null>(null);
+  const lastStoredLoad = useRef<{
+    label: string;
+    load: (signal: AbortSignal) => Promise<Trajectory>;
+    identityBound: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -161,24 +172,39 @@ export default function App() {
     runController.current?.abort();
   }
 
-  async function openTrajectory(label: string, load: (signal: AbortSignal) => Promise<Trajectory>) {
+  async function openTrajectory(
+    label: string,
+    load: (signal: AbortSignal) => Promise<Trajectory>,
+    identityBound = false,
+  ) {
     storedController.current?.abort();
     const controller = new AbortController();
     storedController.current = controller;
-    lastStoredLoad.current = { label, load };
-    setStored({ status: 'loading', label, trajectory: null, message: '' });
+    lastStoredLoad.current = { label, load, identityBound };
+    setStored({ status: 'loading', label, trajectory: null, message: '', identityBound });
     try {
       const trajectory = await load(controller.signal);
-      setStored({ status: 'loaded', label, trajectory, message: '' });
+      if (controller.signal.aborted) return;
+      setStored({ status: 'loaded', label, trajectory, message: '', identityBound });
     } catch (cause) {
       if (controller.signal.aborted) return;
-      setStored({ status: 'failed', label, trajectory: null, message: describeError(cause) });
+      setStored({ status: 'failed', label, trajectory: null, message: describeError(cause), identityBound });
     }
   }
 
   function retryStored() {
     const last = lastStoredLoad.current;
-    if (last) void openTrajectory(last.label, last.load);
+    if (last) void openTrajectory(last.label, last.load, last.identityBound);
+  }
+
+  /** 身份切换或清除：撤销受限回放请求，并让该身份已加载的受限轨迹与重试入口一起失效。 */
+  function resetIdentityBoundTrajectory() {
+    if (!lastStoredLoad.current?.identityBound) return;
+    storedController.current?.abort();
+    storedController.current = null;
+    lastStoredLoad.current = null;
+    setStored(EMPTY_STORED);
+    setTraceInput('');
   }
 
   function searchTrace(traceId: string) {
@@ -187,10 +213,10 @@ export default function App() {
     void openTrajectory(`持久化轨迹 ${id}`, (signal) => fetchPersistedTrace(id, signal));
   }
 
-  function openTraceFromExperience(traceId: string) {
+  function openTraceFromExperience(traceId: string, load: (signal: AbortSignal) => Promise<Trajectory>) {
     setView('trajectory');
     setTraceInput(traceId);
-    searchTrace(traceId);
+    void openTrajectory(`经验证据轨迹 ${traceId}`, load, true);
   }
 
   return (
@@ -240,7 +266,12 @@ export default function App() {
       {view === 'evaluation' && <EvaluationWorkbench />}
       {view === 'ontology' && <OntologyWorkbench />}
       {view === 'governance' && <GovernanceWorkbench />}
-      {view === 'experience' && <ExperienceWorkbench onOpenTrace={openTraceFromExperience} />}
+      {/* 经验身份必须活过"详情 → 轨迹工作台 → 返回"的往返，否则已加载的受限轨迹无从撤销。 */}
+      <ExperienceWorkbench
+        hidden={view !== 'experience'}
+        onOpenTrace={openTraceFromExperience}
+        onIdentityReset={resetIdentityBoundTrajectory}
+      />
 
       <section aria-labelledby="run-heading" hidden={view !== 'trajectory'}>
         <h2 id="run-heading">运行 Demo 问题</h2>
