@@ -28,8 +28,9 @@ from typing import Any, Mapping, Sequence
 
 from ..experience import REDACTION_VERSION, build_record, redact, scan_for_leaks
 from ..runtime import EXPERIENCE_SEED_VERSION, Settings, load_versioned_document
+from ..store import provenance_columns
 from .contracts import Entry, Evidence, count_tokens
-from .grants import DEPARTMENT, PERSONAL, PUBLIC
+from .grants import DEPARTMENT, ExperienceScopes, PERSONAL, PUBLIC
 from .repository import encode
 
 TRACE_LABEL = "原始轨迹回放"
@@ -133,6 +134,18 @@ def _p95(values: Sequence[float]) -> float:
     return round(float(ordered[index]), 1)
 
 
+def _tightest(*scopes: str | None) -> str | None:
+    """The most restrictive of the declared scopes; ``None`` means nothing was declared.
+
+    经验作用域只会因为更可信的证据而收紧，不会因为种子没写就放宽：题目声明的 public 遇上一条
+    被盖章为 department 的轨迹时，episode 仍按 department 发布。不在枚举里的值按最严处理。
+    """
+    known = [str(scope) for scope in scopes if scope]
+    if not known:
+        return None
+    return min(known, key=lambda item: _SCOPE_ORDER.index(item) if item in _SCOPE_ORDER else -1)
+
+
 def _entry_from(raw: Mapping[str, Any]) -> Entry:
     evidence = tuple(
         Evidence(
@@ -188,6 +201,13 @@ class ExperienceFunnel:
         }
         self.domain_departments = {
             str(key): str(value) for key, value in (self.seed.get("domain_departments") or {}).items()
+        }
+        # 受限域 → 归属部门：一次运行真实持有过这些域，它的轨迹就不是公开的（与回放判定同一份规则）。
+        self.scopes = ExperienceScopes.from_seed(self.seed)
+        # 已登记的业务域：归属部门表加上题面声明的域。晋升只认这里的域，重复声明不算两个域。
+        self.registered_domains = {
+            *self.domain_departments,
+            *(domain for domains in self.question_domains.values() for domain in domains),
         }
         self.candidates = [dict(item) for item in (self.seed.get("promotion_candidates") or [])]
 
@@ -247,21 +267,46 @@ class ExperienceFunnel:
             if not trace_id:
                 held.append({"question_id": question_id, "reason": "轨迹缺少 trace_id，无法建立回放锚点"})
                 continue
-            scope = self.question_scopes.get(question_id)
-            if scope is None:
+            provenance = provenance_columns(row)
+            if provenance["tenant"] and provenance["tenant"] != self.tenant:
+                # 运行属于谁的租户，是入库时服务端盖上去的，比题面声明更可信：另一租户的运行
+                # ——哪怕它跑的是同一道题——也不会进本租户的经验库。
+                held.append(
+                    {
+                        "question_id": question_id,
+                        "trace_id": trace_id,
+                        "reason": f"轨迹租户 {provenance['tenant']} 与经验发布租户 {self.tenant} 不一致，按租户隔离",
+                    }
+                )
+                continue
+            declared = self.question_scopes.get(question_id)
+            if declared is None:
+                # 种子没声明题目作用域就无从判定边界：轨迹自己的 public 章不能替代这份声明，
+                # 否则一个未登记的题目会因为默认可见性而被发布。
                 held.append(
                     {"question_id": question_id, "trace_id": trace_id, "reason": "题目未在版本化种子中声明经验作用域"}
                 )
                 continue
+            honoured, owner = self.scopes.boundary(
+                question_id,
+                stamped=provenance["visibility"],
+                effective_domains=provenance["effective_domains"],
+                stamped_department=provenance["owner_department"],
+            )
+            scope = honoured
             if scope == PERSONAL:
-                # The persisted trajectory row carries no writer identity, so the funnel cannot
-                # attribute a personal note to anyone.  Personal entries come from the seed.
+                # A personal run belongs to the subject who wrote it; the funnel publishes shared
+                # experience only, and personal entries come from the seed.
                 held.append(
                     {"question_id": question_id, "trace_id": trace_id, "reason": "个人作用域条目不由自动漏斗派生"}
                 )
                 continue
             record = build_record(row)
-            domains = self.question_domains.get(question_id) or []
+            declared = self.question_domains.get(question_id) or []
+            # 域按这次运行**实际生效**的授权收窄：越权请求被拒的域不能算作这次验证过的域。
+            domains = [domain for domain in declared if domain in provenance["effective_domains"]] or (
+                declared if not provenance["effective_domains"] else []
+            )
             title = _fit(str(record.get("prompt") or question_id), 60)
             answer = str(record.get("answer") or "").strip() or "（该运行没有可对外展示的最终答复）"
             summary = _fit(answer, self.policy.episode_max_tokens - count_tokens(title))
@@ -277,8 +322,12 @@ class ExperienceFunnel:
                         domains=tuple(domains),
                         scope=scope,  # type: ignore[arg-type]
                         updated_at=str(record.get("created_at") or ""),
-                        tenant=self.tenant,
-                        department=self._department_for(domains, scope=scope),
+                        tenant=provenance["tenant"] or self.tenant,
+                        department=self._department_for(
+                            domains,
+                            scope=scope,
+                            owner=owner,
+                        ),
                         evidence=(Evidence(id=f"ev-{trace_id[:12]}", label=TRACE_LABEL, trace_id=trace_id),),
                         metrics={
                             "runs": 1,
@@ -324,6 +373,9 @@ class ExperienceFunnel:
                 held.append({"domain": domain, "questions": questions, "reason": "该域没有成功的运行，不形成正向规律"})
                 continue
             scope = _narrowest([item.scope for item in members])
+            # 聚类的归属跟着证据走：成员都指向同一个部门时才继承它，否则回落到域表。
+            clustered = sorted({item.department for item in members if item.department})
+            owner = clustered[0] if len(clustered) == 1 else ""
             runs = sum(int(item.metrics.get("runs") or 0) for item in members)
             summary = _fit(
                 f"{domain} 域在 {len(questions)} 道独立题目、{runs} 次运行中复现同一处理方式：{self._note(members)}。"
@@ -342,12 +394,18 @@ class ExperienceFunnel:
                         scope=scope,  # type: ignore[arg-type]
                         updated_at=max((item.updated_at for item in members), default=""),
                         tenant=self.tenant,
-                        department=self._department_for([domain], scope=scope),
+                        department=self._department_for([domain], scope=scope, owner=owner),
                         evidence=tuple(
                             Evidence(
                                 id=f"ev-{domain}-{index}",
                                 label=f"{item.id}｜{PATTERN_LABEL}",
-                                trace_id=(item.evidence[0].trace_id if item.evidence else None),
+                                # 卡片给出就能回放：比聚类边界更松的成员只留标签，
+                                # 否则一张 department 卡会指向一条谁都能回放的轨迹。
+                                trace_id=(
+                                    item.evidence[0].trace_id
+                                    if item.evidence and item.scope == scope
+                                    else None
+                                ),
                             )
                             for index, item in enumerate(members, start=1)
                         ),
@@ -380,11 +438,17 @@ class ExperienceFunnel:
         """Decide every candidate against the versioned gates; a rejection keeps its reason."""
         verified: list[Entry] = []
         decisions: list[dict[str, Any]] = []
-        known = {entry.domains[0]: entry for entry in patterns if entry.domains}
+        known: dict[str, Entry] = {}
+        for entry in patterns:
+            for domain in entry.domains:
+                known.setdefault(domain, entry)
         for candidate in self.candidates:
             promotion_id = str(candidate.get("promotion_id") or "")
             target_kind = str(candidate.get("target_kind") or "domain_skill")
             domains = [str(item) for item in (candidate.get("domains") or [])]
+            # 只有「去重后仍已登记」的域才算跨域验证：同一个域写两遍不构成第二个业务域。
+            validated = sorted({domain for domain in domains if domain in self.registered_domains})
+            unregistered = sorted(set(domains) - self.registered_domains)
             baseline = dict(candidate.get("baseline") or {})
             challenger = dict(candidate.get("candidate") or {})
             gain_pp = round(
@@ -405,22 +469,26 @@ class ExperienceFunnel:
                     f"通过率 +{gain_pp}pp 未达 {self.policy.pass_rate_gain_pp}pp，"
                     f"延迟下降 {latency_drop:.0%} 未达 {self.policy.latency_reduction_ratio:.0%}"
                 )
-            if target_kind == "policy" and len(domains) < self.policy.min_policy_domains:
+            if unregistered:
+                blocked.append(f"验证域 {unregistered} 未在版本化种子中登记")
+            if target_kind == "policy" and len(validated) < self.policy.min_policy_domains:
                 blocked.append(
-                    f"跨域策略需在 {self.policy.min_policy_domains} 个域验证，实际只有 {len(domains)} 个"
+                    f"跨域策略需在 {self.policy.min_policy_domains} 个不同的已登记业务域验证，"
+                    f"实际只有 {len(validated)} 个：{validated}"
                 )
-            backing = known.get(domains[0]) if domains else None
+            backing = known.get(validated[0] if validated else (domains[0] if domains else "")) if domains else None
             decision = {
                 "promotion_id": promotion_id,
                 "target_kind": target_kind,
                 "component": str(candidate.get("component") or ""),
                 "domains": domains,
+                "validated_domains": validated,
                 "pass_rate_gain_pp": gain_pp,
                 "latency_reduction_ratio": latency_drop,
                 "pattern_backing": backing.id if backing else None,
                 "promoted": not blocked,
                 "reasons": blocked or [
-                    f"通过率 +{gain_pp}pp，延迟下降 {latency_drop:.0%}，验证域 {'、'.join(domains)}"
+                    f"通过率 +{gain_pp}pp，延迟下降 {latency_drop:.0%}，验证域 {'、'.join(validated)}"
                 ],
             }
             decisions.append(decision)
@@ -438,7 +506,11 @@ class ExperienceFunnel:
                     Evidence(
                         id=f"ev-{promotion_id}-pattern",
                         label=f"线上经验佐证 {backing.id}",
-                        trace_id=(backing.evidence[0].trace_id if backing.evidence else None),
+                        trace_id=(
+                            backing.evidence[0].trace_id
+                            if backing.evidence and backing.scope == scope
+                            else None
+                        ),
                     )
                 )
             verified.append(
@@ -449,18 +521,22 @@ class ExperienceFunnel:
                         kind=("policy" if target_kind == "policy" else "domain_skill"),
                         title=f"{target_kind} 晋升：{candidate.get('component') or promotion_id}",
                         summary=_fit(str(candidate.get("note") or ""), self.policy.episode_max_tokens),
-                        domains=tuple(domains),
+                        domains=tuple(validated),
                         scope=scope,  # type: ignore[arg-type]
                         updated_at=str(candidate.get("promoted_at") or reference_date),
                         tenant=self.tenant,
-                        department=self._department_for(domains, scope=scope),
+                        department=self._department_for(
+                            validated,
+                            scope=scope,
+                            owner=(backing.department if backing is not None else ""),
+                        ),
                         evidence=tuple(evidence),
                         metrics={
                             "runs": int(backing.metrics.get("runs") or 0) if backing else 0,
                             "pass_rate": float(challenger.get("pass_rate") or 0),
                             "baseline_pass_rate": float(baseline.get("pass_rate") or 0),
                             "p95_latency_ms": new_latency,
-                            "validated_domains": len(domains),
+                            "validated_domains": len(validated),
                             "pass_rate_gain_pp": gain_pp,
                             "latency_reduction_ratio": latency_drop,
                         },
@@ -472,7 +548,7 @@ class ExperienceFunnel:
                             "baseline_p95_latency_ms": base_latency,
                             "candidate_pass_rate": float(challenger.get("pass_rate") or 0),
                             "candidate_p95_latency_ms": new_latency,
-                            "validated_domains": domains,
+                            "validated_domains": validated,
                             "approved_by": str(candidate.get("approved_by") or "demo-evolution-funnel"),
                             "promoted_at": str(candidate.get("promoted_at") or reference_date),
                             "policy_version": EXPERIENCE_SEED_VERSION,
@@ -485,9 +561,17 @@ class ExperienceFunnel:
             )
         return verified, decisions
 
-    def _department_for(self, domains: Sequence[str], *, scope: str) -> str:
+    def _department_for(self, domains: Sequence[str], *, scope: str, owner: str = "") -> str:
+        """Which department a department-scoped entry belongs to.
+
+        ``owner`` is the owning department already stamped on the evidence: when a run tightened
+        its own boundary because it really held restricted data, the data's owner wins over the
+        domain table, so the entry and the trajectory behind it are readable by the same people.
+        """
         if scope != DEPARTMENT:
             return ""
+        if owner:
+            return owner
         return self.domain_departments.get(domains[0], "") if domains else ""
 
     def _note(self, members: Sequence[Entry]) -> str:

@@ -12,6 +12,8 @@ import unittest
 
 from agent_ontology_rsi.contracts import event_names, missing_core_fields
 from agent_ontology_rsi.harness import CALIBER_CHECK_ID, RunHarness, UnknownQuestion
+from agent_ontology_rsi.identity import DEMO_IDENTITIES, Identity
+from agent_ontology_rsi.kernel.assembly import NO_AUTHORITY_ANCHOR
 from agent_ontology_rsi.runtime import Settings
 from agent_ontology_rsi.store import build_store
 from agent_ontology_rsi.telemetry import Observability
@@ -166,7 +168,14 @@ class StreamContractTest(unittest.TestCase):
         self.assertEqual(spawned[0]["team_id"], spawned[1]["team_id"])
         self.assertEqual(
             spawned[1]["domains_covered"],
-            sorted({"口径治理", "合同经营", "数据质量"}),
+            ["contract_ops"],
+            "覆盖域是成员实际生效的授权，与 member_scope_hash 同一份；脚本回答的中文名目是口径标签，"
+            "从未进入 R_demo 的授权集，只能出现在拒绝项里",
+        )
+        self.assertTrue(
+            {"口径治理", "合同经营", "数据质量"} <= set(spawned[0]["widening_rejected"])
+            | set(spawned[1]["widening_rejected"]),
+            "被拒的域仍然可审计",
         )
         self.assertEqual(spawned[0]["policy_rule_id"], "rule:demo_signed_contracts")
 
@@ -217,6 +226,113 @@ class StreamContractTest(unittest.TestCase):
     def test_unknown_question_raises_before_streaming(self) -> None:
         with self.assertRaises(UnknownQuestion):
             _run(self.harness.collect("q_does_not_exist"))
+
+
+class ScopeAnchorTest(unittest.TestCase):
+    """The run reports the authority this identity actually holds, per role and per projection.
+
+    The seeded bundle anchor stays frozen (D01–D04 compare it across releases), so it cannot also
+    stand in for *who* ran: the kernel's narrowed grant hash is what the stream announces, and the
+    team event lists the domains the members really got rather than the ones the script asked for.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.harness = make_harness()
+
+    def _result(self, question_id: str, role: str) -> dict:
+        subject, label = DEMO_IDENTITIES[role]
+        return _run(self.harness.collect(question_id, identity=Identity(subject, label, role)))
+
+    def test_same_question_anchors_differently_per_verified_identity(self) -> None:
+        seeded = self.harness.store.question("q_d05_cross_domain").bundle["enterprise.user_scope_hash"]
+        operator = self._result("q_d05_cross_domain", "operator")
+        analyst = self._result("q_d05_cross_domain", "domain_analyst")
+        anchors = {
+            role: result["frames"][0]["data"]["envelope"]["enterprise.user_scope_hash"]
+            for role, result in (("operator", operator), ("domain_analyst", analyst))
+        }
+        self.assertNotEqual(anchors["operator"], anchors["domain_analyst"])
+        self.assertNotIn(seeded, anchors.values(), "the question-level seed constant is no longer the anchor")
+        for role, result in (("operator", operator), ("domain_analyst", analyst)):
+            document = self.harness.store.trace(result["trace_id"])
+            self.assertEqual(
+                document["envelope"]["enterprise.user_scope_hash"],
+                anchors[role],
+                f"{role}: the stored trajectory carries the anchor the stream announced",
+            )
+            first = _payloads(_semantic_events(result), "agent.team_spawned")[0]
+            self.assertEqual(
+                first["member_scope_hash"],
+                anchors[role],
+                "a member that inherits the parent grant hashes exactly like the run anchor",
+            )
+
+    def test_covered_domains_are_the_granted_ones_and_refusals_stay_visible(self) -> None:
+        operator = _payloads(_semantic_events(self._result("q_d05_cross_domain", "operator")), "agent.team_spawned")
+        analyst = _payloads(_semantic_events(self._result("q_d05_cross_domain", "domain_analyst")), "agent.team_spawned")
+        self.assertEqual(operator[0]["domains_covered"], ["contract_ops"])
+        self.assertIn("hr_org", operator[0]["widening_rejected"], "the refused domain is still auditable")
+        self.assertEqual(analyst[0]["domains_covered"], ["contract_ops", "hr_org"])
+        self.assertEqual(analyst[0]["widening_rejected"], [], "the analyst really holds both domains")
+
+    def test_stored_provenance_names_the_identity_that_ran(self) -> None:
+        operator = self.harness.store.trace(self._result("q_d05_caliber_fix", "operator")["trace_id"])
+        analyst = self.harness.store.trace(self._result("q_d05_hr_headcount", "domain_analyst")["trace_id"])
+        self.assertEqual(
+            (operator["tenant"], operator["owner_subject"], operator["owner_department"], operator["visibility"]),
+            ("T_ACME", "demo-operator", "华东销售部", "public"),
+        )
+        self.assertEqual(operator["effective_domains"], ["contract_ops"])
+        self.assertEqual(
+            (analyst["tenant"], analyst["owner_subject"], analyst["owner_department"], analyst["visibility"]),
+            ("T_ACME", "demo-domain-analyst", "经营分析中心", "department"),
+            "the seed-declared scope of the question is what gets stamped, so replay can honour it",
+        )
+        self.assertEqual(analyst["effective_domains"], ["contract_ops", "hr_org"])
+
+    def test_a_public_question_that_really_read_restricted_data_is_not_public(self) -> None:
+        """Declared scope is a floor, not a ceiling: the authority a run really held tightens it.
+
+        ``q_d05_cross_domain`` is declared public, so the question alone cannot be the boundary —
+        otherwise the analyst's hr_org readings would be replayable by anyone, while the operator's
+        run of the very same question never touched that data and stays on the open entry point.
+        """
+        analyst = self.harness.store.trace(self._result("q_d05_cross_domain", "domain_analyst")["trace_id"])
+        operator = self.harness.store.trace(self._result("q_d05_cross_domain", "operator")["trace_id"])
+        self.assertEqual(
+            (analyst["visibility"], analyst["owner_department"]),
+            ("department", "经营分析中心"),
+            "hr_org 的归属部门决定这条轨迹属于谁",
+        )
+        self.assertEqual((operator["visibility"], operator["owner_department"]), ("public", "华东销售部"))
+        self.assertEqual(
+            [domain for domain in operator["effective_domains"] if domain == "hr_org"],
+            [],
+            "被拒的域不会把轨迹收紧，public 旧入口因此照常工作",
+        )
+
+    def test_a_refused_run_announces_no_scope_anchor(self) -> None:
+        """No grant resolved means no authority to anchor — and no borrowing the bundle's value."""
+        seeded = self.harness.store.question("q_d05_cross_domain").bundle["enterprise.user_scope_hash"]
+        refused = self._result("q_d05_cross_domain", "tenant_b_operator")
+        anchor = refused["frames"][0]["data"]["envelope"]["enterprise.user_scope_hash"]
+        self.assertEqual(refused["terminal"], "run_error")
+        self.assertEqual(anchor, NO_AUTHORITY_ANCHOR)
+        self.assertNotEqual(anchor, seeded, "the release's declared anchor is not this run's authority")
+        self.assertEqual(
+            self.harness.store.trace(refused["trace_id"])["envelope"]["enterprise.user_scope_hash"],
+            NO_AUTHORITY_ANCHOR,
+        )
+        row = next(row for row in self.harness.store.recent_traces(20) if row["trace_id"] == refused["trace_id"])
+        self.assertEqual((row["tenant"], row["effective_domains"]), ("T_BRIDGE", []))
+        self.assertEqual(
+            "".join(
+                frame["data"]["text"] for frame in refused["frames"] if frame["name"] == "text_delta"
+            ),
+            "",
+            "a refused run streams no answer",
+        )
 
 
 class PostgresTrajectoryTest(unittest.TestCase):

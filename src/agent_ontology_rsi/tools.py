@@ -494,7 +494,12 @@ class DemoTools:
             payload["spawned"] = True
         team["members"].append({"name": agent_name, "role": role})
         team["roles"].append(role)
-        team["domains"].extend(domains)
+        if self.team is not None:
+            # 覆盖域按成员**实际生效**的授权累计：请求里被拒掉的域只出现在 widening_rejected
+            # 与 dropped_domains 里，不能又算进 domains_covered。
+            team["domains"].extend(narrowing.grant.scope.domains)
+        else:
+            team["domains"].extend(domains)
         payload.update(
             {
                 "members": list(team["members"]),

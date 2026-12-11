@@ -166,7 +166,13 @@ class RunRequest(BaseModel):
 
 
 class TrajectoryRecord(BaseModel):
-    """What a finished run hands to the store, before contract validation."""
+    """What a finished run hands to the store, before contract validation.
+
+    The provenance fields describe *who wrote the row* rather than what the trajectory contains:
+    they are the only basis on which a later read decides whether this trace may be replayed, and
+    on which the offline funnel keeps one tenant's runs out of another tenant's experience.  Each
+    has a default so a caller that predates iteration 5 still describes a public, unattributed run.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -178,6 +184,12 @@ class TrajectoryRecord(BaseModel):
     model_mode: str
     demo_version: str
     duration_ms: int
+    tenant: str = ""
+    owner_subject: str = ""
+    owner_role: str = ""
+    owner_department: str = ""
+    visibility: Literal["public", "department", "personal"] = "public"
+    effective_domains: tuple[str, ...] = ()
 
 
 class IngestResult(BaseModel):

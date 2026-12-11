@@ -36,6 +36,41 @@ from .runtime import (
 
 ENVELOPE_KEY = "envelope"
 
+# 迭代 5 补修：轨迹自带的来源列。谁能回放一条轨迹、某次运行该进哪个租户的经验，都按这几列
+# 在服务端判定，不再从题目常量推断。历史行由迁移 0010 回填为 public，旧入口照常可读。
+TRACE_PROVENANCE_COLUMNS = (
+    "tenant",
+    "owner_subject",
+    "owner_role",
+    "owner_department",
+    "visibility",
+    "effective_domains",
+)
+
+
+def trace_provenance(record: Any) -> dict[str, Any]:
+    """The provenance of one ``TrajectoryRecord``, with the pre-iteration-5 defaults filled in."""
+    return {
+        "tenant": str(getattr(record, "tenant", "") or ""),
+        "owner_subject": str(getattr(record, "owner_subject", "") or ""),
+        "owner_role": str(getattr(record, "owner_role", "") or ""),
+        "owner_department": str(getattr(record, "owner_department", "") or ""),
+        "visibility": str(getattr(record, "visibility", "") or "public"),
+        "effective_domains": [str(item) for item in (getattr(record, "effective_domains", ()) or ())],
+    }
+
+
+def provenance_columns(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Same defaults, read from a stored trajectory row instead of a record."""
+    return {
+        "tenant": str(row.get("tenant") or ""),
+        "owner_subject": str(row.get("owner_subject") or ""),
+        "owner_role": str(row.get("owner_role") or ""),
+        "owner_department": str(row.get("owner_department") or ""),
+        "visibility": str(row.get("visibility") or "public"),
+        "effective_domains": [str(item) for item in (row.get("effective_domains") or ())],
+    }
+
 BUNDLE_COLUMNS = (
     "release_bundle_id",
     "ontology_version",
@@ -357,6 +392,7 @@ class InMemoryStore:
             "model_mode": record.model_mode,
             "demo_version": record.demo_version,
             "duration_ms": record.duration_ms,
+            **trace_provenance(record),
         }
         return IngestResult(stored=True, trace_id=trajectory.envelope.trace_id)
 
@@ -1003,10 +1039,13 @@ class PostgresStore:
                 """
                 INSERT INTO app.trajectory
                     (trace_id, created_at, question_id, prompt, answer, status,
-                     model_mode, demo_version, duration_ms, envelope)
+                     model_mode, demo_version, duration_ms, envelope,
+                     tenant, owner_subject, owner_role, owner_department, visibility, effective_domains)
                 VALUES (%(trace_id)s, %(created_at)s, %(question_id)s, %(prompt)s,
                         %(answer)s, %(status)s, %(model_mode)s, %(demo_version)s,
-                        %(duration_ms)s, %(envelope)s::jsonb)
+                        %(duration_ms)s, %(envelope)s::jsonb,
+                        %(tenant)s, %(owner_subject)s, %(owner_role)s, %(owner_department)s,
+                        %(visibility)s, %(effective_domains)s::jsonb)
                 ON CONFLICT (trace_id, created_at) DO NOTHING
                 """,
                 {
@@ -1020,6 +1059,7 @@ class PostgresStore:
                     "demo_version": record.demo_version,
                     "duration_ms": record.duration_ms,
                     "envelope": envelope,
+                    **_insert_provenance(record),
                 },
             )
             _execute_all(
@@ -1047,7 +1087,8 @@ class PostgresStore:
         with self._connect() as connection:
             head = connection.execute(
                 "SELECT created_at, question_id, prompt, answer, status, model_mode, "
-                "demo_version, duration_ms, envelope "
+                "demo_version, duration_ms, envelope, tenant, owner_subject, owner_role, "
+                "owner_department, visibility, effective_domains "
                 "FROM app.trajectory WHERE trace_id = %s "
                 "ORDER BY created_at DESC LIMIT 1",
                 (trace_id,),
@@ -1070,13 +1111,15 @@ class PostgresStore:
             "model_mode": head[5],
             "demo_version": head[6],
             "duration_ms": int(head[7] or 0),
+            **_row_provenance(head, 9),
         }
 
     def recent_traces(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as connection:
             heads = connection.execute(
                 "SELECT trace_id, created_at, question_id, prompt, answer, status, "
-                "model_mode, demo_version, duration_ms, envelope "
+                "model_mode, demo_version, duration_ms, envelope, tenant, owner_subject, "
+                "owner_role, owner_department, visibility, effective_domains "
                 "FROM app.trajectory ORDER BY created_at DESC LIMIT %s",
                 (limit,),
             ).fetchall()
@@ -1100,6 +1143,7 @@ class PostgresStore:
                         "duration_ms": int(head[8] or 0),
                         "envelope": _as_dict(head[9]),
                         "events": [{"name": row[0], "payload": _as_dict(row[1])} for row in events],
+                        **_row_provenance(head, 10),
                     },
                 )
         return rows
@@ -1213,6 +1257,28 @@ def _as_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     return json.loads(value)
+
+
+def _insert_provenance(record: Any) -> dict[str, Any]:
+    provenance = trace_provenance(record)
+    domains = provenance.pop("effective_domains")
+    provenance["effective_domains"] = json.dumps(domains, ensure_ascii=False)
+    return provenance
+
+
+def _row_provenance(row: Sequence[Any], offset: int) -> dict[str, Any]:
+    """The six provenance columns, read positionally after the pre-iteration-5 columns."""
+    domains = row[offset + 5]
+    if isinstance(domains, str):
+        domains = json.loads(domains)
+    return {
+        "tenant": str(row[offset] or ""),
+        "owner_subject": str(row[offset + 1] or ""),
+        "owner_role": str(row[offset + 2] or ""),
+        "owner_department": str(row[offset + 3] or ""),
+        "visibility": str(row[offset + 4] or "public"),
+        "effective_domains": [str(item) for item in (domains or [])],
+    }
 
 
 def build_store(settings: Any) -> RuntimeData:

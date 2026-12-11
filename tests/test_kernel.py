@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 
 from agentscope.event import ReplyEndEvent, TextBlockDeltaEvent
@@ -24,7 +27,8 @@ from agent_ontology_rsi.contracts import KernelEventName
 from agent_ontology_rsi.harness import load_harness_assets
 from agent_ontology_rsi.identity import DEMO_IDENTITIES, Identity
 from agent_ontology_rsi.kernel.assembly import build_governed_run
-from agent_ontology_rsi.kernel.assets import PolicyAssemblyError
+from agent_ontology_rsi.kernel.assets import PolicyAssemblyError, assert_kernel_invariants
+from agent_ontology_rsi.kernel.middlewares import HardRulePinning
 from agent_ontology_rsi.kernel.permissions import (
     WideningAttempt,
     assert_no_widening,
@@ -170,6 +174,78 @@ class BundleIntersectionTest(unittest.TestCase):
         holder = SharedRun.get()
         assets = holder["assets"]
         self.assertTrue(set(holder["grant"].scope.domains) <= set(assets.domains()))
+
+
+class KernelInvariantTest(unittest.TestCase):
+    """A guard may be narrowed by permission, never switched off by configuration.
+
+    The acceptance probe copied the registered policy set, set ``block_until_verified`` and
+    ``pin_hard_rules`` to false, and got ``done`` with unverified text plus a compression probe that
+    pinned nothing.  Both layers refuse that copy: the loader, so no run can be assembled from it,
+    and each guard constructor, so the check does not depend on the asset having come from disk.
+    """
+
+    GUARDS = (
+        ("verification", "verification.yaml", "block_until_verified"),
+        ("context_engineering", "context.yaml", "pin_hard_rules"),
+    )
+
+    def _refused(self, component: str, key: str, policy: dict) -> None:
+        with self.assertRaises(PolicyAssemblyError) as caught:
+            assert_kernel_invariants(component, policy)
+        self.assertIn(key, str(caught.exception))
+        self.assertIn("不变量", str(caught.exception))
+
+    def test_the_registered_policy_keeps_every_guard_on(self) -> None:
+        assets = SharedRun.get()["assets"]
+        for component, _, key in self.GUARDS:
+            with self.subTest(component=component):
+                self.assertTrue(assets.policy(component).body[key])
+                self.assert_kernel_ok(component, assets.policy(component).body)
+
+    def assert_kernel_ok(self, component: str, policy: dict) -> None:
+        assert_kernel_invariants(component, policy)  # must not raise
+
+    def test_weakening_a_guard_in_a_copied_asset_set_is_refused_before_assembly(self) -> None:
+        base = dataclasses.replace(Settings.from_env(), store_backend="memory")
+        for component, filename, key in self.GUARDS:
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as tmp:
+                copied = Path(tmp) / "assets"
+                shutil.copytree(base.harness_assets_dir, copied)
+                path = copied / "policies" / filename
+                body = path.read_text(encoding="utf-8")
+                self.assertIn(f"{key}: true", body, "the registered asset really turns the guard on")
+                path.write_text(body.replace(f"{key}: true", f"{key}: false"), encoding="utf-8")
+                with self.assertRaises(PolicyAssemblyError):
+                    load_harness_assets(dataclasses.replace(base, harness_assets_dir=copied))
+
+    def test_the_guards_cannot_be_constructed_with_a_weakened_policy(self) -> None:
+        holder = SharedRun.get()
+        for component, _, key in self.GUARDS:
+            policy = dict(holder["assets"].policy(component).body)
+            policy[key] = False
+            with self.subTest(component=component):
+                self._refused(component, key, policy)
+                with self.assertRaises(PolicyAssemblyError):
+                    if component == "verification":
+                        AnswerGate(
+                            verifier=AnswerVerifier.from_policy(
+                                policy, holder["grant"], scenario=holder["row"].scenario
+                            ),
+                            evidence=RunEvidence(policy.get("evidence_fields") or []),
+                            grant=holder["grant"],
+                            collector=RunCollector(),
+                            policy=policy,
+                        )
+                    else:
+                        HardRulePinning(policy=policy, grant=holder["grant"])
+
+    def test_a_narrowing_that_keeps_the_guard_on_is_still_allowed(self) -> None:
+        # 收紧是允许的：只有把守卫关掉才越界。这里改的是预算与阈值，不是不变量开关。
+        holder = SharedRun.get()
+        policy = dict(holder["assets"].policy("context_engineering").body)
+        policy["max_pin_blocks"] = 9
+        assert_kernel_invariants("context_engineering", policy)
 
 
 class NarrowingTest(unittest.TestCase):
