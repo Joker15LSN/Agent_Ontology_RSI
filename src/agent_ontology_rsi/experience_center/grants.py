@@ -7,9 +7,12 @@ the other, and no request field can widen either.  ``experience_scopes`` is the 
 a role the table omits, or lists without experience scope, is refused before any read runs.
 
 The boundary a stored trajectory is honoured at is decided here too, from the experience seed:
-:func:`honoured_visibility` is the one rule both the run that stamps a row and the read that
-judges it apply, so a public question that really read another department's data cannot be
-replayed by someone who may not see that department.
+:meth:`ExperienceScopes.boundary` is the one rule both the run that stamps a row and the read that
+judges it apply, so a public question that really read another department's data cannot be replayed
+by someone who may not see that department.  Rows carrying no stamp at all — written before the
+provenance columns existed — are bounded by the question's declaration when the seed states one, and
+otherwise :meth:`ExperienceScopes.origin_unknown` says so plainly, which stops them from being
+replayed or published instead of letting a default ``public`` stand in for an origin.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ from .contracts import Entry, Scope, ScopeForbidden
 PUBLIC = "public"
 DEPARTMENT = "department"
 PERSONAL = "personal"
+# 一条轨迹的来源无从判断时读侧拿到的不是某个作用域，而是「不要复用」这个结论。
+UNKNOWN_ORIGIN = "unknown"
 # 越靠前越严；一条轨迹的边界取几个候选里最严的那一个。
 _SCOPE_ORDER = (PERSONAL, DEPARTMENT, PUBLIC)
 
@@ -47,10 +52,12 @@ def tighter(first: str, second: str) -> str:
 class ExperienceScopes:
     """The boundary rules one versioned experience seed states.
 
-    One object answers three questions that must never drift apart: what scope a finished run is
-    stamped with, what scope an experience entry is published at, and what scope a stored
-    trajectory is replayed under.  Reading the same seed maps in all three places is what keeps an
-    entry's boundary and the evidence handle behind it the same boundary.
+    One object answers the questions that must never drift apart: what scope a finished run is
+    stamped with, what scope an experience entry is published at, what scope a stored trajectory is
+    replayed under, and whether a row states a trusted origin at all.  Reading the same seed maps in
+    all four places is what keeps an entry's boundary and the evidence handle behind it the same
+    boundary, and keeps a row written before the provenance columns existed from being published as
+    this tenant's public experience just because its default stamp says ``public``.
     """
 
     question_scopes: Mapping[str, str]
@@ -79,6 +86,24 @@ class ExperienceScopes:
     def declared(self, question_id: str) -> str:
         """The scope a question declares: a floor for its runs, never a ceiling."""
         return self.question_scopes.get(question_id, PUBLIC)
+
+    def governed(self, question_id: str) -> bool:
+        """Whether the versioned seed states any boundary for this question at all."""
+        return question_id in self.question_scopes or question_id in self.question_domains
+
+    def origin_unknown(self, provenance: Mapping[str, Any]) -> bool:
+        """Whether a row states no server-written origin and no seed fact bounds it either.
+
+        迁移 0010 之前写入的行六列全空，默认章是 ``public``。那个章只说明当时还没有盖过章，既不证明
+        这次运行只读了公开业务域，也不证明它是发布租户跑的：一次跨域运行读过的域、一个另一租户被拒的
+        运行，都会以「本租户公开经验」的面目被回放过。所以未盖章节的题面声明就是唯一的可信依据：
+        题目自己声明了非公开边界时按种子的域归属继续收紧（旧行仍可被归属边界内的人回放），声明公开
+        时来源就是无从判断，只能停止复用。
+        """
+        if provenance.get("tenant") or provenance.get("owner_subject") or provenance.get("owner_role"):
+            return False
+        question_id = str(provenance.get("question_id") or "")
+        return self.governed(question_id) and self.declared(question_id) == PUBLIC
 
     def readable_domains(self, question_id: str, effective_domains: Sequence[str]) -> list[str]:
         """What this trajectory is known to have read.
@@ -175,8 +200,16 @@ def publishing_tenant(settings: Settings) -> str:
 
 
 def honoured_trace_visibility(settings: Settings, provenance: Mapping[str, Any]) -> str:
-    """The scope a stored trajectory is judged at, whichever write-time stamp it carries."""
-    visibility, _ = shipped_scopes(settings).boundary(
+    """The scope a stored trajectory is judged at, whichever write-time stamp it carries.
+
+    :data:`UNKNOWN_ORIGIN` is returned instead of a scope when the row states no origin the server
+    can trust and its question declares nothing restrictive either — that row is not public content,
+    it is unattributable content, and the difference decides an anonymous request.
+    """
+    scopes = shipped_scopes(settings)
+    if scopes.origin_unknown(provenance):
+        return UNKNOWN_ORIGIN
+    visibility, _ = scopes.boundary(
         str(provenance.get("question_id") or ""),
         stamped=str(provenance.get("visibility") or ""),
         effective_domains=[str(item) for item in (provenance.get("effective_domains") or ())],
@@ -229,7 +262,9 @@ class ExperienceGrant:
         not theirs is refused even when the caller already holds the ``trace_id``.  With the seed
         available the stamp is only a floor — :meth:`ExperienceScopes.boundary` tightens it by the
         restricted domains the run held and by the question's declared scope, so a row written
-        before either existed is still bounded by the versioned seed.
+        before either existed is still bounded by the versioned seed.  A row that bounds to nothing
+        because it states no origin at all is refused for everyone: not being provably someone else's
+        is not the same as being this tenant's public experience.
         """
         tenant = str(provenance.get("tenant") or "")
         if tenant and tenant != self.tenant:
@@ -239,7 +274,12 @@ class ExperienceGrant:
         stamped = str(provenance.get("visibility") or PUBLIC)
         department = str(provenance.get("owner_department") or "")
         if settings is not None:
-            stamped, derived = shipped_scopes(settings).boundary(
+            scopes = shipped_scopes(settings)
+            if scopes.origin_unknown(provenance):
+                # 来源无从判断的迭代 5 历史行，谁都不能靠"知道 trace_id"复用：它没有可考的租户，
+                # 也没有可考的域，任何身份拿到它都是在读一份自己无法负责的内容。
+                return False
+            stamped, derived = scopes.boundary(
                 str(provenance.get("question_id") or ""),
                 stamped=stamped,
                 effective_domains=[str(item) for item in (provenance.get("effective_domains") or ())],
@@ -292,6 +332,7 @@ __all__ = [
     "ExperienceScopes",
     "PERSONAL",
     "PUBLIC",
+    "UNKNOWN_ORIGIN",
     "domain_restriction",
     "honoured_trace_visibility",
     "publishing_tenant",

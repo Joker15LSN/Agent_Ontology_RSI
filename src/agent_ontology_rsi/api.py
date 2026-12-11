@@ -281,10 +281,11 @@ def _authorize_trace(request: Request, document: dict[str, Any]) -> None:
     tenant = str(document.get("tenant") or "")
     identity = _run_identity(request)
     if identity is None:
-        # 匿名只沿用本租户公开轨迹的旧入口；来源是别的租户时，默认章再松也要先验签再判。
+        # 匿名只沿用本租户公开轨迹的旧入口：来源是别的租户、或来源根本无从判断（迁移 0010 之前写入
+        # 的迭代 5 轨迹）时，默认章再松也要先验签再判——无凭据的可读性是一种契约，不是缺章的副产品。
         if visibility == PUBLIC and tenant in ("", publishing_tenant(settings)):
             return
-        raise HTTPException(status_code=401, detail="受限轨迹需要有效的 Demo 凭据")
+        raise HTTPException(status_code=401, detail="受限或来源未确认的轨迹需要有效的 Demo 凭据")
     try:
         grant = scope_for(settings, identity)
     except ScopeForbidden:

@@ -287,6 +287,18 @@ class ExperienceFunnel:
                     {"question_id": question_id, "trace_id": trace_id, "reason": "题目未在版本化种子中声明经验作用域"}
                 )
                 continue
+            if self.scopes.origin_unknown(provenance):
+                # 迁移 0010 之前写入的迭代 5 轨迹既没有可信租户，也没有可信域，而题目声明又是公开：
+                # 发布它等于把一次来源未知的运行并入本租户的公开经验，只能停止复用（数据本身保留）。
+                held.append(
+                    {
+                        "question_id": question_id,
+                        "trace_id": trace_id,
+                        "reason": "轨迹缺少服务端来源章（迁移 0010 之前写入）且题目未声明受限边界，"
+                        "无法确认可信租户与实际读取域，停止复用",
+                    }
+                )
+                continue
             honoured, owner = self.scopes.boundary(
                 question_id,
                 stamped=provenance["visibility"],
