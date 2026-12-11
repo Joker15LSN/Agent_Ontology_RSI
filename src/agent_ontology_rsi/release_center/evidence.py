@@ -1,8 +1,8 @@
 """签批/放量与门控判定之间的同源绑定：发布操作前重算"这条放行到底还有没有证据"。
 
-门控吃报告，放行也必须吃**同一批、当前还在、仍然对得上活跃基线**的报告。这里只做
-纯函数判定：适配器把当前账本状态装成 :class:`EvidenceIndex`（内存来自版本化种子，
-PostgreSQL 来自写入事务内的 SELECT … FOR SHARE 复读），本模块回答两件事——
+门控吃报告，放行也必须吃**同一批、当前还在、仍然对得上活跃基线**的报告。判定本身是
+纯函数：适配器把当前账本状态装成 :class:`EvidenceIndex`（内存来自版本化种子，
+PostgreSQL 来自写入事务内、持有 :func:`lock_evidence_txn` 咨询锁时的复读），本模块回答两件事——
 
 * ``binding_reasons``：批准签批 / 权重上调被什么证据挡住（空表=放行）；
 * ``binding_view``：给 ``allowed_actions`` 与 ``ReleaseDetail.evidence`` 用的判定摘要。
@@ -13,6 +13,8 @@ PostgreSQL 来自写入事务内的 SELECT … FOR SHARE 复读），本模块�
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
@@ -20,6 +22,29 @@ from typing import Any, Mapping, Sequence
 CANDIDATE_TERMINAL = ("rejected", "retired")
 # 判定一份配对报告"还能溯源"所需的最小锚点集。
 ANCHOR_KEYS = ("snapshot_version", "dataset_version", "model_version")
+# 参与内容指纹的字段：报告身份 + 锚点 + 批次 + 逐题结果 + 汇总。
+DIGEST_KEYS = (
+    "id", "candidate_id", "side", "set_key",
+    "snapshot_version", "dataset_version", "model_version", "harness_version",
+    "seeds", "eval_batch_id", "items", "aggregate",
+)
+
+
+def report_digest(report: Mapping[str, Any]) -> str:
+    """报告的规范化内容指纹：同 ID 改任何被绑定字段都会得到不同摘要。"""
+    core = {key: report.get(key) for key in DIGEST_KEYS}
+    payload = json.dumps(core, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def lock_evidence_txn(connection: Any) -> None:
+    """事务级证据咨询锁：放行重验与演化写侧（report/gate_run/candidate）互斥到提交。
+
+    用 ``pg_advisory_xact_lock`` 而不是 ``SELECT … FOR SHARE``——后者需要 UPDATE 表权限，
+    会把按设计只读证据的 ``demo_release`` 挡在门外；咨询锁不需要任何表权限，两侧
+    （release_center 与 evolution_center）拿同一 hashtext 键即互相串行。
+    """
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext('ontology-rsi:release-evidence'), 0)")
 
 
 @dataclass
@@ -74,13 +99,23 @@ def binding_reasons(row: Mapping[str, Any], index: EvidenceIndex | None) -> list
         )
 
     reports = index.reports_for(candidate_id)
-    for used in [str(item) for item in ((run or {}).get("measured") or {}).get("reports_used") or []]:
+    measured = dict((run or {}).get("measured") or {})
+    digests = measured.get("report_digests") or {}
+    run_passed = run is not None and run_status == "pass"
+    for used in [str(item) for item in measured.get("reports_used") or []]:
         side, _, set_key = used.partition("/")
         report = _find_report(reports, side, set_key)
         if report is None:
             reasons.append(f"门控引用的证据报告已缺失: {used}")
             continue
         reasons.extend(f"{used}: {problem}" for problem in _report_currency(report, side, row, active_harness))
+        if not run_passed:
+            continue
+        recorded = digests.get(used)
+        if recorded is None:
+            reasons.append(f"{used}: 门控通过运行未登记报告内容指纹，旧证据不可复用，须重新门控")
+        elif recorded != report_digest(report):
+            reasons.append(f"{used}: 同 ID 报告内容已变更（门控时指纹 {recorded}，当前不再一致），旧放行不可复用")
 
     bundle_id = str((row.get("anchors") or {}).get("release_bundle_id") or "")
     bundle = next((item for item in index.bundles if str(item.get("release_bundle_id")) == bundle_id), None)
@@ -134,4 +169,4 @@ def binding_view(row: Mapping[str, Any], index: EvidenceIndex | None) -> dict[st
     }
 
 
-__all__ = ["EvidenceIndex", "binding_reasons", "binding_view"]
+__all__ = ["EvidenceIndex", "binding_reasons", "binding_view", "lock_evidence_txn", "report_digest"]

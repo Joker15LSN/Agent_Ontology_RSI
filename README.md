@@ -252,7 +252,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(docker comp
 
 ## Harness 优化与版本中心（迭代 6）
 
-迭代 6 把"证据 → 判定 → 放量"收成两本分离的账：`evolution` schema 存**证据账本**（GEPA 候选池与谱系、ACE 增量、配对复验报告、参考轨迹对齐、门控运行），`versioncenter` schema 存**运行时权重**（发布状态机 + 决策/审计）。数据全部来自版本化种子 `docker/seed/evolution-v1.json`（`evo-v2`），随 `migrate` 的一次 `bootstrap` 装载——`evo-v2` 为盲测与安全配对报告补齐 `eval_batch_id` 与 `aggregate.item_count`，聚合值因此可回溯到一次真实批次而不是孤立数字。迁移 `0011_iteration6_evolution_release.sql` 新增 HTTP 身份 `demo_release`——它对 `evolution` 只有 SELECT、对 `versioncenter` 只能走"修订号乐观锁 + Idempotency-Key"的合法写路径；迁移 `0012_iteration6_release_grants.sql` 进一步收紧：发布行只允许 SELECT+UPDATE（增删行不是 API 身份的动作），决策与审计只允许追加（无 UPDATE/DELETE），未来新建的 `versioncenter` 表也默认不授予写权限——API 与只读身份在数据库层就无法自改证据、账本或审计。
+迭代 6 把"证据 → 判定 → 放量"收成两本分离的账：`evolution` schema 存**证据账本**（GEPA 候选池与谱系、ACE 增量、配对复验报告、参考轨迹对齐、门控运行），`versioncenter` schema 存**运行时权重**（发布状态机 + 决策/审计）。数据全部来自版本化种子 `docker/seed/evolution-v1.json`（`evo-v3`），随 `migrate` 的一次 `bootstrap` 装载——`evo-v2` 为盲测与安全配对报告补齐 `eval_batch_id` 与 `aggregate.item_count`，聚合值因此可回溯到一次真实批次而不是孤立数字；`evo-v3` 再为每条门控运行登记报告内容指纹（`measured.report_digests`），发布绑定从此拒绝"同 ID 换了内容"的旧放行。迁移 `0011_iteration6_evolution_release.sql` 新增 HTTP 身份 `demo_release`——它对 `evolution` 只有 SELECT、对 `versioncenter` 只能走"修订号乐观锁 + Idempotency-Key"的合法写路径；迁移 `0012_iteration6_release_grants.sql` 进一步收紧：发布行只允许 SELECT+UPDATE（增删行不是 API 身份的动作），决策与审计只允许追加（无 UPDATE/DELETE），未来新建的 `versioncenter` 表也默认不授予写权限——API 与只读身份在数据库层就无法自改证据、账本或审计。迁移 `0013_iteration6_db_identities.sql` 把运行/API 身份 `demo_app` 对 `evolution`、`versioncenter` 同样收口为只读——证据写面移交 compose 里 `ONTOLOGY_EVOLUTION_DATABASE_URL` 指向的 `demo_evolution`，发布变更只剩服务端乐观锁路径。迁移 `0014_iteration6_frozen_projection.sql` 建立 `frozen` 冻结业务投影：合同与编制事实按发布锚点声明的每个 `data_snapshot` 各冻结一份（随 bootstrap 物化），`evolution-replay` 的两侧业务读取钉在候选声明的只读快照上——事后改活表改写不了已声明快照的证据，快照未冻结即拒出证据。
 
 三个新角色沿用既有 Demo Bearer 体系：L1/L2 签批走 `governance_approver`、L3 必须 `authoritative_owner`、放量只认新发的 `release_manager`；`security_reviewer` 有否决权（含灰度中回退）但没有放行权。租户归属由服务端按角色映射指派，调用方自报的租户字段一律不参与判定：不属于发布租户（如 `tenant_b_operator`）的请求在读账本之前就得 `403`，既不泄露资源存在，也拿不到任何投影内容。
 
@@ -326,13 +326,13 @@ DEMO_PORT=18872 DEMO_MCP_PORT=18972 DEMO_LANGFUSE_PORT=19072 \
 | [docs/roadmap.md](docs/roadmap.md) | 需求映射、AgentScope 正式版策略、Demo 资产、容器与迭代验收 |
 | [docs/architecture.md](docs/architecture.md) | 执行面、进化面、前端和数据库接口，含运行接口的事件次序与失败行为 |
 | [compose.yaml](compose.yaml) | 工作台、API、数据库、迁移任务与观测 profile |
-| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`，迭代 6 起含 `0011_iteration6_evolution_release.sql` 与 `0012_iteration6_release_grants.sql`） |
+| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`，迭代 5 起含 `0009_iteration5_experience.sql` 与 `0010_iteration5_trace_provenance.sql`，迭代 6 起含 `0011_iteration6_evolution_release.sql`、`0012_iteration6_release_grants.sql`、`0013_iteration6_db_identities.sql` 与 `0014_iteration6_frozen_projection.sql`） |
 | [docker/seed/demo-v1.json](docker/seed/demo-v1.json) | `demo-v1` 题库、发布包与只读业务快照 |
 | [docker/seed/ontology-v1.json](docker/seed/ontology-v1.json) | `onto-v1` 本体资产：双时态概念、映射、规则、证据、守卫样本与确定性扩展 |
 | [docker/seed/harness-v1.json](docker/seed/harness-v1.json) | `harness-v1` 内核锚点：角色作用域（含 `experience_scopes`）、迭代 5 题目与脚本、强制口径与业务事实 |
 | [docker/harness/v1](docker/harness/v1) | `H_iter5` 可演进资产：组件清单、Prompt、工具契约、九份声明式策略与两个域 Skill |
 | [docker/seed/experience-v1.json](docker/seed/experience-v1.json) | `exp-v1` 经验漏斗种子：晋升门槛、题目→作用域/业务域映射、curated 条目与四个晋升候选 |
-| [docker/seed/evolution-v1.json](docker/seed/evolution-v1.json) | `evo-v2` 演化证据种子：GEPA 池/谱系、ACE 增量、配对复验报告、τ* 参考轨迹、六个门控运行与三个发布定义 |
+| [docker/seed/evolution-v1.json](docker/seed/evolution-v1.json) | `evo-v3` 演化证据种子：GEPA 池/谱系、ACE 增量、配对复验报告、τ* 参考轨迹、六个门控运行（含报告内容指纹）与三个发布定义 |
 | [docker/harness/v2](docker/harness/v2) | `H_iter6` 候选资产树（`harness-assets-v2`）：v1 之上的最小 ACE 增量，供灰度运行与膨胀率实测 |
 
 Python 契约与运行入口在 `src/agent_ontology_rsi/`，React 工作台位于 `web/`，数据库与观测配置位于 `docker/`。

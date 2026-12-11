@@ -939,6 +939,28 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
         {"status": "gated", "weight_percent": 0, "risk_tier": "L3", "candidate_id": "C_evo6_merged"},
         ["authoritative_owner"], view,
     ) and "reject" in _allowed_actions({"status": "gated", "weight_percent": 0, "risk_tier": "L2"}, ["security_reviewer"], view)
+    # 同 ID 偷换报告内容（二轮验收复现路径）：报告不删、ID 不换，只改 document 字段——
+    # 门控 pass 行登记的指纹与当前内容不符，投影与上调必须一起翻负，恢复内容即恢复放行。
+    swapped = _seed_release_ledger(seed)
+    for row in swapped.reports:
+        if row["id"] == "rep_C_evo6_merged_core":
+            row["snapshot_version"] = "D_demo"
+    swap_view = swapped.binding(swapped.get("R_iter6"))
+    binding["content_swap_blocked"] = (
+        swap_view["status"] == "blocked"
+        and any("同 ID 报告内容已变更" in reason for reason in swap_view["reasons"])
+    )
+    try:
+        swapped.rollout("R_iter6", RolloutRequest(weight_percent=20, expected_revision=8, reason="自检：证据被偷换还放量。"),
+                        actor={"subject": "u_release", "role": "release_manager", "label": "发布经理"},
+                        roles=["release_manager"], idempotency_key="sc-swap-rollout")
+        binding["content_swap_rollout_409"] = False
+    except ReleaseConflict:
+        binding["content_swap_rollout_409"] = True
+    for row in swapped.reports:
+        if row["id"] == "rep_C_evo6_merged_core":
+            row["snapshot_version"] = "D_iter5"
+    binding["content_swap_restored"] = swapped.binding(swapped.get("R_iter6"))["status"] == "pass"
     # 候选被拒后批准被挡；否决路径对未绑定候选依旧常开。
     denied = _seed_release_ledger(seed)
     denied.candidates = [{**row, "status": "rejected"} if row["id"] == "C_evo6_hr_caliber" else row for row in denied.candidates]

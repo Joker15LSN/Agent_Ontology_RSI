@@ -1,6 +1,6 @@
 """受控离线入口之一：候选发布与活跃基线的**实况配对重跑**。
 
-重跑证明的是三件真实发生的事，而不只是装配得起来：
+重跑证明的是下面几件真实发生的事，而不只是装配得起来：
 
 * **兼容性**：候选发布包（v2 资产树 + 候选锚点）能在真内核上装配、鉴权、完整流式
   跑完；`AnswerBlocked` 这类**预期内的业务拦截**按登记预期计通过，不折进兼容性失败——
@@ -9,6 +9,9 @@
   （快照/题库/模型/harness）逐字段取自**真运行**的 started 封套，seed、题项、
   (question, seed) 配对、评测批次号与题量齐全——版本中心的放行证据由此可回溯到实跑，
   而不是只引用种子里的静态数字。
+* **绑定声明的只读快照**：业务事实读取被钉在候选发布锚点声明的 ``data_snapshot``
+  冻结投影（``frozen.*``，随 bootstrap 物化）上，两侧读到的是同一份快照内容——
+  事后改活表不会改写已声明快照的证据；快照未冻结或封套与声明不符即报可理解失败。
 * **预测核对**：候选声明的"域内不退化"（经营 + 员工两域）用两侧实跑通过率之差重算，
   写进 ``actual.prediction_checks``，门控的 ``non_regression:*`` 核对优先取这份实测值。
 
@@ -47,6 +50,28 @@ _ANCHOR_FIELDS = {
 }
 # 域内退化容忍：与门控 max_global_reg_drop 同一口径（百分点）。
 NON_REGRESSION_FLOOR_PP = -1.0
+
+
+@dataclass
+class SnapshotBoundStore:
+    """把实况重跑的业务事实读取钉到声明的冻结快照；其余能力透传原 store。
+
+    接口与 store 协议同形（``contract_metric``/``headcount_metric`` 签名不变），
+    内核与核验层感知不到替换——这是"两侧实际读到同一份声明快照"的唯一收口点。
+    快照未冻结时底层适配器抛带指引的 LookupError，而不是静默读活表。
+    """
+
+    base: Any
+    data_snapshot: str
+
+    def contract_metric(self, region: str, signed_year: int, caliber: str) -> dict[str, Any]:
+        return self.base.frozen_contract_metric(self.data_snapshot, region, signed_year, caliber)
+
+    def headcount_metric(self, unit: str, period: str, caliber: str) -> dict[str, Any]:
+        return self.base.frozen_headcount_metric(self.data_snapshot, unit, period, caliber)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.base, name)
 
 
 @dataclass
@@ -142,14 +167,34 @@ def _token_cost(prompt: str, answer: str) -> float:
     return round((estimate_tokens(prompt) + estimate_tokens(answer)) / 1000.0, 2)
 
 
-def _side_anchors(rows: Sequence[ReplaySide]) -> dict[str, str]:
-    """一侧的发布级锚点=真运行封套的一致值；矩阵内部不一致即证据不可溯源，直接拒绝落账。"""
+def _declared_snapshot(candidate: Mapping[str, Any]) -> str:
+    """候选发布锚点声明的只读快照版本——实况配对复验唯一的读取口径。"""
+    declared = str(((candidate.get("release") or {}).get("anchors") or {}).get("data_snapshot") or "")
+    if not declared:
+        raise InvalidEvidence(
+            f"候选 {candidate.get('id')} 的发布锚点未声明 data_snapshot；"
+            "实况配对复验必须绑定一个只读快照口径，拒绝在未冻结的业务活表上出证据"
+        )
+    return declared
+
+
+def _side_anchors(rows: Sequence[ReplaySide], declared_snapshot: str) -> dict[str, str]:
+    """一侧的发布级锚点=真运行封套的一致值；矩阵内部不一致即证据不可溯源，直接拒绝落账。
+
+    快照列还须等于候选声明的只读快照——读到别的口径（或未冻结回填活表）的运行
+    不能进发布级报告。
+    """
     anchors: dict[str, str] = {}
     for key, column in _ANCHOR_FIELDS.items():
         values = {str(row.envelope.get(column) or "") for row in rows}
         if len(values) != 1 or "" in values:
             raise InvalidEvidence(f"实况矩阵锚点 {key} 在运行封套里不一致或缺失: {sorted(values)}")
         anchors[key] = values.pop()
+    if anchors["snapshot_version"] != declared_snapshot:
+        raise InvalidEvidence(
+            f"运行封套快照 {anchors['snapshot_version']} 与候选声明的只读快照 "
+            f"{declared_snapshot} 不一致，配对证据不可混用"
+        )
     return anchors
 
 
@@ -160,9 +205,10 @@ def _release_report(
     *,
     seed: int,
     batch_id: str,
+    declared_snapshot: str,
 ) -> dict[str, Any]:
     matrix_rows = [row for row in rows if row.question_id in _MATRIX_BY_ID]
-    anchors = _side_anchors(matrix_rows)
+    anchors = _side_anchors(matrix_rows, declared_snapshot)
     items = [
         {
             "question_id": row.question_id,
@@ -238,7 +284,11 @@ async def replay_candidate(
     if not focus_ids:
         raise InvalidEvidence(f"候选 {candidate_id} 未登记重跑题集")
     question_ids = list(dict.fromkeys([str(row["question_id"]) for row in LIVE_MATRIX] + focus_ids))
-    harness = harness or default_harness(settings)
+    declared_snapshot = _declared_snapshot(candidate)
+    try:
+        harness = harness or default_harness(settings, data_snapshot=declared_snapshot)
+    except LookupError as error:  # 快照未冻结：报可理解的失败，不开跑
+        raise InvalidEvidence(str(error)) from error
     release = candidate_release_row(candidate)
     identity = _run_identity(settings)
     replay_seed = int(candidate.get("seed") or 0)
@@ -272,7 +322,8 @@ async def replay_candidate(
     }
 
     release_reports = {
-        side: _release_report(candidate_id, side, rows, seed=replay_seed, batch_id=batch_id)
+        side: _release_report(candidate_id, side, rows, seed=replay_seed, batch_id=batch_id,
+                              declared_snapshot=declared_snapshot)
         for side, rows in sides.items()
     }
     for report in release_reports.values():
@@ -306,6 +357,7 @@ async def replay_candidate(
         "live_replay": {
             "seed": replay_seed,
             "batch_id": batch_id,
+            "declared_snapshot": declared_snapshot,
             "questions": question_ids,
             "matrix": [dict(row) for row in LIVE_MATRIX],
             "release_report_ids": [report["id"] for report in release_reports.values()],
@@ -324,12 +376,21 @@ async def replay_candidate(
     }
 
 
-def default_harness(settings: Settings) -> RunHarness:
-    """离线入口自建的完整执行面：与 ``run-demo`` 同一 store/observability 装配。"""
+def default_harness(settings: Settings, *, data_snapshot: str | None = None) -> RunHarness:
+    """离线入口自建的完整执行面：与 ``run-demo`` 同一 store/observability 装配。
+
+    给定 ``data_snapshot`` 时业务事实读取改走该快照的冻结投影（:class:`SnapshotBoundStore`），
+    并在起跑前确认快照已冻结——未冻结直接报可理解的失败，而不是拿活表数据冒充快照证据。
+    """
     from ..store import build_store
     from ..telemetry import Observability
 
     store = build_store(settings)
+    if data_snapshot:
+        assert_frozen = getattr(store, "assert_frozen_snapshot", None)
+        if assert_frozen is not None:
+            assert_frozen(data_snapshot)
+        store = SnapshotBoundStore(store, data_snapshot)
     return RunHarness(
         settings=settings,
         store=store,
@@ -346,6 +407,7 @@ __all__ = [
     "LIVE_MATRIX",
     "NON_REGRESSION_FLOOR_PP",
     "ReplaySide",
+    "SnapshotBoundStore",
     "candidate_release_row",
     "default_harness",
     "replay_candidate",

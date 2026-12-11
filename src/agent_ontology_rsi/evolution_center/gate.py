@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from ..release_center.evidence import report_digest
 from .contracts import GATE_ITEM_IDS, GateThresholds, gate_item_tier
 
 REQUIRED_SIDES = ("baseline", "candidate")
@@ -150,6 +151,20 @@ class DeterministicReleaseGate:
         if compat.get("all_passed") is not True:
             problems.append(f"兼容性锁未通过: {compat.get('failed') or compat.get('note') or '未登记兼容性检查'}")
         measured["reports_used"] = sorted(f"{side}/{set_key}" for (side, set_key) in collected)
+        # 内容指纹随判定一起落账：发布绑定据此拒绝"同 ID 换了内容"的旧放行（T06 二轮阻塞 1）。
+        measured["report_digests"] = {
+            f"{side}/{set_key}": report_digest(report)
+            for (side, set_key), report in sorted(collected.items())
+        }
+        live = inputs.live_replay or {}
+        detail = live.get("live_replay") or live  # 调用方可传整个 actual 块，也可直接传实况复验块
+        if detail.get("release_report_ids"):
+            # 发布级门控引用实况证据的方式：批次 + 双域实况报告 ID + 声明快照，随判定落账可回溯。
+            measured["live_release_reports"] = {
+                "batch_id": detail.get("batch_id"),
+                "report_ids": list(detail.get("release_report_ids") or []),
+                "declared_snapshot": detail.get("declared_snapshot"),
+            }
         if problems:
             measured["blocking"] = problems
             for item_id in GATE_ITEM_IDS:

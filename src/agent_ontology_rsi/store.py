@@ -140,6 +140,22 @@ class RuntimeData(Protocol):
 
     def headcount_metric(self, unit: str, period: str, caliber: str) -> dict[str, Any]: ...
 
+    def frozen_contract_metric(
+        self,
+        data_snapshot: str,
+        region: str,
+        signed_year: int,
+        caliber: str,
+    ) -> dict[str, Any]: ...
+
+    def frozen_headcount_metric(
+        self,
+        data_snapshot: str,
+        unit: str,
+        period: str,
+        caliber: str,
+    ) -> dict[str, Any]: ...
+
     def org_unit(self, name: str) -> dict[str, Any] | None: ...
 
     def ingest(self, record: TrajectoryRecord) -> IngestResult: ...
@@ -325,6 +341,13 @@ class InMemoryStore:
             total += Decimal(str(contract["amount_wan"]))
             rows += 1
         return {"amount_wan": f"{total:.2f}", "contract_count": rows}
+
+    def frozen_contract_metric(self, data_snapshot: str, region: str, signed_year: int, caliber: str) -> dict[str, Any]:
+        # 内存态即版本化种子态：没有业务活写路径，冻结读与实况读同值。
+        return self.contract_metric(region, signed_year, caliber)
+
+    def frozen_headcount_metric(self, data_snapshot: str, unit: str, period: str, caliber: str) -> dict[str, Any]:
+        return self.headcount_metric(unit, period, caliber)
 
     def mandatory_constraint(self) -> dict[str, Any]:
         for constraint in self._rows("constraints"):
@@ -975,6 +998,58 @@ class PostgresStore:
                 "AND (%(caliber)s = 'all' OR caliber = %(caliber)s) "
                 "GROUP BY department ORDER BY department",
                 {"unit": unit, "period": period, "caliber": caliber},
+            ).fetchall()
+        return {
+            "headcount": sum(int(row[1]) for row in rows),
+            "fact_count": sum(int(row[2]) for row in rows),
+            "departments": [str(row[0]) for row in rows],
+        }
+
+    def assert_frozen_snapshot(self, data_snapshot: str) -> None:
+        """实况配对复验的起跑门：声明快照必须在冻结投影里成在，否则报可理解的失败。
+
+        宁可拒绝出证据，也不拿 ``app.*`` 活表结果冒充 ``data_snapshot`` 口径——
+        未冻结的"快照报告"就是不可复现报告。
+        """
+        with self._connect() as connection:
+            missing = [
+                table
+                for table in ("frozen.demo_contract", "frozen.headcount_fact")
+                if not connection.execute(
+                    f"SELECT 1 FROM {table} WHERE data_snapshot = %s LIMIT 1", (data_snapshot,)
+                ).fetchone()
+            ]
+        if missing:
+            raise LookupError(
+                f"声明的只读快照 {data_snapshot} 未冻结（{'、'.join(missing)} 无行）；"
+                "先随 migrate 的 bootstrap 物化 frozen 投影，再做实况配对复验"
+            )
+
+    def frozen_contract_metric(self, data_snapshot: str, region: str, signed_year: int, caliber: str) -> dict[str, Any]:
+        self.assert_frozen_snapshot(data_snapshot)
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COALESCE(SUM(amount_wan), 0)::numeric(14, 2), count(*)
+                FROM frozen.demo_contract
+                WHERE data_snapshot = %(snapshot)s
+                  AND region = %(region)s
+                  AND signed_year = %(signed_year)s
+                  AND (%(caliber)s = 'all' OR caliber = 'signed')
+                """,
+                {"snapshot": data_snapshot, "region": region, "signed_year": int(signed_year), "caliber": caliber},
+            ).fetchone()
+        return {"amount_wan": f"{Decimal(str(row[0])):.2f}", "contract_count": int(row[1])}
+
+    def frozen_headcount_metric(self, data_snapshot: str, unit: str, period: str, caliber: str) -> dict[str, Any]:
+        self.assert_frozen_snapshot(data_snapshot)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT department, sum(headcount), count(*) FROM frozen.headcount_fact "
+                "WHERE data_snapshot = %(snapshot)s AND period = %(period)s AND %(unit)s IN (department, region) "
+                "AND (%(caliber)s = 'all' OR caliber = %(caliber)s) "
+                "GROUP BY department ORDER BY department",
+                {"snapshot": data_snapshot, "unit": unit, "period": period, "caliber": caliber},
             ).fetchall()
         return {
             "headcount": sum(int(row[1]) for row in rows),
