@@ -6,7 +6,10 @@ GitOps 定义与运行态的分工在这里钉死：
   ``status`` 以运行态为准（实况重跑推进过状态机就不回滚）；
 * ``versioncenter.release`` 是**运行时权重**，重导入只更新定义列（锚点、灰度题集、
   资产树），绝不覆盖 ``status/revision/weight_percent``——放量结果不因重跑种子而漂移；
-* 种子自带的签批与审计行只在首次插入时落账（幂等），后续人工决策另起行。
+* 种子自带的签批与审计行只在首次插入时落账（幂等），后续人工决策另起行；
+* ``frozen.*`` 是**冻结业务投影**，freeze-once：已登记的 ``data_snapshot`` 内容随常规
+  引导不可变，新预期靠显式登记新快照版本，篡改/丢失分别进 ``conflicts``/``refrozen``
+  回执（见 :func:`_materialize_frozen`）。
 
 ``verify`` 是验收的机器可复算面：GEPA 前沿、每个门控条目状态、预测核对与权重守恒
 都从种子文档现算，与已落账的文档逐字段对比，不一致即非零退出。
@@ -114,30 +117,123 @@ def bootstrap(settings: Settings) -> dict[str, Any]:
     return counts
 
 
-def _materialize_frozen(connection: Any) -> int:
-    """把每个发布锚点声明过的业务事实各冻结一份进 ``frozen`` 投影（重导入即重冻结）。
+FROZEN_TABLES = {
+    "frozen.demo_contract": "app.demo_contract",
+    "frozen.headcount_fact": "harness.headcount_fact",
+}
 
-    实况配对复验只读这份投影：之后有人改 ``app.*`` 活表，已声明快照的证据读数不动——
-    "声明只读快照"从封套字符串变成读取路径本身（T06 二轮阻塞 2）。
+
+def _frozen_digest(connection: Any, table: str, snapshot: str | None) -> tuple[str, int]:
+    """表内容指纹（快照维度去掉 data_snapshot 列，保证与活表同源可比）+ 行数。"""
+    if snapshot is None:
+        row = connection.execute(
+            "SELECT coalesce(md5(string_agg(to_jsonb(t)::text, '|' ORDER BY to_jsonb(t)::text)), '') AS digest,"
+            f" count(*) AS total FROM {table} t"
+        ).fetchone()
+    else:
+        row = connection.execute(
+            "SELECT coalesce(md5(string_agg((to_jsonb(t) - 'data_snapshot')::text, '|'"
+            " ORDER BY (to_jsonb(t) - 'data_snapshot')::text)), '') AS digest, count(*) AS total"
+            f" FROM {table} t WHERE data_snapshot = %(snapshot)s",
+            {"snapshot": snapshot},
+        ).fetchone()
+    return str(row["digest"]), int(row["total"])
+
+
+def _frozen_state(connection: Any, snapshot: str, target: str, source: str) -> dict[str, Any]:
+    """一份 (快照, 投影表) 的取证读数：冻结侧指纹/行数、登记指纹、活表指纹。"""
+    frozen_digest, frozen_count = _frozen_digest(connection, target, snapshot)
+    manifest = connection.execute(
+        "SELECT content_digest FROM frozen.snapshot_manifest WHERE data_snapshot = %(snapshot)s AND table_name = %(table)s",
+        {"snapshot": snapshot, "table": target},
+    ).fetchone()
+    live_digest, _ = _frozen_digest(connection, source, None)
+    return {
+        "frozen_digest": frozen_digest, "frozen_count": frozen_count,
+        "manifest_digest": str(manifest["content_digest"]) if manifest else None,
+        "live_digest": live_digest,
+    }
+
+
+def _frozen_action(state: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """纯判定：读数 → (动作, 附记)。改写窗口只有"未登记"与"登记后丢失"两种。"""
+    if state["manifest_digest"] is None and state["frozen_count"] == 0:
+        return "freeze", []
+    if state["frozen_count"] == 0:  # 登记过但投影行丢失：受控恢复，引导角色唯一可重冻
+        return "refreeze", []
+    if state["manifest_digest"] is None:  # 有行无登记（指纹表上线前的旧投影）：只补登记，不动内容
+        return "adopt", []
+    notes: list[str] = []
+    if state["manifest_digest"] != state["frozen_digest"]:
+        notes.append("conflict")  # 冻结行被绕过引导直改：报审计，不自愈
+    if state["live_digest"] != state["frozen_digest"]:
+        notes.append("drift")  # 活表继续演化：只报告，绝不反向覆盖已冻结证据
+    return "keep", notes
+
+
+def _register_frozen(connection: Any, snapshot: str, target: str) -> None:
+    digest, total = _frozen_digest(connection, target, snapshot)
+    connection.execute(
+        """
+        INSERT INTO frozen.snapshot_manifest (data_snapshot, table_name, row_count, content_digest, frozen_at)
+        VALUES (%(snapshot)s, %(table)s, %(total)s, %(digest)s, now())
+        ON CONFLICT (data_snapshot, table_name) DO UPDATE SET
+            row_count = EXCLUDED.row_count, content_digest = EXCLUDED.content_digest, frozen_at = now()
+        """,
+        {"snapshot": snapshot, "table": target, "total": total, "digest": digest},
+    )
+
+
+def _freeze(connection: Any, target: str, source: str, snapshot: str) -> None:
+    """该快照的投影行整段替换（旧行本就为空或丢失，其它快照绝不触碰）。"""
+    connection.execute(f"DELETE FROM {target} WHERE data_snapshot = %(snapshot)s", {"snapshot": snapshot})
+    connection.execute(f"INSERT INTO {target} SELECT %(snapshot)s, s.* FROM {source} s", {"snapshot": snapshot})
+    _register_frozen(connection, snapshot, target)
+
+
+def _materialize_frozen(connection: Any) -> dict[str, Any]:
+    """**freeze-once**：已登记的 ``data_snapshot`` 内容随常规引导不可变（T06 三轮阻塞 1）。
+
+    实况配对复验只读 ``frozen`` 投影，投影的可信度靠这份生命周期约束撑着：
+
+    * 未登记过的快照 ID → 从活表首冻并登记内容指纹（新预期 = 发布包锚点**显式登记**
+      新的 ``data_snapshot``，下一次引导冻结它，旧快照不动）；
+    * 已登记且投影行还在 → 一行不改；活表此后被业务写花就让它花——报 ``drift``
+      （活表与冻结口径分叉）供人知悉，绝不反向覆盖证据；
+    * 冻结行被绕过引导直改（内容与登记指纹不符）→ 报 ``conflicts``，不自愈，
+      指纹差在 ``frozen.snapshot_manifest`` 里留审计；
+    * 登记过但投影行丢失 → 从活表重冻并刷新指纹，记 ``refrozen``（受控恢复路径，
+      引导角色是唯一的改写窗口）。
     """
     rows = connection.execute(
         "SELECT DISTINCT data_snapshot FROM app.release_bundle WHERE data_snapshot IS NOT NULL"
     ).fetchall()
     snapshots = sorted({str(row["data_snapshot"]) for row in rows})
-    if not snapshots:
-        return 0
-    tables = {
-        "frozen.demo_contract": "app.demo_contract",
-        "frozen.headcount_fact": "harness.headcount_fact",
+    stats: dict[str, Any] = {
+        "snapshots": len(snapshots), "materialized": 0, "kept": 0,
+        "refrozen": 0, "conflicts": 0, "drift": 0,
     }
-    for target, source in tables.items():
-        connection.execute(f"DELETE FROM {target}")
-        for snapshot in snapshots:
-            connection.execute(
-                f"INSERT INTO {target} SELECT %(snapshot)s, s.* FROM {source} s",
-                {"snapshot": snapshot},
-            )
-    return len(snapshots)
+    details: list[str] = []
+    for snapshot in snapshots:
+        for target, source in FROZEN_TABLES.items():
+            action, notes = _frozen_action(_frozen_state(connection, snapshot, target, source))
+            if action == "freeze":
+                _freeze(connection, target, source, snapshot)
+                stats["materialized"] += 1
+            elif action == "refreeze":
+                _freeze(connection, target, source, snapshot)
+                stats["refrozen"] += 1
+            elif action == "adopt":
+                _register_frozen(connection, snapshot, target)
+            else:
+                stats["kept"] += 1
+            for note in notes:
+                stats[note if note != "conflict" else "conflicts"] += 1
+                if note == "conflict":
+                    details.append(f"{snapshot}/{target}")
+    if details:
+        stats["conflict_detail"] = details
+    return stats
 
 
 def _upsert_bundles(connection: Any, seed: Any) -> int:
@@ -326,6 +422,26 @@ def _materialize_releases(connection: Any, seed: Any) -> tuple[int, int]:
 # ---------------------------------------------------------------------------
 # 核验面
 # ---------------------------------------------------------------------------
+def frozen_integrity(settings: Settings) -> dict[str, Any]:
+    """只读审计：每个声明快照的冻结投影都应已登记且指纹相符——不符即证据可疑。
+
+    与引导共用同一份状态判定（:func:`_frozen_action`），但绝不写库：drift（活表继续
+    演化）是常态、不算问题；未冻结/未登记/冻结行被直改（conflict）都会点名到
+    快照×投影表，供 ``evolution-verify`` 的非零退出捕获。
+    """
+    problems: list[str] = []
+    with _connect(settings.database_url) as connection:
+        rows = connection.execute(
+            "SELECT DISTINCT data_snapshot FROM app.release_bundle WHERE data_snapshot IS NOT NULL"
+        ).fetchall()
+        for snapshot in sorted({str(row["data_snapshot"]) for row in rows}):
+            for target in FROZEN_TABLES:
+                action, notes = _frozen_action(_frozen_state(connection, snapshot, target, FROZEN_TABLES[target]))
+                if action != "keep" or "conflict" in notes:
+                    problems.append(f"{snapshot}/{target}: {action}" + (" +conflict" if "conflict" in notes else ""))
+    return {"check": "frozen-projection-integrity", "ok": not problems, "problems": problems}
+
+
 def verify(settings: Settings) -> dict[str, Any]:
     """重算-对比：GEPA 前沿成员、门控逐条目状态、权重守恒、灰度题集登记。"""
     seed = load_evolution_seed(settings)
@@ -369,7 +485,10 @@ def verify(settings: Settings) -> dict[str, Any]:
         stored = {"check": "ledger-seed-consistency", "ok": stored_ids == seed_ids, "ledger": stored_ids, "seed": seed_ids}
         checks.append(stored)
         ok = ok and bool(stored["ok"])
+        frozen = frozen_integrity(settings)
+        checks.append(frozen)
+        ok = ok and bool(frozen["ok"])
     return {"ok": ok, "checks": checks, "thresholds_version": thresholds_from_document(seed.raw).thresholds_version}
 
 
-__all__ = ["bootstrap", "patch_asset_texts", "recompute", "verify"]
+__all__ = ["FROZEN_TABLES", "bootstrap", "frozen_integrity", "patch_asset_texts", "recompute", "verify"]

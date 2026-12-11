@@ -185,9 +185,16 @@ def make_store(settings: Settings, *, writer: bool = False) -> Any:
 
     Which identity opens the table *is* the write rule: the API passes the read-only page
     identity, and only the offline funnel passes ``writer=True``, which the migration is the
-    only thing that gave DML to.
+    only thing that gave DML to. Under the Postgres backend a writer request that has no
+    ``ONTOLOGY_EVOLUTION_DATABASE_URL`` fails here instead of silently dropping to files —
+    the online identity must not fake an offline write (T06 三轮阻塞 2).
     """
     if settings.store_backend == "postgres":
+        if writer and not settings.evolution_database_url:
+            raise ExperienceStoreUnavailable(
+                "经验写侧需要 ONTOLOGY_EVOLUTION_DATABASE_URL（demo_evolution）："
+                "请在 experience-funnel / evolution-writer / migrate 一次性进程内运行写命令。",
+            )
         dsn = settings.evolution_database_url if writer else settings.app_database_url
         if dsn:
             return PostgresExperienceStore(dsn, writer=writer)

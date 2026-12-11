@@ -69,6 +69,9 @@ services:
       DATABASE_URL: *migrate-db-url
       # 迭代 4：bootstrap 随链装载治理种子，候选门控的成对评估要经本体只读身份读候选版本。
       ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      # 迭代 6 三轮补修：bootstrap 链里的经验发布走 demo_evolution 写身份（0009 起
+      # demo_app 对 experience.entry 只有 SELECT），因此引导进程必须持有该凭据。
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
       ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
     depends_on:
       db:
@@ -112,8 +115,9 @@ services:
       ONTOLOGY_APP_DATABASE_URL: *api-db-url
       ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
       ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
-      # 0013 起 demo_app 对 evolution/versioncenter 只读；容器内离线演化入口走 demo_evolution 写侧。
-      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      # 迭代 6 三轮补修：在线服务刻意**不注入** ONTOLOGY_EVOLUTION_DATABASE_URL——
+      # 离线证据写凭据只进 evolution-writer / experience-funnel / migrate 一次性进程，
+      # 所以 api 里既连不上 demo_evolution，也造不出这条连接（见 runtime.Settings）。
       ONTOLOGY_STORE: postgres
       # 演示时钟注入真实读路径（滚动批次解析与进化侧冻结门控），与 eval-worker 同源。
       ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
@@ -152,6 +156,32 @@ services:
       ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
       ONTOLOGY_STORE: postgres
       ONTOLOGY_OBSERVABILITY: "off"
+      EXPERIENCE_DIR: /app/data/experience
+    volumes:
+      - experience:/app/data/experience
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # 迭代 6 三轮补修：离线演化写侧的规范入口。它是 profile 隔离的一次性服务（`up -d` 不会
+  # 启动它），与 migrate／experience-funnel 一起构成 demo_evolution 凭据的全部落点；
+  # evolution-replay 与 evolution-gate --write 都在这里跑，在线 api 拿不到这条串。
+  # 只读的 evolution-gate（不带 --write）仍可直接在 api 里跑，走 demo_release 的 SELECT。
+  evolution-writer:
+    build: .
+    image: *api-image
+    profiles: ["evolution"]
+    command: [".venv/bin/ontology-rsi", "evolution-verify"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
       EXPERIENCE_DIR: /app/data/experience
     volumes:
       - experience:/app/data/experience
