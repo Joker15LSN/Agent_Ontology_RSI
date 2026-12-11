@@ -489,12 +489,19 @@ class GovernanceEngine:
         probe_rows = self._probe_rows(issue, graph, parent_graph)
         l2 = eval_mod.l2_facts_report(probe_rows)
         domains = self._live_domains(self.load_base_rows(issue.tenant_id, issue.base_version))
+        tasks = [t for t in self.ledger.fixtures("tasks") if t["tenant_id"] == issue.tenant_id]
+        from .agent_task import business_request
+        data = None
+        if any(business_request(task) is not None for task in tasks):
+            from ..store import PostgresStore
+            data = PostgresStore(self.settings.app_database_url)
         harness = eval_mod.EvaluationHarness(
             reader=self.reader,
             parent_scope=self.harness_scope(issue, issue.base_version, domains),
             candidate_scope=self.harness_scope(issue, graph.candidate_ver, domains),
             competency_questions=[q for q in self.ledger.fixtures("competency_questions") if q["tenant_id"] == issue.tenant_id],
-            tasks=[t for t in self.ledger.fixtures("tasks") if t["tenant_id"] == issue.tenant_id],
+            tasks=tasks,
+            data=data,
         )
         paired = eval_mod.paired_evaluation(harness)
         predictions = eval_mod.verify_predictions(issue.expected_improvements, paired, l2["metrics"])
@@ -504,10 +511,12 @@ class GovernanceEngine:
         l4 = eval_mod.l4_e2e_report(paired, predictions)
         reports = [l1, l2, l3, l4]
         self.ledger.record_reports(issue.id, graph.candidate_ver, reports)
-        accepted = l1["passed"] and l2["passed"] and l3["passed"] and all(row["met"] for row in predictions)
+        accepted = l1["passed"] and l2["passed"] and l3["passed"] and l4["passed"] \
+            and all(row["met"] for row in predictions)
         summary = (
             f"四层评估：L1 {'过' if l1['passed'] else '否'}/L2 {'过' if l2['passed'] else '否'}"
-            f"/L3 {'过' if l3['passed'] else '否'}；预测成立 {sum(1 for r in predictions if r['met'])}/{len(predictions)}"
+            f"/L3 {'过' if l3['passed'] else '否'}/L4 {'过' if l4['passed'] else '否'}"
+            f"；预测成立 {sum(1 for r in predictions if r['met'])}/{len(predictions)}"
         )
         if not accepted:
             attempts = issue.attempts

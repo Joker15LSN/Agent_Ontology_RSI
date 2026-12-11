@@ -368,6 +368,27 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
                 issue_id, actor=preset_rollback["actor"], reason=preset_rollback["reason"]
             )
         states[issue_id] = record.state
+    # 种子外的真实工单（governance-issue 现场造单、五类信号分诊单）不在 spec 循环里，
+    # 但它们的候选同样是"重新初始化后必须保留"的事实：seed 重写抹掉后一律按留存补丁
+    # 补写候选行；补不回来的必须显式失败，而不是被 passed=true 掩盖。
+    nonseed_rematerialized: list[str] = []
+    candidates_unrecoverable: list[str] = []
+    spec_ids = {spec["id"] for spec in document["issues"]}
+    for summary in ledger.queue():
+        if summary.id in spec_ids or not _candidate_wiped(summary):
+            continue
+        record = ledger.fetch(summary.id)
+        if record is not None and _rematerialize_candidate(engine, record):
+            nonseed_rematerialized.append(record.id)
+            live_versions.add(record.candidate_ver)
+        else:
+            candidates_unrecoverable.append(summary.id)
+    # 终检前重取在盘候选版本集合：spec 重放刚写入的候选必须算数，否则会把刚补好的
+    # 工单误报为不可恢复。
+    live_versions = _live_candidate_versions(writer_url, document["base_version"])
+    for summary in ledger.queue():
+        if _candidate_wiped(summary) and summary.id not in candidates_unrecoverable:
+            candidates_unrecoverable.append(summary.id)
     mismatches = {
         k: {"expected": EXPECTED_STATES.get(k), "actual": v}
         for k, v in states.items()
@@ -384,11 +405,13 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
         "protected_audit_broken": protected_broken,
         "candidates_rematerialized_after_seed_rewrite": rematerialized,
         "protected_candidates_missing": protected_candidates_missing,
+        "nonseed_candidates_rematerialized": nonseed_rematerialized,
+        "candidates_unrecoverable": sorted(candidates_unrecoverable),
         "states": states,
         "state_mismatches": mismatches,
         "passed": (
             not mismatches and not protected_broken and not protected_candidates_missing
-            and duplicate_rejected
+            and not candidates_unrecoverable and duplicate_rejected
         ),
     }
 

@@ -918,6 +918,13 @@
         "term:metric:contract_amount",
         "term:concept:contract_caliber"
       ],
+      "expected_outcome": {
+        "answer_contains": [
+          "term:metric:contract_amount",
+          "term:concept:contract_caliber"
+        ]
+      },
+      "evidence": "语义结论核对：口径概念必须出现在最终作答（demo-v1 rule:demo_signed_contracts 强制 signed 口径）",
       "business_domain": "operation_360"
     },
     {
@@ -928,6 +935,13 @@
         "term:metric:campaign_roi",
         "term:metric:campaign_spend"
       ],
+      "expected_outcome": {
+        "answer_contains": [
+          "term:metric:campaign_roi",
+          "term:metric:campaign_spend"
+        ]
+      },
+      "evidence": "语义结论核对：ROI 与其驱动指标须同时出现在最终作答",
       "business_domain": "marketing_360"
     },
     {
@@ -938,6 +952,38 @@
         "term:metric:contract_completion_rate",
         "term:metric:contract_amount"
       ],
+      "expected_outcome": {
+        "answer_contains": [
+          "term:metric:contract_completion_rate",
+          "term:metric:contract_amount"
+        ]
+      },
+      "evidence": "语义结论核对：驱动关系两端术语须出现在最终作答",
+      "business_domain": "operation_360"
+    },
+    {
+      "task_id": "task:east_signed_amount",
+      "tenant_id": "T_ACME",
+      "query": "华东区域 2026 年已签约合同额是多少万元？请给出业务数值。",
+      "expected_terms": [
+        "term:metric:contract_amount"
+      ],
+      "expected_outcome": {
+        "business_tool": "query_contract_metric",
+        "tool_results": {
+          "amount_wan": "2450.00",
+          "contract_count": 3,
+          "caliber": "signed",
+          "applied": true,
+          "constraint_id": "rule:demo_signed_contracts"
+        },
+        "answer_contains": [
+          "2450.00",
+          "万元",
+          "rule:demo_signed_contracts"
+        ]
+      },
+      "evidence": "与 demo-v1 发布包 q_east_2026_signed 同一取数路径：app.demo_contract 华东/2026/signed 三行 1200+800+450=2450.00 万元（draft 600 不计入签约口径），强制口径约束 rule:demo_signed_contracts",
       "business_domain": "operation_360"
     }
   ],

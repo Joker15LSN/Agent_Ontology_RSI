@@ -699,13 +699,14 @@ class PostgresGovernanceLedger:
             ),
             "tasks": (
                 "governance.eval_task",
-                ("task_id", "tenant_id", "query", "expected_terms", "business_domain"),
+                ("task_id", "tenant_id", "query", "expected_terms", "expected_outcome", "evidence", "business_domain"),
             ),
             "probe_sources": (
                 "governance.probe_source",
                 ("source_key", "mapping_id", "tenant_id", "table_name", "columns", "filterable_columns"),
             ),
         }
+        jsonb_columns = {"columns", "expected_pairs", "filterable_columns", "expected_outcome"}
         with self._connect() as connection, connection.cursor() as cursor:
             for name, rows in fixtures.items():
                 table, columns = statements[name]
@@ -713,15 +714,19 @@ class PostgresGovernanceLedger:
                 for row in rows:
                     values = {
                         column: (
-                            _json.dumps(row.get(column, []), ensure_ascii=False)
-                            if column in {"columns", "expected_pairs", "filterable_columns"}
+                            _json.dumps(
+                                row[column] if column in row and row[column] is not None
+                                else ({} if column == "expected_outcome" else []),
+                                ensure_ascii=False,
+                            )
+                            if column in jsonb_columns
                             else row.get(column, []) if name in {"agents", "competency_questions", "tasks"} and isinstance(row.get(column), list)
                             else row.get(column)
                         )
                         for column in columns
                     }
                     placeholders = ", ".join(
-                        f"%({column})s::jsonb" if column in {"columns", "expected_pairs", "filterable_columns"} else f"%({column})s"
+                        f"%({column})s::jsonb" if column in jsonb_columns else f"%({column})s"
                         for column in columns
                     )
                     cursor.execute(
@@ -733,7 +738,7 @@ class PostgresGovernanceLedger:
         columns = {
             "agents": "agent_id, tenant_id, label, watches, domains",
             "competency_questions": "cq_id, tenant_id, business_domain, question, expected_terms, expected_constraints, expected_pairs",
-            "tasks": "task_id, tenant_id, query, expected_terms, business_domain",
+            "tasks": "task_id, tenant_id, query, expected_terms, expected_outcome, evidence, business_domain",
             "probe_sources": "source_key, mapping_id, tenant_id, table_name, columns, filterable_columns",
         }[name]
         table = {

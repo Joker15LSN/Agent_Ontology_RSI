@@ -792,6 +792,131 @@ class SignalTriageTests(unittest.TestCase):
         self.assertFalse(run_question(task_missing, reader=Reader(), scope=scope, seed=20261211)["passed"])
 
 
+class L4BusinessOutcomeTests(unittest.TestCase):
+    """L4 按真实业务输出判定：正确术语伴随缺失/错误的业务结果必须判失败。"""
+
+    TASK = {
+        "task_id": "t04-east-signed",
+        "query": "华东区域 2026 年已签约合同额是多少万元？请给出业务数值。",
+        "expected_terms": ["term:metric:contract_amount"],
+        "expected_outcome": {
+            "tool_results": {
+                "amount_wan": "2450.00", "contract_count": 3, "caliber": "signed",
+                "applied": True, "constraint_id": "rule:demo_signed_contracts",
+            },
+            "answer_contains": ["2450.00", "万元", "rule:demo_signed_contracts"],
+        },
+    }
+
+    @staticmethod
+    def _reader():
+        from types import SimpleNamespace
+
+        class Reader:
+            def browse(self, scope, **query):
+                return SimpleNamespace(results=[SimpleNamespace(id="term:metric:contract_amount", score=1.0)])
+
+            def resolve(self, scope, request):
+                return SimpleNamespace(
+                    terms=[SimpleNamespace(id="term:metric:contract_amount")],
+                    relations=[], mappings=[], constraints=[],
+                )
+
+        return Reader()
+
+    @staticmethod
+    def _data(amount="2450.00", count=3):
+        class Data:
+            def contract_metric(self, region, signed_year, caliber):
+                return {"amount_wan": amount, "contract_count": count}
+
+            def mandatory_constraint(self):
+                return {
+                    "constraint_id": "rule:demo_signed_contracts",
+                    "mandatory_caliber": "signed",
+                    "rule": "合同额统计口径固定为已签约",
+                }
+
+        return Data()
+
+    def _run(self, task, data=None):
+        from types import SimpleNamespace
+
+        from agent_ontology_rsi.governance.agent_task import run_question
+
+        return run_question(
+            task, reader=self._reader(), scope=SimpleNamespace(ontology_ver="O_demo"),
+            seed=20261211, data=data,
+        )
+
+    def test_business_task_passes_only_with_real_matching_output(self) -> None:
+        outcome = self._run(self.TASK, data=self._data())
+        self.assertTrue(outcome["passed"])
+        self.assertEqual(outcome["tool_events"], ["browse", "resolve"])
+        self.assertEqual(outcome["business_events"], ["query_contract_metric"])
+        self.assertTrue(outcome["business_required"])
+        self.assertIn("2450.00 万元", outcome["answer"])
+        self.assertIn("rule:demo_signed_contracts", outcome["answer"])
+
+    def test_wrong_business_value_fails_despite_correct_terms(self) -> None:
+        outcome = self._run(self.TASK, data=self._data(amount="9999.00", count=9))
+        self.assertFalse(outcome["passed"])
+        self.assertIn("term:metric:contract_amount", outcome["observed_terms"])
+        self.assertIn("业务输出与期望不符", outcome["outcome_reason"])
+
+    def test_demanded_value_without_execution_fails_despite_correct_terms(self) -> None:
+        plain = {k: v for k, v in self.TASK.items() if k != "expected_outcome"}
+        outcome = self._run(plain)  # 无只读快照 → 取数无法执行
+        self.assertFalse(outcome["passed"])
+        self.assertIn("term:metric:contract_amount", outcome["observed_terms"])
+        self.assertIn("未执行", outcome["outcome_reason"])
+
+    def test_demanded_value_with_execution_passes_and_reports_number(self) -> None:
+        plain = {k: v for k, v in self.TASK.items() if k != "expected_outcome"}
+        outcome = self._run(plain, data=self._data())
+        self.assertTrue(outcome["passed"])
+        self.assertIn("2450.00", outcome["answer"])
+        self.assertIn("万元", outcome["answer"])
+
+    def test_semantic_task_conclusion_token_is_enforced(self) -> None:
+        semantic = {
+            "task_id": "t04-semantic",
+            "query": "合同额口径概念说明",
+            "expected_terms": ["term:metric:contract_amount"],
+            "expected_outcome": {"answer_contains": ["rule:absent_conclusion"]},
+        }
+        outcome = self._run(semantic)
+        self.assertFalse(outcome["passed"])
+        self.assertFalse(outcome["business_required"])
+        self.assertIn("缺少期望结论", outcome["outcome_reason"])
+
+    def test_seed_business_task_expected_outputs_mirror_demo_truth(self) -> None:
+        from decimal import Decimal
+
+        doc = json.loads(SEED_FILE.read_text(encoding="utf-8"))
+        demo = json.loads((SEED_FILE.parent / "demo-v1.json").read_text(encoding="utf-8"))
+        tasks = {t["task_id"]: t for t in doc["tasks"]}
+        self.assertIn("task:east_signed_amount", tasks)
+        for task in tasks.values():
+            self.assertIn("expected_outcome", task, task["task_id"])
+            self.assertTrue(task.get("evidence"), f"{task['task_id']} 缺少可追溯配对证据说明")
+        expected = tasks["task:east_signed_amount"]["expected_outcome"]["tool_results"]
+        rows = [
+            c for c in demo["contracts"]
+            if c["region"] == "华东" and int(c["signed_year"]) == 2026 and c["caliber"] == "signed"
+        ]
+        total = sum((Decimal(str(c["amount_wan"])) for c in rows), Decimal("0"))
+        self.assertEqual(f"{total:.2f}", expected["amount_wan"])
+        self.assertEqual(len(rows), expected["contract_count"])
+        blocker = next(
+            c for c in demo["constraints"]
+            if c["severity"] == "blocker" and c.get("mandatory_caliber")
+        )
+        self.assertEqual(blocker["constraint_id"], expected["constraint_id"])
+        self.assertEqual(blocker["mandatory_caliber"], expected["caliber"])
+        self.assertTrue(expected["applied"])
+
+
 class UserDecisionProtectionTests(unittest.TestCase):
     """装载保护判定：外部真实签批/回滚必须整单绕开，预设重放不受影响。"""
 
