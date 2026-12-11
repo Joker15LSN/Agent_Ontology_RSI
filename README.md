@@ -139,7 +139,7 @@ docker compose -p $P exec -T api .venv/bin/ontology-rsi ontology-bench --samples
 docker compose -p $P exec -T api .venv/bin/ontology-rsi ontology-bootstrap # 幂等重放本体种子（migrate 已自动执行一次）
 ```
 
-`ontology-verify` 记录的事实包括：扩展版本（pgvector `0.8.7`、btree_gist `1.7`、pg_trgm `1.6`，PostgreSQL 17.11）、六条 42501 权限探针、RLS 未设身份读到 0 行、连接池三次借用（租户 A→B→A）复用同一后端进程且归还后无残留身份、`demo-tokens-v1` 估计器下的预算读数。Token 口径：`demo-tokens-v1` 是确定性离线估计器（逐 CJK 字符、逐 ASCII 词、逐标点各计 1，对序列化 JSON 计数），运行路径不依赖词表下载；对照 tiktoken `cl100k_base` 在同一样例体上实测（切片 B：manifest 749／524、browse 988／706、resolve 2904／2292），估计器始终高于真实计数，作为文档化上界使用。性能验收 `<150 ms` 在版本 `O_demo`、切片 B、并发 6、每读 60 样本、冷暖分记的口径下记录，MCP 侧另含 20 次真实工具往返。
+`ontology-verify` 记录的事实包括：扩展版本（pgvector `0.8.7`、btree_gist `1.7`、pg_trgm `1.6`，PostgreSQL 17.11）、六条 42501 权限探针、RLS 未设身份读到 0 行、连接池三次借用（租户 A→B→A）复用同一后端进程且归还后无残留身份、`demo-tokens-v1` 估计器下的预算读数。Token 口径：`demo-tokens-v1` 是确定性离线估计器（逐 CJK 字符、逐 ASCII 词、逐标点各计 1，对序列化 JSON 计数），运行路径不依赖词表下载；对照 tiktoken `cl100k_base` 在固定样例体上实测（`operator`、切片 B，经 HTTP 面取响应：manifest 749／524、browse（`q=合同&limit=10`）1148／836、resolve（`term:metric:contract_completion_rate`、`depth=2`、含证据）2872／2259），估计器始终高于真实计数，作为文档化上界使用。性能验收 `<150 ms` 在版本 `O_demo`、切片 B、并发 6、每读 60 样本、冷暖分记的口径下记录，MCP 侧另含 20 次真实工具往返。
 
 ## 验证基线
 

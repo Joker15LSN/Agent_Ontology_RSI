@@ -106,7 +106,9 @@ def build_server(settings: Settings, reader: OntologyReader | None = None) -> MC
     ) -> dict[str, Any]:
         """取概念详情及其邻域：术语、关系子图、物理映射、业务规则与证据指针。
 
-        图遍历带深度上限与环保护；端点不可见的边只报 id 与原因，不外泄隐藏概念。
+        图遍历带深度上限与环保护；未通过整图授权（端点不可读）的关系不进入返回体——
+        其 id、端点与结构线索一概没有，裁剪记录只留在服务端日志。响应只引用该授权
+        与切片下可读的标识。
         """
         try:
             request = ResolveRequest(
