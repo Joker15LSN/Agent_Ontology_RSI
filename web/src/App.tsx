@@ -11,6 +11,7 @@ import {
   type TraceEnvelope,
   type Trajectory,
 } from './api';
+import { CounterfactualWorkbench } from './components/CounterfactualWorkbench';
 import { EventTimeline } from './components/EventTimeline';
 import { EvaluationWorkbench } from './components/EvaluationWorkbench';
 import { EvolutionWorkbench } from './components/EvolutionWorkbench';
@@ -109,7 +110,14 @@ function settleRun(state: RunState, outcome: RunOutcome): RunState {
 
 export default function App() {
   const [view, setView] = useState<
-    'trajectory' | 'evaluation' | 'ontology' | 'governance' | 'experience' | 'evolution' | 'releases'
+    | 'trajectory'
+    | 'evaluation'
+    | 'ontology'
+    | 'governance'
+    | 'experience'
+    | 'evolution'
+    | 'releases'
+    | 'counterfactual'
   >('trajectory');
   const [releaseFocus, setReleaseFocus] = useState('');
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
@@ -283,6 +291,13 @@ export default function App() {
           >
             版本中心
           </button>
+          <button
+            type="button"
+            aria-current={view === 'counterfactual' ? 'page' : undefined}
+            onClick={() => setView('counterfactual')}
+          >
+            归因与反事实
+          </button>
         </nav>
       </header>
 
@@ -291,6 +306,7 @@ export default function App() {
       {view === 'governance' && <GovernanceWorkbench />}
       {view === 'evolution' && <EvolutionWorkbench onOpenRelease={openReleaseFromCandidate} />}
       {view === 'releases' && <ReleaseWorkbench focusReleaseId={releaseFocus} />}
+      {view === 'counterfactual' && <CounterfactualWorkbench />}
       {/* 经验身份必须活过"详情 → 轨迹工作台 → 返回"的往返，否则已加载的受限轨迹无从撤销。 */}
       <ExperienceWorkbench
         hidden={view !== 'experience'}
