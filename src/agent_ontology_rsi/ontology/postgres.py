@@ -49,6 +49,7 @@ from .reader import (
     merge_concepts,
     normalize,
     rank_order,
+    record_graph_trim,
 )
 from .scope import Release
 from .seed import OntologyRows, embedding_for, embedding_literal, kind_label
@@ -526,7 +527,13 @@ class PostgresOntology:
         ]
         counts = self._read(
             scope,
-            f"SELECT 'relations' AS key, count(*)::int AS n FROM ontology.relation WHERE {BITEMPORAL_WINDOW}"
+            # The relations leg follows the whole-graph rule (both endpoints readable), not
+            # the row rule: counting an edge whose far endpoint sits outside the grant would
+            # leak the size of the structure the caller may not see.
+            f"SELECT 'relations' AS key, count(*)::int AS n FROM ontology.relation r"
+            f" WHERE {_window('r')}"
+            f" AND EXISTS (SELECT 1 FROM ontology.term a WHERE a.term_id = r.source_id AND {_window('a')})"
+            f" AND EXISTS (SELECT 1 FROM ontology.term b WHERE b.term_id = r.target_id AND {_window('b')})"
             f" UNION ALL SELECT 'mappings', count(*)::int FROM ontology.mapping WHERE {BITEMPORAL_WINDOW}"
             f" UNION ALL SELECT 'constraints', count(*)::int FROM ontology.constraint_rule WHERE {BITEMPORAL_WINDOW}"
             f" UNION ALL SELECT 'evidences', count(*)::int FROM ontology.evidence WHERE {BITEMPORAL_WINDOW}",
@@ -691,20 +698,26 @@ class PostgresOntology:
             """,
             {**params, "reached": reachable},
         )
-        # ``hop`` is the expansion round that met the blocked edge, derived from the depth
-        # of the endpoint the caller *can* see — the same number the in-memory walk records.
-        dropped = [
-            {
-                "relation_id": row["relation_id"],
-                "hop": min(
-                    (reached[side] for side in (row["source_id"], row["target_id"]) if side in reached),
-                    default=depth,
-                )
-                + 1,
-                "reason": "endpoint_not_visible",
-            }
-            for row in blocked
-        ]
+        # The blocked edges are whole-graph refusals: they leave this method only toward
+        # ``record_graph_trim`` (server log), never toward the response.  ``hop`` is the
+        # expansion round that met the blocked edge, derived from the depth of the endpoint
+        # the caller *can* see — the same fact the in-memory walk records.
+        record_graph_trim(
+            scope,
+            seeds,
+            [
+                {
+                    "relation_id": row["relation_id"],
+                    "hop": min(
+                        (reached[side] for side in (row["source_id"], row["target_id"]) if side in reached),
+                        default=depth,
+                    )
+                    + 1,
+                    "reason": "endpoint_not_visible",
+                }
+                for row in blocked
+            ],
+        )
         bindings = self._read(
             scope,
             f"""
@@ -747,6 +760,20 @@ class PostgresOntology:
                 {**params, "reached": reachable},
             )
         ]
+        # The caller's read set under RLS, one row per publishable id: every identifier that
+        # may still appear in a reference list of this response.  Fetching it here — instead
+        # of widening the closure queries — keeps the filter and the rows it gates one scope.
+        publishable = frozenset(
+            row["id"]
+            for row in self._read(
+                scope,
+                f"SELECT term_id AS id FROM ontology.term t WHERE {BITEMPORAL_WINDOW}"
+                f" UNION SELECT mapping_id FROM ontology.mapping WHERE {BITEMPORAL_WINDOW}"
+                f" UNION SELECT constraint_id FROM ontology.constraint_rule WHERE {BITEMPORAL_WINDOW}"
+                f" UNION SELECT evidence_id FROM ontology.evidence WHERE {BITEMPORAL_WINDOW}",
+                params,
+            )
+        )
         return assemble_resolve(
             scope=scope,
             request=request,
@@ -756,12 +783,9 @@ class PostgresOntology:
             mappings=mappings,
             constraints=constraints,
             evidences=evidences,
+            publishable=publishable,
             telemetry={
                 "excluded_concepts": [term_id for term_id in request.concept_ids if term_id not in set(seeds)],
-                "dropped_edges": [
-                    {"relation_id": row["relation_id"], "hop": row["hop"], "reason": "endpoint_not_visible"}
-                    for row in dropped
-                ],
                 "depth_applied": depth,
                 "cycle_guard": "WITH RECURSIVE ... CYCLE",
                 "adapter": "postgres",

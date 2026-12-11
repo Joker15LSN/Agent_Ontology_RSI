@@ -29,11 +29,32 @@ from agent_ontology_rsi.ontology.contracts import (
 )
 from agent_ontology_rsi.ontology.reader import SeedOntology, fuse_rrf, merge_concepts, rank_order
 from agent_ontology_rsi.ontology.scope import Release, scope_for
-from agent_ontology_rsi.ontology.seed import expand, load_ontology_document
+from agent_ontology_rsi.ontology.seed import expand, load_ontology_document, visible_in
 from agent_ontology_rsi.runtime import Settings
 
 SLICE = {"as_of": "2026-12-01T00:00:00+00:00", "known_at": "2026-12-01T00:00:00+00:00"}
 FOCUS = "term:metric:contract_completion_rate"
+# 已声明图场景：端点落在未授权域、整图授权必然裁剪这两条边，其标识属于服务端内部事实。
+BLOCKED_EDGE = "rel:amount_associated_campaign_spend"
+
+
+def readable_ids(rows: Any, table: str, ident: str, scope: Any) -> set[str]:
+    return {
+        row[ident]
+        for row in getattr(rows, table)
+        if visible_in(row, scope, as_of=scope.slice.as_of, known_at=scope.slice.known_at)
+    }
+
+
+def walk_strings(node: Any):
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from walk_strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk_strings(value)
+    elif isinstance(node, str):
+        yield node
 
 
 def seed_reader() -> SeedOntology:
@@ -127,7 +148,7 @@ class ReadInterfaceTest(_Fixture):
         with self.assertRaises(TargetUnavailable):
             self.reader.resolve(self.scope("operator"), ResolveRequest(concept_ids=["term:no:such"]))
 
-    def test_traversal_depth_and_invisible_endpoints(self) -> None:
+    def test_traversal_never_names_edges_beyond_graph_authority(self) -> None:
         from pydantic import ValidationError
 
         with self.assertRaises(ValidationError):
@@ -136,14 +157,74 @@ class ReadInterfaceTest(_Fixture):
         deep = self.reader.resolve(scope, ResolveRequest(concept_ids=[FOCUS], depth=3))
         self.assertEqual(deep.telemetry["depth_applied"], 3)
         visible_ids = {item.id for item in deep.terms}
-        dropped = deep.telemetry["dropped_edges"]
-        # 授权只覆盖 operation_360：跨到 hr_360 / marketing_360 的边必须被拦，且隐藏端点不得外泄。
-        self.assertTrue(any(item["reason"] == "endpoint_not_visible" for item in dropped))
-        for item in dropped:
-            self.assertNotIn(item["relation_id"], {edge.id for edge in deep.relations})
         for edge in deep.relations:
             self.assertIn(edge.source_id, visible_ids)
             self.assertIn(edge.target_id, visible_ids)
+        # 场景非空：确有行级可读、端点却越出 operation_360 授权的边在这条路径上被裁剪。
+        readable_terms = readable_ids(self.reader.rows, "terms", "term_id", scope)
+        blocked = [
+            row
+            for row in self.reader.rows.relations
+            if row["relation_id"] in readable_ids(self.reader.rows, "relations", "relation_id", scope)
+            and not (row["source_id"] in readable_terms and row["target_id"] in readable_terms)
+        ]
+        self.assertTrue(blocked, "the declared graph scenario must actually trim an edge")
+        self.assertIn(BLOCKED_EDGE, {row["relation_id"] for row in blocked})
+        body = json.dumps(deep.model_dump(mode="json"), ensure_ascii=False)
+        published = {edge.id for edge in deep.relations}
+        # 被裁剪关系的一切标识（含排除项与统计旁路）不得进入公开负载。
+        for row in blocked:
+            self.assertNotIn(row["relation_id"], published)
+            self.assertNotIn(row["relation_id"], body)
+        self.assertNotIn("dropped_edges", deep.telemetry)
+        for value in walk_strings(deep.model_dump(mode="json")):
+            if value.startswith("rel:"):
+                self.assertIn(value, published, f"unpublished relation id reached the payload: {value}")
+        self.assertTrue(set(deep.telemetry["excluded_concepts"]) <= {FOCUS})
+
+    def test_detail_references_stay_within_authorization(self) -> None:
+        rows = expand(load_ontology_document(self.settings.ontology_seed_file))
+        rule = copy.deepcopy(next(r for r in rows.constraints if r["constraint_id"] == "rule:contract_org_scope"))
+        rule["constraint_id"] = "rule:probe_cross_boundary"
+        rule["target_ids"] = [*rule["target_ids"], "term:metric:campaign_spend"]
+        rows.constraints.append(rule)
+        link = copy.deepcopy(next(r for r in rows.evidences if r["evidence_id"] == "evid:doc_org_policy_2026"))
+        link["evidence_id"] = "evid:probe_cross_link"
+        link["target_ids"] = ["rule:probe_cross_boundary", "map:unregistered_probe"]
+        rows.evidences.append(link)
+        reader = SeedOntology(rows)
+        scope = self.scope("operator")
+        result = reader.resolve(
+            scope, ResolveRequest(concept_ids=["term:object:contract"], depth=1, include_evidence=True)
+        )
+        self.assertTrue(any(item.id == "rule:probe_cross_boundary" for item in result.constraints))
+        self.assertTrue(any(item.id == "evid:probe_cross_link" for item in result.evidence))
+        body = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
+        for hidden in ("term:metric:campaign_spend", "map:unregistered_probe"):
+            self.assertNotIn(hidden, body)
+        allowed = (
+            readable_ids(rows, "terms", "term_id", scope)
+            | readable_ids(rows, "mappings", "mapping_id", scope)
+            | readable_ids(rows, "constraints", "constraint_id", scope)
+            | readable_ids(rows, "evidences", "evidence_id", scope)
+        )
+        for item in [*result.mappings, *result.constraints, *result.evidence]:
+            self.assertTrue(set(item.target_ids) <= allowed, item.id)
+
+    def test_manifest_relation_count_follows_graph_authority(self) -> None:
+        scope = self.scope("operator")
+        result = self.reader.manifest(scope)
+        readable_terms = readable_ids(self.reader.rows, "terms", "term_id", scope)
+        authorized = [
+            row
+            for row in self.reader.rows.relations
+            if visible_in(row, scope, as_of=scope.slice.as_of, known_at=scope.slice.known_at)
+            and row["source_id"] in readable_terms
+            and row["target_id"] in readable_terms
+        ]
+        row_visible = readable_ids(self.reader.rows, "relations", "relation_id", scope)
+        self.assertEqual(result.counts["relations"], len(authorized))
+        self.assertLess(len(authorized), len(row_visible), "the declared seed must carry a blocked edge")
 
     def test_slices_change_the_answer(self) -> None:
         early = self.reader.resolve(self.scope("operator", as_of="2026-01-15T00:00:00+00:00", known_at="2026-01-15T00:00:00+00:00"), ResolveRequest(concept_ids=[FOCUS], depth=1, include_evidence=True))
@@ -216,6 +297,23 @@ class HttpFaceTest(_Fixture):
             json={"concept_ids": ["term:hr:secret_unreadable"]},
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_public_resolve_body_names_nothing_unauthorized(self) -> None:
+        # 传输面只是序列化读取接口的结果：这里守住 HTTP 响应不携带被裁剪关系的任何标识。
+        response = self.client.post(
+            "/api/ontology/resolve",
+            headers=self._header("operator"),
+            json={"concept_ids": [FOCUS], "depth": 3, "include_evidence": True},
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        published = {edge["id"] for edge in body["relations"]}
+        self.assertTrue(published, "the declared scenario resolves an authorized subgraph")
+        self.assertNotIn("dropped_edges", body["telemetry"])
+        for value in walk_strings(body):
+            if value.startswith("rel:"):
+                self.assertIn(value, published)
+        self.assertNotIn(BLOCKED_EDGE, response.text)
 
     def test_body_cannot_smuggle_identity_fields(self) -> None:
         response = self.client.post(

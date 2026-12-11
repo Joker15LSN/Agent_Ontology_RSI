@@ -21,12 +21,19 @@ Rules the interface guarantees:
   safe alias union labelled ``adaptive_verified``;
 * graph expansion is undirected, depth-capped, cycle-guarded, and an edge is
   returned only when both of its endpoints are readable;
+* an edge that fails that whole-graph test is never *named* in a response: no id, no
+  endpoint, no per-edge hop or count rides along in telemetry either, so the trim cannot
+  be read back as a structural hint.  It is recorded server-side, in the container log,
+  where an operator can still see it;
+* reference lists (``target_ids`` on a Detail) carry only identifiers the same scope and
+  slice can read — a row that passed authorization may not launder an id that failed it;
 * every response is trimmed to its declared token ceiling by dropping whole
   records from the tail, never by truncating one mid-field.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterable, Protocol, Sequence
@@ -59,6 +66,7 @@ from .seed import (
 
 RRF_K = 60
 LEG_LIMIT = 40
+_graph_log = logging.getLogger("agent_ontology_rsi.ontology.graph")
 # Weighted reciprocal-rank fusion: an exact alias hit is a stronger signal than a
 # neighbourhood ranking, so the legs enter the same vote at different weights.
 # The floor drops the vector leg's hash-collision tail before it can vote at all.
@@ -109,6 +117,26 @@ class OntologyReader(Protocol):
 def normalize(text: str) -> str:
     """Fold a query or label the way every retrieval leg folds it."""
     return " ".join((text or "").strip().lower().split())
+
+
+def record_graph_trim(scope: Scope, seeds: Sequence[str], blocked: Sequence[dict[str, Any]]) -> None:
+    """Keep the whole-graph trim visible where it is safe: the server's own log, never the response.
+
+    The blocked relation ids are exactly what the caller may not learn, so this line must stay
+    behind the seam.  WARNING (not INFO) because uvicorn installs no root handler: it is the
+    level at which a container log actually shows the event.
+    """
+    if not blocked:
+        return
+    _graph_log.warning(
+        "ontology graph trim: subject=%s role=%s tenant=%s version=%s seeds=%s blocked=%s",
+        scope.subject,
+        scope.role,
+        scope.tenant_id,
+        scope.ontology_ver,
+        ",".join(seeds),
+        ";".join(f"{row['relation_id']}@hop{row.get('hop', '?')}:{row.get('reason', 'endpoint_not_visible')}" for row in blocked),
+    )
 
 
 def fuse_rrf(legs: Iterable[tuple[str, Sequence[str]]]) -> dict[str, float]:
@@ -362,11 +390,19 @@ def apply_dominance(
     return kept, suppressed, events
 
 
-def detail_payload(row: dict[str, Any], *, identifier: str) -> dict[str, Any]:
-    """The one shape every Mapping / Constraint / Evidence arrives in (spec §2.2 Detail)."""
+def detail_payload(row: dict[str, Any], *, identifier: str, publishable: frozenset[str] | None = None) -> dict[str, Any]:
+    """The one shape every Mapping / Constraint / Evidence arrives in (spec §2.2 Detail).
+
+    ``publishable`` is the caller-side read set for this scope and slice: a row that is
+    itself readable may still *reference* an object the caller is not granted to, and the
+    interface promise is that the response never names one, so references are filtered here.
+    """
+    target_ids = list(row.get("target_ids") or ([row["term_id"]] if row.get("term_id") else []))
+    if publishable is not None:
+        target_ids = [item for item in target_ids if item in publishable]
     payload = {
         "id": row[identifier],
-        "target_ids": list(row.get("target_ids") or ([row["term_id"]] if row.get("term_id") else [])),
+        "target_ids": target_ids,
         "title": row.get("title") or row.get("natural_language_rule") or row.get("name") or row[identifier],
         "description": row.get("description"),
         "track": row.get("track"),
@@ -391,8 +427,14 @@ def assemble_resolve(
     constraints: Sequence[dict[str, Any]],
     evidences: Sequence[dict[str, Any]],
     telemetry: dict[str, Any],
+    publishable: frozenset[str],
 ) -> ResolveResult:
-    """Build a resolve payload: both adapters share this, so they agree field for field."""
+    """Build a resolve payload: both adapters share this, so they agree field for field.
+
+    ``telemetry`` carries only facts about objects that passed authorization — a relation
+    trimmed by the whole-graph rule is reported by neither id nor count here, and
+    ``publishable`` (every id this scope and slice can read) bounds the reference lists.
+    """
     wanted = set(reachable)
     terms = [merged[term_id] for term_id in reachable if term_id in merged]
     live_edges = [
@@ -458,16 +500,16 @@ def assemble_resolve(
         "terms": [term.summary().model_dump() for term in terms],
         "relations": [edge.model_dump() for edge in live_edges],
         "mappings": (
-            [detail_payload(row, identifier="mapping_id") for row in [*auth_maps, *kept_maps]]
+            [detail_payload(row, identifier="mapping_id", publishable=publishable) for row in [*auth_maps, *kept_maps]]
             if request.include_mappings
             else []
         ),
         "constraints": (
-            [detail_payload(row, identifier="constraint_id") for row in [*auth_rules, *kept_rules]]
+            [detail_payload(row, identifier="constraint_id", publishable=publishable) for row in [*auth_rules, *kept_rules]]
             if request.include_constraints
             else []
         ),
-        "evidence": [detail_payload(row, identifier="evidence_id") for row in live_evidences],
+        "evidence": [detail_payload(row, identifier="evidence_id", publishable=publishable) for row in live_evidences],
         "requested": {"concept_ids": list(request.concept_ids), "depth": telemetry.get("depth_applied", request.depth)},
         "telemetry": full_telemetry,
     }
@@ -533,6 +575,15 @@ class SeedOntology:
                 item.term_id,
             ),
         )
+        # ``relations`` follows the whole-graph rule, not the row rule: an edge whose far
+        # endpoint the caller cannot read would otherwise leak how much structure sits
+        # outside the grant, which is exactly the statistics bypass the read interface closes.
+        readable_terms = set(merged)
+        authorized_relations = [
+            row
+            for row in self._live("relations", scope)
+            if row["source_id"] in readable_terms and row["target_id"] in readable_terms
+        ]
         base: dict[str, Any] = {
             "version": scope.ontology_ver,
             "slice": scope.slice.payload(),
@@ -541,7 +592,8 @@ class SeedOntology:
             "counts": {
                 "concepts": len(merged),
                 "domains": len(domains),
-                **{table: len(self._live(table, scope)) for table in ("relations", "mappings", "constraints", "evidences")},
+                "relations": len(authorized_relations),
+                **{table: len(self._live(table, scope)) for table in ("mappings", "constraints", "evidences")},
             },
             "protocol": {
                 "ceilings": dict(TOKEN_CEILINGS),
@@ -616,7 +668,11 @@ class SeedOntology:
         excluded = [term_id for term_id in request.concept_ids if term_id not in merged]
         if not seeds:
             raise TargetUnavailable("请求的概念在当前授权与时间切片下均不可读。")
-        edges, dropped = self._traverse(terms, scope, seeds, depth)
+        edges, blocked = self._traverse(terms, scope, seeds, depth)
+        record_graph_trim(scope, seeds, blocked)
+        live_mappings = self._live("mappings", scope)
+        live_constraints = self._live("constraints", scope)
+        live_evidences = self._live("evidences", scope)
         reached = set(seeds) | {side for edge in edges for side in (edge["source_id"], edge["target_id"])}
         return assemble_resolve(
             scope=scope,
@@ -624,12 +680,17 @@ class SeedOntology:
             merged=merged,
             reachable=sorted(reached & set(merged)),
             edges=edges,
-            mappings=self._live("mappings", scope),
-            constraints=self._live("constraints", scope),
-            evidences=self._live("evidences", scope),
+            mappings=live_mappings,
+            constraints=live_constraints,
+            evidences=live_evidences,
+            publishable=frozenset(
+                set(merged)
+                | {row["mapping_id"] for row in live_mappings}
+                | {row["constraint_id"] for row in live_constraints}
+                | {row["evidence_id"] for row in live_evidences}
+            ),
             telemetry={
                 "excluded_concepts": excluded,
-                "dropped_edges": dropped,
                 "depth_applied": depth,
                 "cycle_guard": "visited-set",
                 "adapter": "seed",
@@ -647,15 +708,16 @@ class SeedOntology:
 
         An edge is only followed when *both* endpoints are readable, so an
         unauthorized neighbor cannot be probed through the graph leg even when the
-        edge row itself sits in a granted domain.  Both facts come back in
-        telemetry — as an id and a reason, never as the hidden concept.
+        edge row itself sits in a granted domain.  The blocked rows leave this method
+        only toward :func:`record_graph_trim`: they are server-side diagnostics, never
+        part of the response.
         """
         readable = {row["term_id"] for row in terms}
         relations = self._live("relations", scope)
         visited = set(seeds)
         frontier = set(seeds)
         edges: list[dict[str, Any]] = []
-        dropped: list[dict[str, Any]] = []
+        blocked: list[dict[str, Any]] = []
         seen: set[str] = set()
         for hop in range(depth):
             if not frontier:
@@ -668,7 +730,7 @@ class SeedOntology:
                     continue
                 seen.add(row["relation_id"])
                 if not (row["source_id"] in readable and row["target_id"] in readable):
-                    dropped.append({"relation_id": row["relation_id"], "hop": hop + 1, "reason": "endpoint_not_visible"})
+                    blocked.append({"relation_id": row["relation_id"], "hop": hop + 1, "reason": "endpoint_not_visible"})
                     continue
                 edges.append(row)
                 for side in (row["source_id"], row["target_id"]):
@@ -676,7 +738,7 @@ class SeedOntology:
                         visited.add(side)
                         nxt.add(side)
             frontier = nxt
-        return edges, dropped
+        return edges, blocked
 
     def stats(self) -> dict[str, Any]:
         return {**self.rows.counts(), "binding": binding_report(self.rows)}
