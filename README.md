@@ -285,6 +285,46 @@ curl -s -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/js
 
 灰度 Demo 场景：种子把 `R_iter5` 钉在 `stable@90`、`R_iter6` 在 `canary@10`（灰度题集含 `q_d05_hr_headcount`）。对同一题连续 `POST /api/runs`，命中发布包 `R_iter6` 的流其帧内锚点即绑定候选资产树与 `H_iter6`（`assets_version: harness-assets-v2`），装配同时重绑到 `R_iter6` 自己的发布包（`authoritative_owner` 可跑完全程；operator 跑同题仍是迭代 5 的核验拦截演示，回读命中轨迹也仍走既有归属边界）；权重在流开始后无论放量到 100 还是回退到 0，都只影响**之后**的新 run，已在途的会话保持起点归属——放量动作本身用同一个 `Idempotency-Key` 重发只生效一次，`stable+canary` 权重和恒为 100 由迁移 0011 的延迟约束触发器在 COMMIT 时刻兜底。`evolution-gate --candidate C_evo6_missing_blind` 演示"缺配对报告 → 11 条判定全部 `blocked` 而非缺席"，`C_evo6_leaky` 演示题目标识/真值捷径的泄漏拦截。`evolution-replay` 的重跑以 `authoritative_owner` 身份真实执行发布级题集（覆盖 `contract_ops` 与 `hr_org` 两个域），把基线与候选两侧的实测写回 `set_key=release` 的配对报告——报告自带快照/题库/模型/harness 锚点、seed 与 `eval_batch_id`，并按域生成"非回退 ≥ −1.0pp"的预测核对；门控重算采信 `live-replay` 实测，预测被实测推翻即判 `reject`，业务口径拦截（`AnswerBlocked`）按预期行为计通过、不与兼容性失败混计。晋升生效后路由补一层**生效全量**：`R_iter6` 放量到 `stable@100` 再回滚退役后，登记在其题集里的题目不再静默服务退役基线 `H_iter5`，而是整组换绑当前稳定发布；未登记题目仍走既有 D01 在线锚点，非灰度场景的信封逐字节不变。
 
+## 双层归因与配对反事实评测（迭代 7）
+
+迭代 7 回答"这次到底是本体修好的还是 Harness 修好的，能不能一起发"。新增 `counterfactual` schema（迁移 `0016_iteration7_counterfactual.sql`：`run` 运行行 + `cell_report` 四格报告行，`UNIQUE(case_id, idempotency_key)` 支撑受理幂等）与版本化素材 `docker/seed/counterfactual-v1.json`（`cf-v1`）+ 候选资产树 `docker/harness/cf-h1/`（`harness-assets-cf1`）。三个预置案例全是合成数据：`CF-onto-caliber`（本体口径单点）、`CF-retrieval-drift`（检索漂移单点）、`CF-joint-coupling`（双层耦合，交互项为负 → 联合发布被阻断）。H0 是当前活跃稳定发布 `R_iter5`/`H_iter5`（`docker/harness/v1`），H1 是候选 `R_cf1`/`H_cf1`——两棵树的内容差（检索下限 0.50→0.40、纠偏 1→2 轮、证据字段收窄掉 `contract_count`）就是 Δ_H 的全部来源，内核代码一行不改。
+
+四格是**真跑**，不是示意数字：每格 = 一个（本体轴, Harness 轴）组合，格内每题 × 每种 seed（`[101, 202, 303]`）都在 `RunHarness` 上跑一遍；O 轴由 store 的只读视图覆盖登记口径，H 轴换的是不同版本的策略文档，seed 维度落在案例声明的预置故障脚本上。统计按 §4.3 走：先按题聚合三种子再对题目求平均得到 S(O,H)，`decompose` 给出 Δ_O／Δ_H／Δ_OH／Δ_total 与恒等式残差（残差非零即拒绝出报告），区间用固定种子派生随机源的配对 percentile Bootstrap（2,000 次，`unit: percentage_points` 与 `method` 随数值一起登记），二值 Pass/Fail 另出精确 McNemar。`validate_matrix` 在判定前拦下缺格、题项截断、重复配对键、格内封套不一致、跨格锚点漂移与"H1 其实没换版本"。归因侧 §4.2 七层（R1→R7）只读事件载荷与独立重算的判分失败项，盲测标签仅用于算归因准确率（Demo 案例实测 1.0 ≥ 0.85 门槛）；§4.4 六个 Oracle 探针只在隔离的离线重放视图里生效，`confirmed` 要"探针层 == 最早观测层 ∧ ≥2 个种子恢复 ∧ 无竞争接缝"三条同时成立，一次恢复只算 `probable`。
+
+```bash
+P=ontology-d07-backend
+DEMO_PORT=21272 DEMO_MCP_PORT=21372 DEMO_LANGFUSE_PORT=21472 \
+  docker compose -p $P --profile counterfactual up --build -d --wait
+docker compose -p $P run --rm -T --no-deps counterfactual-bootstrap   # 装载 cf-v1 案例并做无库自检
+docker compose -p $P run --rm -T --no-deps counterfactual-runner      # 队列领取 → 真跑四格 → 落账（drain --limit 6）
+docker compose -p $P run --rm -T --no-deps counterfactual-verify      # 读取侧再核绑定：报告/基线/快照内容/锚点
+docker compose -p $P exec -T api .venv/bin/ontology-rsi selfcheck     # counterfactual 段与 evolution_release 段同时 ok
+docker compose -p $P exec -T api .venv/bin/python -m unittest tests.test_counterfactual -v
+```
+
+单个案例也可以直接受控执行（写侧凭据只在一次性服务里，`api` 容器造不出那条连接）：
+
+```bash
+docker compose -p $P run --rm -T --no-deps counterfactual-runner .venv/bin/ontology-rsi \
+  counterfactual-run --case CF-onto-caliber --idempotency-key demo-d07-1
+docker compose -p $P exec -T api .venv/bin/ontology-rsi evolution-gate --candidate C_evo6_ops_recall \
+  --joint-run <上一步输出的 run_id>      # 联合证据经正常入口进发布判定；门控判定前按库内现值再复核一次绑定，报告已被同案例重跑迁走的旧运行读作 `blocked` 而不是重放旧绿灯
+```
+
+界面沿用现有 Demo Bearer，页面只提交已登记的 `case_id`：`GET /api/counterfactual/cases` 给 `{id,title,domains,can_run}`（`can_run` 由服务端按角色算好），`GET /api/counterfactual/runs` 给 `{id,case_id,status}`，`POST /api/counterfactual/runs` 只受理不执行、必须带 `Idempotency-Key`，`GET /api/counterfactual/runs/{run_id}` 追加 `diagnosis/interventions/matrix/effects/confidence_intervals/gate`（跑完才有值）。标准答案、Oracle 指令、阈值与门控结果在请求模型里没有字段可落（`extra="forbid"` → `422`），执行与写结果只发生在离线一次性入口；题项级判分明细在落账前就被抹掉，盲测标签只以聚合值出现。缺凭证／伪造 `401`、跨租户与无发布权限触发 `403`、未知运行与未登记案例 `404`、同幂等键换案例 `409`、请求体越界或缺 `Idempotency-Key` `422`；未跑完或被判据拒绝的运行返回空矩阵 + `failures` + 中文说明，页面不从示意数据推断放行。
+
+```bash
+TOK=$(docker compose -p $P exec -T api .venv/bin/ontology-rsi eval-credentials |
+  python3 -c 'import json,sys;print(next(i["token"] for i in json.load(sys.stdin) if i["role"]=="release_manager"))')
+curl -s -H "Authorization: Bearer $TOK" localhost:21272/api/counterfactual/cases | head -c 400
+curl -s -o /dev/null -w '%{http_code}\n' localhost:21272/api/counterfactual/cases                              # 401
+curl -s -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' \
+  -d '{"case_id":"CF-onto-caliber","gate":"pass"}' -H 'Idempotency-Key: demo-d07-x' \
+  localhost:21272/api/counterfactual/runs                                                                        # 422
+```
+
+`counterfactual-verify` 是这套判据的红/绿自检：种子完整性、四格真跑数值、五类残缺矩阵必须被拒、联合证据的换绑／改写／越权基线／快照漂移必须被检出、启动锚点在锁定后必须保持、投影不得泄漏盲测值、HTTP 面只有四个入口。持久化调度与重试预算属迭代 8，本迭代只提供受控的一次性与队列领取入口。
+
 ## 验证基线
 
 ```bash
@@ -339,5 +379,8 @@ DEMO_PORT=18872 DEMO_MCP_PORT=18972 DEMO_LANGFUSE_PORT=19072 \
 | [docker/seed/experience-v1.json](docker/seed/experience-v1.json) | `exp-v1` 经验漏斗种子：晋升门槛、题目→作用域/业务域映射、curated 条目与四个晋升候选 |
 | [docker/seed/evolution-v1.json](docker/seed/evolution-v1.json) | `evo-v3` 演化证据种子：GEPA 池/谱系、ACE 增量、配对复验报告、τ* 参考轨迹、六个门控运行（含报告内容指纹）与三个发布定义 |
 | [docker/harness/v2](docker/harness/v2) | `H_iter6` 候选资产树（`harness-assets-v2`）：v1 之上的最小 ACE 增量，供灰度运行与膨胀率实测 |
+| [docker/seed/counterfactual-v1.json](docker/seed/counterfactual-v1.json) | `cf-v1` 反事实素材：三个预置故障案例（本体口径／检索漂移／双层耦合）、§4.2 七层阈值、§4.3 统计口径（三种子、Bootstrap 2000、−2.0pp 冲突下限）与 `H0`/`H1` 轴视图声明；判分口径与 Oracle 指令只在这份种子与离线链里被服务端读取 |
+| [docker/harness/cf-h1](docker/harness/cf-h1) | `H_cf1` 反事实候选资产树（`harness-assets-cf1`）：v2 派生，只动检索／核验／提示词三个组件版本，Δ_H 与 Δ_OH 全部由这份文档内容差产生 |
+| [docker/migrations/0016_iteration7_counterfactual.sql](docker/migrations/0016_iteration7_counterfactual.sql) | `counterfactual` schema：`run` 运行行与 `cell_report` 四格报告行，在线身份默认仅 SELECT、另对 `run` 单点加授 INSERT 作受控受理入口（无 UPDATE/DELETE），报告行与状态推进的 DML 只授离线身份，报告行以 `report_id` 为主键重写并把归属迁到最新运行 |
 
 Python 契约与运行入口在 `src/agent_ontology_rsi/`，React 工作台位于 `web/`，数据库与观测配置位于 `docker/`。

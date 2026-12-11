@@ -1005,6 +1005,23 @@ class PostgresStore:
             "departments": [str(row[0]) for row in rows],
         }
 
+    def snapshot_manifest(self, data_snapshot: str) -> list[dict[str, Any]]:
+        """冻结投影的登记内容（表 → 内容指纹 + 行数）。
+
+        迭代 7 的联合发布证据要把「实际快照内容」一起绑定（§5.4），读取侧据此检出换绑；
+        登记缺失时返回空清单而不是编造指纹。
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT table_name, content_digest, row_count FROM frozen.snapshot_manifest"
+                " WHERE data_snapshot = %(snapshot)s ORDER BY table_name",
+                {"snapshot": data_snapshot},
+            ).fetchall()
+        return [
+            {"table_name": str(row[0]), "content_digest": str(row[1] or ""), "row_count": int(row[2] or 0)}
+            for row in rows
+        ]
+
     def assert_frozen_snapshot(self, data_snapshot: str) -> None:
         """实况配对复验的起跑门：声明快照必须在冻结投影里成在，否则报可理解的失败。
 

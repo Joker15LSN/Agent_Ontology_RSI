@@ -190,6 +190,66 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  # 迭代 7 离线评测链（profile "counterfactual"，`up -d` 不启动）：三步一次性服务，
+  # 全部持有 demo_evolution 写凭据——在线 api 拿不到这条串，因此页面既改不动已完成的
+  # 报告，也无法把门控结论代填进账本（见 0016 迁移的授权矩阵）。
+  #   bootstrap  自检版本化素材并登记运行（只入队，不评测）
+  #   runner     按队列领取并真跑四格（同题/同快照/同模型/3 种子），每格落一次心跳
+  #   verify     绿侧统计 + 红侧拒绝：缺配对/换绑/只读身份写库等十条各自报错
+  counterfactual-bootstrap:
+    build: .
+    image: *api-image
+    profiles: ["counterfactual"]
+    command: [".venv/bin/ontology-rsi", "counterfactual-bootstrap"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  counterfactual-runner:
+    build: .
+    image: *api-image
+    profiles: ["counterfactual"]
+    command: [".venv/bin/ontology-rsi", "counterfactual-drain", "--limit", "6"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+    depends_on:
+      counterfactual-bootstrap:
+        condition: service_completed_successfully
+    restart: "no"
+
+  counterfactual-verify:
+    build: .
+    image: *api-image
+    profiles: ["counterfactual"]
+    command: [".venv/bin/ontology-rsi", "counterfactual-verify"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+    depends_on:
+      counterfactual-runner:
+        condition: service_completed_successfully
+    restart: "no"
+
   # 迭代 3：FastMCP 网关。与 api 共用同一个读取接口与同一套 Demo 凭据，
   # 但它是独立容器、独立身份（只有本体 SELECT），浏览器不直连它。
   mcp:

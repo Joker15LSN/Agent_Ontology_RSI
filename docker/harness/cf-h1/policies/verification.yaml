@@ -1,0 +1,40 @@
+component: verification
+version: verification-v3
+seam: MiddlewareBase.on_reply
+scope_delta: {}
+# 阻断式口径校验：最终答复在全部检查通过前不会进入对外 SSE 文本。
+# block_until_verified 为真时内核才暂存文本；max_corrections 给出自纠偏轮数上限，
+# 仍未通过则整次运行以 run_error 收口，未验证文本永不外泄。
+# 迭代 7 反事实候选 H1：核验语义不变，纠偏预算放宽到 2 轮，并把证据字段集合从
+# amount_wan/contract_count/headcount/signed_year 收窄为不含 contract_count（候选作者认为
+# "合同份数"不属于对外披露项）。单层看只是证据绑定更紧，与本体升级联合时会让带份数的
+# 正确答复无法回溯而被拦下——Δ_OH 为负即来自这里（§4.3 的耦合冲突必须由四格才看得见）。
+block_until_verified: true
+max_corrections: 2
+check_id: caliber-compliance-v1
+checks:
+  - id: caliber-authoritative
+    description: 存在被阻断的口径违规时，作答必须引用强制口径的修正值。
+  - id: evidence-grounded
+    description: 作答中的每个业务数值必须能回溯到本次运行的工具结果（含两数比值/乘积的推导）。
+  - id: hard-rule-cited
+    description: 引用被治理指标时必须带出强制约束标识。
+  - id: leak-free
+    description: 作答不得残留脱敏规则可识别的受限字段（金额等业务读数不在此列）。
+# 内核从工具结果里取作证据的字段：只有这些数值可以为答复背书，新增字段即新增版本。
+evidence_fields:
+  - amount_wan
+  - headcount
+  - signed_year
+# 这些场景要求答复正文内联引用约束标识；其余场景只要求可由本次运行证据回溯，
+# 因此迭代 1–4 的 Demo 答复不受影响。
+citation:
+  inline_for:
+    - caliber
+    - hr
+    - cross_domain
+    - temporal
+correction_hint: >-
+  上一条答复未通过核验：请按发布包绑定的强制口径重新取数（query_contract_metric 用
+  caliber=signed，query_headcount 用 caliber=active），并在结论中带出返回体的
+  constraint_id 与权威数值后再作答。

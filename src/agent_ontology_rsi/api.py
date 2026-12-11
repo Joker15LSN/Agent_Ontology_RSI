@@ -61,6 +61,8 @@ from .evolution_center.http import router as evolution_router
 from .release_center.http import router as release_router
 from .release_center.http import _ledger as _release_ledger
 from .release_center.routing import route_release
+# 迭代 7：反事实评测只有只读投影 + 受控受理，评测写面不在这个进程里（见 counterfactual/http.py）。
+from .counterfactual.http import router as counterfactual_router
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
 from .telemetry import Observability
@@ -109,6 +111,8 @@ app.include_router(experience_router)
 # 迭代 6 演化证据面（只读）与版本中心发布面（合法写路径），见各自 http 模块。
 app.include_router(evolution_router)
 app.include_router(release_router)
+# 迭代 7 评测面：/api/counterfactual 只出公开投影与受理，四格执行只属于离线 runner 服务。
+app.include_router(counterfactual_router)
 
 
 def _store(request: Request) -> RuntimeData:

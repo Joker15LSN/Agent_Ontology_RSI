@@ -61,8 +61,18 @@ def patch_asset_texts(settings: Settings, candidate: Mapping[str, Any]) -> dict[
     return texts
 
 
-def recompute(settings: Settings, seed_document: Mapping[str, Any], candidate: Mapping[str, Any]) -> dict[str, Any]:
-    """用与验收同一套算法从种子重算 GEPA 证据与双层门控。"""
+def recompute(
+    settings: Settings,
+    seed_document: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    joint: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """用与验收同一套算法从种子重算 GEPA 证据与双层门控。
+
+    ``joint`` 是迭代 7 的联合证据投影（counterfactual 运行落账的 gate 块）：默认不传，
+    种子候选的门控条目因此仍为 ``not_run``，重算与落账保持可比。
+    """
     pool = [dict(row) for row in seed_document.get("candidate_pool") or []]
     thresholds = thresholds_from_document(seed_document)
     reports = [
@@ -89,6 +99,7 @@ def recompute(settings: Settings, seed_document: Mapping[str, Any], candidate: M
             else None
         ),
         live_replay=actual if actual.get("status") == "live-replay-verified" else None,
+        joint=joint,
     )
     outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
     pareto = build_pareto_evidence(

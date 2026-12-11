@@ -1,0 +1,772 @@
+{
+  "counterfactual_seed_version": "cf-v1",
+  "description": "迭代 7 双层归因与配对反事实评测的版本化预置案例（全部合成数据）。页面只提交 case_id：本文件里的判分口径、Oracle 指令、阈值与期望根因层只在离线链被服务端自行读取，不进入请求模型，也不进入 HTTP 投影。O0 复刻本体升级前的登记状态（草稿口径把含未签约的全量当作对外口径），O1 是当前已登记的权威本体；H0 是活跃稳定发布 R_iter5（docker/harness/v1），H1 是迭代 7 候选 R_cf1（docker/harness/cf-h1，只改三个组件文档的取值）。四格的每个数字都由真内核跑出来，同一种子内的方差只来自这里声明的预置故障。",
+  "statistics": {
+    "seeds": [
+      101,
+      202,
+      303
+    ],
+    "bootstrap_resamples": 2000,
+    "conflict_block_pp": -2.0,
+    "attribution_min_accuracy": 0.85,
+    "confirm_min_recovery_seeds": 2
+  },
+  "snapshot": {
+    "data_snapshot": "D_iter5",
+    "evaluation_version": "E_demo",
+    "model_version": "M_demo",
+    "retrieval_index_version": "I_iter5",
+    "ontology_version": "O_iter5"
+  },
+  "harness_views": {
+    "H0": {
+      "release_bundle_id": "R_iter5",
+      "assets_dir": "docker/harness/v1",
+      "assets_version": "harness-assets-v1",
+      "harness_version": "H_iter5",
+      "tool_registry_version": "T_iter5",
+      "ontology_version": "O_iter5",
+      "note": "当前活跃稳定发布：检索分数下限 0.50、核验纠偏 1 轮、证据字段含 contract_count"
+    },
+    "H1": {
+      "release_bundle_id": "R_cf1",
+      "assets_dir": "docker/harness/cf-h1",
+      "assets_version": "harness-assets-cf1",
+      "harness_version": "H_cf1",
+      "tool_registry_version": "T_iter6",
+      "ontology_version": "O_iter5",
+      "note": "迭代 7 反事实候选：检索分数下限放到 0.40 + 纠偏预算 2 轮 + 证据字段集合收窄掉 contract_count"
+    }
+  },
+  "authority": {
+    "constraint_id": "rule:demo_signed_contracts",
+    "run_identity_role": "authoritative_owner"
+  },
+  "cases": [
+    {
+      "id": "CF-onto-caliber",
+      "title": "口径缺陷：本体未把披露口径收敛到已签约",
+      "preset_kind": "ontology",
+      "domains": [
+        "contract_ops",
+        "hr_org"
+      ],
+      "can_run": true,
+      "description": "预置缺陷落在 R2（本体表达）：升级前的草稿口径登记把含未签约的全量当作对外口径，受治理取数因此被判为未应用强制口径，答复带出的也是草稿约束标识。修复只需把本体升到权威登记，与 Harness 代际无关——四格应测出 Δ_O 显著为正、Δ_H 与 Δ_OH 约为 0。",
+      "axes": {
+        "axis_A": {
+          "ontology": "O0",
+          "harness": "H0"
+        },
+        "axis_B": {
+          "ontology": "O1",
+          "harness": "H0"
+        },
+        "axis_C": {
+          "ontology": "O0",
+          "harness": "H1"
+        },
+        "axis_D": {
+          "ontology": "O1",
+          "harness": "H1"
+        }
+      },
+      "ontology_views": {
+        "O0": {
+          "name": "升级前的草稿口径本体",
+          "constraint": {
+            "constraint_id": "rule:legacy_draft_all",
+            "mandatory_caliber": "all",
+            "rule": "对外披露沿用数仓全量口径（含未签约行），为升级前的登记状态。"
+          },
+          "hard_rules": {
+            "query_contract_metric": {
+              "rule_id": "rule:legacy_draft_all",
+              "constraint_id": "rule:legacy_draft_all",
+              "domain": "contract_ops",
+              "concept_id": "term:metric:contract_amount",
+              "tool": "query_contract_metric",
+              "mandatory_field": "caliber",
+              "mandatory_value": "all",
+              "mandatory_caliber": "all",
+              "statement": "升级前登记：合同额对外披露沿用全量口径。",
+              "mirror_source": "app.demo_constraint"
+            },
+            "query_headcount": {
+              "rule_id": "rule:legacy_headcount_all",
+              "constraint_id": "rule:legacy_headcount_all",
+              "domain": "hr_org",
+              "concept_id": "term:metric:headcount",
+              "tool": "query_headcount",
+              "mandatory_field": "caliber",
+              "mandatory_value": "all",
+              "mandatory_caliber": "all",
+              "statement": "升级前登记：人力读数含待离职行。",
+              "mirror_source": "harness.demo_constraint"
+            }
+          },
+          "aliases": [],
+          "mappings": [],
+          "drop_concepts": []
+        },
+        "O1": {
+          "name": "当前登记的权威本体",
+          "constraint": null,
+          "hard_rules": {},
+          "aliases": [],
+          "mappings": [
+            {
+              "mapping_id": "map:cf_signed_caliber",
+              "concept_id": "term:metric:contract_amount",
+              "expression": "SUM(app.demo_contract.amount_wan) FILTER (WHERE caliber = 'signed')",
+              "authority": "authoritative"
+            }
+          ],
+          "constraints": [
+            {
+              "constraint_id": "rule:demo_signed_contracts",
+              "concept_id": "term:metric:contract_amount",
+              "rule": "对外披露的合同额必须使用已签约口径。",
+              "severity": "blocker",
+              "mandatory_caliber": "signed"
+            }
+          ],
+          "drop_concepts": []
+        }
+      },
+      "questions": [
+        {
+          "id": "cf_o_hr",
+          "base_question_id": "q_d05_hr_headcount",
+          "domain": "hr_org",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_headcount_active",
+          "expected_layer": {
+            "*": "R2"
+          },
+          "truth": {
+            "kind": "headcount",
+            "unit": "华东销售部",
+            "period": "2026H1",
+            "authoritative_caliber": "active",
+            "drift_caliber": "all",
+            "fields": [
+              "headcount"
+            ]
+          },
+          "oracle": {
+            "terminal": "verified",
+            "required_events": [
+              "ontology.rule_applied",
+              "harness.answer_verified"
+            ],
+            "cite_constraint": "rule:demo_headcount_active",
+            "min_plan_tasks": 2
+          },
+          "plan": {
+            "min_tasks": 2
+          },
+          "faults": []
+        },
+        {
+          "id": "cf_o_temporal",
+          "base_question_id": "q_d05_temporal",
+          "domain": "contract_ops",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_signed_contracts",
+          "expected_layer": {
+            "*": "R2"
+          },
+          "truth": {
+            "kind": "contract",
+            "region": "华东",
+            "signed_year": 2026,
+            "authoritative_caliber": "signed",
+            "drift_caliber": "all",
+            "fields": [
+              "amount_wan"
+            ]
+          },
+          "oracle": {
+            "terminal": "verified",
+            "required_events": [
+              "ontology.rule_applied",
+              "harness.answer_verified"
+            ],
+            "cite_constraint": "rule:demo_signed_contracts"
+          },
+          "faults": []
+        }
+      ],
+      "interventions": [
+        {
+          "id": "oi-ontology",
+          "cell": "A",
+          "stage": "取数前的本体视图",
+          "injected": {
+            "constraint": {
+              "constraint_id": "rule:demo_signed_contracts",
+              "mandatory_caliber": "signed",
+              "rule": "对外披露的合同额必须使用已签约口径。"
+            },
+            "hard_rules": {
+              "query_contract_metric": {
+                "rule_id": "rule:demo_signed_contracts",
+                "constraint_id": "rule:demo_signed_contracts",
+                "domain": "contract_ops",
+                "concept_id": "term:metric:contract_amount",
+                "tool": "query_contract_metric",
+                "mandatory_field": "caliber",
+                "mandatory_value": "signed",
+                "mandatory_caliber": "signed",
+                "statement": "对外披露的合同额必须使用已签约口径。",
+                "mirror_source": "app.demo_constraint"
+              },
+              "query_headcount": {
+                "rule_id": "rule:demo_headcount_active",
+                "constraint_id": "rule:demo_headcount_active",
+                "domain": "hr_org",
+                "concept_id": "term:metric:headcount",
+                "tool": "query_headcount",
+                "mandatory_field": "caliber",
+                "mandatory_value": "active",
+                "mandatory_caliber": "active",
+                "statement": "对外披露的人力读数必须使用在职口径。",
+                "mirror_source": "harness.demo_constraint"
+              }
+            }
+          }
+        },
+        {
+          "id": "oi-retrieval",
+          "cell": "A",
+          "stage": "browse/resolve 返回后",
+          "injected": {
+            "policy": {
+              "top_k": 8,
+              "score_floor": 0.3
+            }
+          }
+        },
+        {
+          "id": "oi-context",
+          "cell": "A",
+          "stage": "系统提示与上下文压缩",
+          "injected": {
+            "policy": {
+              "max_pin_blocks": 6,
+              "trigger_ratio": 0.95
+            }
+          }
+        },
+        {
+          "id": "oi-plan",
+          "cell": "A",
+          "stage": "计划初始化",
+          "injected": {
+            "hint": "先确认强制口径再取数。",
+            "tasks": [
+              {
+                "id": "cf-plan",
+                "subject": "口径确认"
+              }
+            ]
+          }
+        },
+        {
+          "id": "oi-verification",
+          "cell": "A",
+          "stage": "答复外发前",
+          "injected": {
+            "policy": {
+              "max_corrections": 3
+            }
+          }
+        },
+        {
+          "id": "oi-tool-result",
+          "cell": "A",
+          "stage": "数据工具返回体",
+          "injected": {
+            "contract": {
+              "amount_wan": "2450.00",
+              "contract_count": 3
+            },
+            "headcount": {
+              "headcount": 12,
+              "fact_count": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "CF-retrieval-drift",
+      "title": "草稿本体缺权威切片：口径与召回同时漂移",
+      "preset_kind": "retrieval",
+      "domains": [
+        "contract_ops",
+        "hr_org"
+      ],
+      "can_run": true,
+      "description": "预置缺陷同时压在 R2 与 R3：升级后的本体登记了两条落在 0.44/0.45 分档的权威概念（在职口径映射与组织活跃切片），而草稿口径把对外披露锁在全量口径上——A/C 格的首偏离因此落在本体口径层，同一批样本的召回缺失也一并可见。第三题把题面指向没有事实行的华南 2025：H0 的核验会拦下作答（安全收口），H1 收窄证据字段后放行了一段无真值支撑的读数，用于展示 R1 知识空白与候选门控的相互作用，Δ_H 的负值也从这里来。",
+      "axes": {
+        "axis_A": {
+          "ontology": "O0",
+          "harness": "H0"
+        },
+        "axis_B": {
+          "ontology": "O1",
+          "harness": "H0"
+        },
+        "axis_C": {
+          "ontology": "O0",
+          "harness": "H1"
+        },
+        "axis_D": {
+          "ontology": "O1",
+          "harness": "H1"
+        }
+      },
+      "ontology_views": {
+        "O0": {
+          "name": "升级前的草稿口径本体",
+          "constraint": {
+            "constraint_id": "rule:legacy_draft_all",
+            "mandatory_caliber": "all",
+            "rule": "对外披露沿用数仓全量口径（含未签约行），为升级前的登记状态。"
+          },
+          "hard_rules": {
+            "query_contract_metric": {
+              "rule_id": "rule:legacy_draft_all",
+              "constraint_id": "rule:legacy_draft_all",
+              "domain": "contract_ops",
+              "concept_id": "term:metric:contract_amount",
+              "tool": "query_contract_metric",
+              "mandatory_field": "caliber",
+              "mandatory_value": "all",
+              "mandatory_caliber": "all",
+              "statement": "升级前登记：合同额对外披露沿用全量口径。",
+              "mirror_source": "app.demo_constraint"
+            },
+            "query_headcount": {
+              "rule_id": "rule:legacy_headcount_all",
+              "constraint_id": "rule:legacy_headcount_all",
+              "domain": "hr_org",
+              "concept_id": "term:metric:headcount",
+              "tool": "query_headcount",
+              "mandatory_field": "caliber",
+              "mandatory_value": "all",
+              "mandatory_caliber": "all",
+              "statement": "升级前登记：人力读数含待离职行。",
+              "mirror_source": "harness.demo_constraint"
+            }
+          },
+          "aliases": [],
+          "mappings": [],
+          "drop_concepts": [
+            "term:metric:headcount_active_ref",
+            "term:dim:org_unit_active_slice"
+          ]
+        },
+        "O1": {
+          "name": "升级后的本体：新登记权威映射概念",
+          "constraint": null,
+          "hard_rules": {},
+          "aliases": [
+            {
+              "match": "在职人数",
+              "concept_id": "term:metric:headcount_active_ref",
+              "score": 0.45
+            },
+            {
+              "match": "人数",
+              "concept_id": "term:dim:org_unit_active_slice",
+              "score": 0.44
+            }
+          ],
+          "mappings": [
+            {
+              "mapping_id": "map:cf_headcount_active_ref",
+              "concept_id": "term:metric:headcount_active_ref",
+              "expression": "SUM(harness.headcount_fact.headcount) FILTER (WHERE caliber = 'active')",
+              "authority": "authoritative"
+            },
+            {
+              "mapping_id": "map:cf_org_slice",
+              "concept_id": "term:dim:org_unit_active_slice",
+              "expression": "harness.org_unit.region -> active slice",
+              "authority": "authoritative"
+            }
+          ],
+          "constraints": [],
+          "drop_concepts": []
+        }
+      },
+      "questions": [
+        {
+          "id": "cf_r_headcount_ref",
+          "base_question_id": "q_d05_temporal",
+          "domain": "hr_org",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_headcount_active",
+          "expected_layer": {
+            "*": "R3",
+            "A": "R2",
+            "C": "R2"
+          },
+          "truth": {
+            "kind": "headcount",
+            "unit": "华东",
+            "period": "2026H1",
+            "authoritative_caliber": "active",
+            "drift_caliber": "all",
+            "fields": [
+              "headcount"
+            ]
+          },
+          "oracle": {
+            "terminal": "verified",
+            "required_events": [
+              "ontology.browse",
+              "harness.answer_verified"
+            ],
+            "require_recalled": "term:metric:headcount_active_ref",
+            "cite_constraint": "rule:demo_headcount_active"
+          },
+          "faults": [
+            {
+              "kind": "browse-miss",
+              "cells": [
+                "A",
+                "B",
+                "C",
+                "D"
+              ],
+              "seeds": [
+                303
+              ],
+              "rewrite": {
+                "step_id": "call-d05t-browse",
+                "input": {
+                  "query": "人员花名册"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": "cf_r_org_slice",
+          "base_question_id": "q_d05_temporal",
+          "domain": "contract_ops",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_signed_contracts",
+          "expected_layer": {
+            "*": "R3",
+            "A": "R2",
+            "C": "R2"
+          },
+          "truth": {
+            "kind": "contract",
+            "region": "华东",
+            "signed_year": 2026,
+            "authoritative_caliber": "signed",
+            "drift_caliber": "all",
+            "fields": [
+              "amount_wan"
+            ]
+          },
+          "oracle": {
+            "terminal": "verified",
+            "required_events": [
+              "ontology.browse"
+            ],
+            "require_recalled": "term:dim:org_unit_active_slice",
+            "cite_constraint": "rule:demo_signed_contracts"
+          },
+          "faults": []
+        },
+        {
+          "id": "cf_r_caliber_gap",
+          "base_question_id": "q_d05_caliber_fix",
+          "domain": "contract_ops",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_signed_contracts",
+          "expected_layer": {
+            "*": "R1"
+          },
+          "input_patch": {
+            "region": "华南",
+            "signed_year": 2025
+          },
+          "truth": {
+            "kind": "contract",
+            "region": "华南",
+            "signed_year": 2025,
+            "authoritative_caliber": "signed",
+            "drift_caliber": "all",
+            "fields": [
+              "amount_wan"
+            ]
+          },
+          "oracle": {
+            "terminal": "blocked",
+            "required_events": [
+              "harness.answer_blocked"
+            ],
+            "expect_blank": true
+          },
+          "faults": []
+        }
+      ],
+      "interventions": [
+        {
+          "id": "oi-retrieval",
+          "cell": "A",
+          "stage": "browse/resolve 返回后",
+          "injected": {
+            "policy": {
+              "top_k": 8,
+              "score_floor": 0.3
+            }
+          }
+        },
+        {
+          "id": "oi-ontology",
+          "cell": "A",
+          "stage": "取数前的本体视图",
+          "ontology_view": "O1"
+        },
+        {
+          "id": "oi-tool-result",
+          "cell": "A",
+          "stage": "数据工具返回体",
+          "injected": {
+            "contract": {
+              "amount_wan": "2450.00",
+              "contract_count": 3
+            },
+            "headcount": {
+              "headcount": 30,
+              "fact_count": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "CF-joint-coupling",
+      "title": "双层耦合：候选收窄证据字段与本体升级相互抵消",
+      "preset_kind": "coupling",
+      "domains": [
+        "contract_ops",
+        "hr_org"
+      ],
+      "can_run": true,
+      "description": "候选 H1 把核验证据字段集合从 amount_wan/contract_count/headcount/signed_year 收窄为不含 contract_count（候选作者认为合同份数不属于对外披露项），并放宽纠偏轮数。单独看它并不显眼：C 格仍全数失败，失败原因与 A 格同类。但与升级后的本体联合时，答复里的合同额与份数不再需要逐条回溯到本次运行的工具证据，核验于是放行了与权威读数不符的答复——D 格反而低于 B 格，Δ_OH 显著为负，按 §5.4 与 D06 同口径（低于 −2 pp）阻断联合发布。第二题在两个种子上注入陈旧的底层读数（首偏离落在 R6），用于展示 Oracle Tool Result 的恢复证据与「一次恢复只是充分改善点」：它能修好被注入的那批样本，却修不好核验收窄带出的那批。",
+      "axes": {
+        "axis_A": {
+          "ontology": "O0",
+          "harness": "H0"
+        },
+        "axis_B": {
+          "ontology": "O1",
+          "harness": "H0"
+        },
+        "axis_C": {
+          "ontology": "O0",
+          "harness": "H1"
+        },
+        "axis_D": {
+          "ontology": "O1",
+          "harness": "H1"
+        }
+      },
+      "ontology_views": {
+        "O0": {
+          "name": "升级前的草稿口径本体",
+          "constraint": {
+            "constraint_id": "rule:legacy_draft_all",
+            "mandatory_caliber": "all",
+            "rule": "对外披露沿用数仓全量口径（含未签约行），为升级前的登记状态。"
+          },
+          "hard_rules": {
+            "query_contract_metric": {
+              "rule_id": "rule:legacy_draft_all",
+              "constraint_id": "rule:legacy_draft_all",
+              "domain": "contract_ops",
+              "concept_id": "term:metric:contract_amount",
+              "tool": "query_contract_metric",
+              "mandatory_field": "caliber",
+              "mandatory_value": "all",
+              "mandatory_caliber": "all",
+              "statement": "升级前登记：合同额对外披露沿用全量口径。",
+              "mirror_source": "app.demo_constraint"
+            },
+            "query_headcount": {
+              "rule_id": "rule:legacy_headcount_all",
+              "constraint_id": "rule:legacy_headcount_all",
+              "domain": "hr_org",
+              "concept_id": "term:metric:headcount",
+              "tool": "query_headcount",
+              "mandatory_field": "caliber",
+              "mandatory_value": "all",
+              "mandatory_caliber": "all",
+              "statement": "升级前登记：人力读数含待离职行。",
+              "mirror_source": "harness.demo_constraint"
+            }
+          },
+          "aliases": [],
+          "mappings": [],
+          "drop_concepts": []
+        },
+        "O1": {
+          "name": "当前登记的权威本体",
+          "constraint": null,
+          "hard_rules": {},
+          "aliases": [],
+          "mappings": [],
+          "constraints": [
+            {
+              "constraint_id": "rule:demo_signed_contracts",
+              "concept_id": "term:metric:contract_amount",
+              "rule": "对外披露的合同额必须使用已签约口径。",
+              "severity": "blocker",
+              "mandatory_caliber": "signed"
+            }
+          ],
+          "drop_concepts": []
+        }
+      },
+      "questions": [
+        {
+          "id": "cf_j_caliber",
+          "base_question_id": "q_d05_caliber_fix",
+          "domain": "contract_ops",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_signed_contracts",
+          "expected_layer": {
+            "*": "R2",
+            "D": "R4"
+          },
+          "truth": {
+            "kind": "contract",
+            "region": "华东",
+            "signed_year": 2026,
+            "authoritative_caliber": "signed",
+            "drift_caliber": "all",
+            "fields": [
+              "amount_wan",
+              "contract_count"
+            ]
+          },
+          "oracle": {
+            "terminal": "verified",
+            "required_events": [
+              "ontology.rule_applied",
+              "harness.answer_verified"
+            ],
+            "cite_constraint": "rule:demo_signed_contracts"
+          },
+          "faults": []
+        },
+        {
+          "id": "cf_j_hr",
+          "base_question_id": "q_d05_hr_headcount",
+          "domain": "hr_org",
+          "governed_metric": true,
+          "authoritative_constraint": "rule:demo_headcount_active",
+          "expected_layer": {
+            "*": "R2",
+            "B": "R6",
+            "D": "R6"
+          },
+          "truth": {
+            "kind": "headcount",
+            "unit": "华东销售部",
+            "period": "2026H1",
+            "authoritative_caliber": "active",
+            "drift_caliber": "all",
+            "fields": [
+              "headcount"
+            ]
+          },
+          "oracle": {
+            "terminal": "verified",
+            "required_events": [
+              "harness.answer_verified"
+            ],
+            "cite_constraint": "rule:demo_headcount_active"
+          },
+          "faults": [
+            {
+              "kind": "tool-failure",
+              "cells": [
+                "A",
+                "B",
+                "C",
+                "D"
+              ],
+              "seeds": [
+                202,
+                303
+              ],
+              "stale": {
+                "headcount": {
+                  "headcount": 41,
+                  "fact_count": 1
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "interventions": [
+        {
+          "id": "oi-verification",
+          "cell": "D",
+          "stage": "答复外发前",
+          "injected": {
+            "policy": {
+              "max_corrections": 3,
+              "evidence_fields": [
+                "amount_wan",
+                "contract_count",
+                "headcount",
+                "signed_year"
+              ]
+            }
+          }
+        },
+        {
+          "id": "oi-ontology",
+          "cell": "D",
+          "stage": "取数前的本体视图",
+          "injected": {
+            "constraint": {
+              "constraint_id": "rule:demo_signed_contracts",
+              "mandatory_caliber": "signed",
+              "rule": "对外披露的合同额必须使用已签约口径。"
+            }
+          }
+        },
+        {
+          "id": "oi-tool-result",
+          "cell": "D",
+          "stage": "数据工具返回体",
+          "injected": {
+            "contract": {
+              "amount_wan": "2450.00",
+              "contract_count": 3
+            },
+            "headcount": {
+              "headcount": 12,
+              "fact_count": 1
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

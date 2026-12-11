@@ -1,0 +1,11 @@
+component: planning
+version: planning-v1
+seam: AgentState.tasks_context + HintBlock
+scope_delta: {}
+# 计划形状约束：超限或漏声明依赖时内核拒绝物化节点，并把原因写回上下文，
+# 而不是静默生成一个不完整的计划。
+max_nodes: 8
+require_declared_dependencies: true
+parallel_wave_hint: true
+revision_limit: 3
+hint: "计划节点必须声明 depends_on，跨域核对节点需在组队后追加。"

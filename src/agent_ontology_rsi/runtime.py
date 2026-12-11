@@ -34,6 +34,10 @@ EXPERIENCE_SEED_VERSION = "exp-v1"
 # 迭代 6：离线优化面的候选池、成对复验报告与版本中心 GitOps 注册定义共用这一份种子。
 EVOLUTION_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "evolution-v1.json"
 EVOLUTION_SEED_VERSION = "evo-v3"
+# 迭代 7：双层归因与配对反事实评测的案例、轴视图与统计口径共用这一份种子。
+# 案例只在这里登记——在线入口受理的是已登记的 case_id，标准答案与 Oracle 指令无来源可写。
+COUNTERFACTUAL_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "counterfactual-v1.json"
+COUNTERFACTUAL_SEED_VERSION = "cf-v1"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
@@ -107,6 +111,8 @@ class Settings:
     # 迭代 6：v2 候选资产树、优化面种子与版本中心身份各自独立，缺失时在线运行回退基线。
     harness_assets_v2_dir: Path = HARNESS_ASSETS_V2_DIR
     evolution_seed_file: Path = EVOLUTION_SEED_FILE
+    # 迭代 7：双层归因与配对反事实评测的预置案例（判分口径与 Oracle 指令只活在这份种子与离线链里）。
+    counterfactual_seed_file: Path = COUNTERFACTUAL_SEED_FILE
     release_database_url: str = DEMO_RELEASE_DATABASE_URL
     # 迭代 5 的工作区：内核把压缩上下文与超大工具结果落到这里。它只是 offloader 的落点，
     # 工作区自带的文件/命令工具不会因此注册（工具集合只来自发布包的工具注册表）。
@@ -154,6 +160,7 @@ class Settings:
             experience_seed_file=Path(_env("EXPERIENCE_SEED_FILE", str(EXPERIENCE_SEED_FILE))),
             harness_assets_v2_dir=Path(_env("HARNESS_ASSET_V2_DIR", str(HARNESS_ASSETS_V2_DIR))),
             evolution_seed_file=Path(_env("EVOLUTION_SEED_FILE", str(EVOLUTION_SEED_FILE))),
+            counterfactual_seed_file=Path(_env("COUNTERFACTUAL_SEED_FILE", str(COUNTERFACTUAL_SEED_FILE))),
             release_database_url=_env("ONTOLOGY_RELEASE_DATABASE_URL", DEMO_RELEASE_DATABASE_URL),
             workspace_dir=Path(_env("ONTOLOGY_WORKSPACE_DIR", str(PROJECT_ROOT / "data" / "workspace"))),
             snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),

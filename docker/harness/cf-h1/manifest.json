@@ -1,0 +1,220 @@
+{
+  "harness_assets_version": "harness-assets-cf1",
+  "kernel_version": "kernel-v1",
+  "description": "迭代 7 反事实实验的候选 Harness 资产树（H1 轴）：由迭代 6 的 v2 派生，只动三个组件版本——检索预算放宽（retrieval-v3）、核验纠偏预算与证据字段集合调整（verification-v3）、基础提示词升版（prompt-base-v3）。内核代码一行不改，四格的 Δ_H/Δ_OH 全部由这份文档内容差产生。",
+  "components": [
+    {
+      "id": "intent_routing",
+      "name": "Intent & Routing",
+      "kind": "policy",
+      "version": "routing-v1",
+      "path": "policies/routing.yaml",
+      "seam": "MiddlewareBase.on_reply",
+      "stage": "L3"
+    },
+    {
+      "id": "planning",
+      "name": "Planning",
+      "kind": "policy",
+      "version": "planning-v1",
+      "path": "policies/planning.yaml",
+      "seam": "AgentState.tasks_context + HintBlock",
+      "stage": "L3"
+    },
+    {
+      "id": "ontology_retrieval",
+      "name": "Ontology Retrieval",
+      "kind": "policy",
+      "version": "retrieval-v3",
+      "path": "policies/retrieval.yaml",
+      "seam": "MiddlewareBase.on_acting",
+      "stage": "L3"
+    },
+    {
+      "id": "context_engineering",
+      "name": "Context Engineering",
+      "kind": "policy",
+      "version": "context-v1",
+      "path": "policies/context.yaml",
+      "seam": "MiddlewareBase.on_compress_context",
+      "stage": "L2"
+    },
+    {
+      "id": "reasoning_strategy",
+      "name": "Reasoning Strategy",
+      "kind": "prompt",
+      "version": "prompt-base-v3",
+      "path": "prompts/reasoning",
+      "seam": "MiddlewareBase.on_system_prompt",
+      "stage": "L2"
+    },
+    {
+      "id": "tool_selection",
+      "name": "Tool Selection",
+      "kind": "tool_spec",
+      "version": "toolspec-v2",
+      "path": "tool_specs",
+      "seam": "Toolkit registration",
+      "stage": "L2"
+    },
+    {
+      "id": "tool_execution",
+      "name": "Tool Execution",
+      "kind": "policy",
+      "version": "execution-v1",
+      "path": "policies/execution.yaml",
+      "seam": "ToolMiddlewareBase.on_tool_call",
+      "stage": "L3"
+    },
+    {
+      "id": "multi_agent_team",
+      "name": "Multi-Agent Team",
+      "kind": "policy",
+      "version": "team-v1",
+      "path": "policies/team.yaml",
+      "seam": "PermissionContext inheritance",
+      "stage": "L3"
+    },
+    {
+      "id": "domain_skills",
+      "name": "Domain Skills",
+      "kind": "skill",
+      "version": "skill-v2",
+      "path": "workspace/skills",
+      "seam": "Toolkit.skills_or_loaders",
+      "stage": "L2"
+    },
+    {
+      "id": "experiential_memory",
+      "name": "Experiential Memory",
+      "kind": "policy",
+      "version": "memory-v1",
+      "path": "policies/memory.yaml",
+      "seam": "RuntimeData.experience_entries",
+      "stage": "L1"
+    },
+    {
+      "id": "verification",
+      "name": "Verification",
+      "kind": "policy",
+      "version": "verification-v3",
+      "path": "policies/verification.yaml",
+      "seam": "MiddlewareBase.on_reply",
+      "stage": "L3"
+    },
+    {
+      "id": "runtime_control",
+      "name": "Runtime Control",
+      "kind": "policy",
+      "version": "recovery-v1",
+      "path": "policies/recovery.yaml",
+      "seam": "MiddlewareBase.on_model_call",
+      "stage": "L3"
+    }
+  ],
+  "tool_registry": {
+    "T_demo": [
+      "browse_terms",
+      "resolve_semantics",
+      "query_contract_metric",
+      "create_plan",
+      "revise_plan",
+      "spawn_member"
+    ],
+    "T_iter5": [
+      "browse_terms",
+      "resolve_semantics",
+      "query_contract_metric",
+      "query_headcount",
+      "resolve_org_unit",
+      "create_plan",
+      "revise_plan",
+      "spawn_member"
+    ],
+    "T_iter6": [
+      "browse_terms",
+      "resolve_semantics",
+      "query_contract_metric",
+      "query_headcount",
+      "resolve_org_unit",
+      "create_plan",
+      "revise_plan",
+      "spawn_member"
+    ]
+  },
+  "tenants": {
+    "T_ACME": "演示主租户：合同经营与人力组织两个业务域。",
+    "T_BRIDGE": "北辰集团：仅用于跨租户隔离反例，迭代 5 无经验条目。"
+  },
+  "domains": {
+    "contract_ops": {
+      "label": "合同经营",
+      "skills": [
+        "operation_360"
+      ],
+      "tools": [
+        "browse_terms",
+        "resolve_semantics",
+        "query_contract_metric",
+        "create_plan",
+        "revise_plan",
+        "spawn_member"
+      ]
+    },
+    "hr_org": {
+      "label": "人力组织",
+      "skills": [
+        "hr_360"
+      ],
+      "tools": [
+        "browse_terms",
+        "resolve_semantics",
+        "query_headcount",
+        "resolve_org_unit",
+        "create_plan",
+        "revise_plan",
+        "spawn_member"
+      ]
+    }
+  },
+  "bundle_bindings": {
+    "R_demo": {
+      "harness_version": "H_demo",
+      "tool_registry_version": "T_demo",
+      "components": "default",
+      "observability": {
+        "record_kernel_events": false
+      }
+    },
+    "R_cf1": {
+      "harness_version": "H_cf1",
+      "tool_registry_version": "T_iter6",
+      "components": {
+        "intent_routing": "routing-v1",
+        "planning": "planning-v1",
+        "ontology_retrieval": "retrieval-v3",
+        "context_engineering": "context-v1",
+        "reasoning_strategy": "prompt-base-v3",
+        "tool_selection": "toolspec-v2",
+        "tool_execution": "execution-v1",
+        "multi_agent_team": "team-v1",
+        "domain_skills": "skill-v2",
+        "experiential_memory": "memory-v1",
+        "verification": "verification-v3",
+        "runtime_control": "recovery-v1"
+      },
+      "observability": {
+        "record_kernel_events": true
+      }
+    }
+  },
+  "next_version_anchors": {
+    "note": "迭代 7 的离线优化只替换这里的版本锚点，不改内核代码；同一文件同时是新版本的登记处。",
+    "reasoning_strategy": "prompt-base-v3",
+    "ontology_retrieval": "retrieval-v3",
+    "verification": "verification-v3",
+    "domain_skills": "skill-v3",
+    "tool_selection": "toolspec-v3"
+  },
+  "notes": "R_cf1 只存在于迭代 7 的离线反事实链：HTTP 面与在线路由都不会绑定它，H1 格由 counterfactual 引擎按案例登记的发布视图装载本树。"
+}

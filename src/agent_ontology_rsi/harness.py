@@ -199,14 +199,17 @@ class RunHarness:
         identity: Identity | None = None,
         outcome: RunOutcome | None = None,
         release: dict[str, Any] | None = None,
+        assets: HarnessAssets | None = None,
     ) -> AsyncIterator[RunFrame]:
         row = self.store.question(question_id)
         if row is None:
             raise UnknownQuestion(question_id)
 
         trace_id = new_trace_id()
-        assets = load_release_assets(self.settings, release) if release else (
-            self.assets or load_harness_assets(self.settings)
+        # 显式传入的资产视图优先：迭代 7 的反事实回放要在**同一条发布绑定**上换策略文档，
+        # 发布锚点仍由 ``release`` 盖章，变的只是资产树内容（§4.4 的策略文档接缝）。
+        assets = assets if assets is not None else (
+            load_release_assets(self.settings, release) if release else (self.assets or load_harness_assets(self.settings))
         )
         caller = identity or DEFAULT_RUN_IDENTITY
         envelope = row.envelope_fields(trace_id)
