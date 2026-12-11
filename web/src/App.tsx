@@ -13,8 +13,10 @@ import {
 } from './api';
 import { EventTimeline } from './components/EventTimeline';
 import { EvaluationWorkbench } from './components/EvaluationWorkbench';
+import { ExperienceWorkbench } from './components/ExperienceWorkbench';
 import { GovernanceWorkbench } from './components/GovernanceWorkbench';
 import { OntologyWorkbench } from './components/OntologyWorkbench';
+import { RunNarrative } from './components/RunNarrative';
 import { VersionAnchors } from './components/VersionAnchors';
 import { describeError } from './http';
 
@@ -97,7 +99,7 @@ function settleRun(state: RunState, outcome: RunOutcome): RunState {
 }
 
 export default function App() {
-  const [view, setView] = useState<'trajectory' | 'evaluation' | 'ontology' | 'governance'>(
+  const [view, setView] = useState<'trajectory' | 'evaluation' | 'ontology' | 'governance' | 'experience'>(
     'trajectory',
   );
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
@@ -110,6 +112,7 @@ export default function App() {
   const [traceInput, setTraceInput] = useState('');
   const runController = useRef<AbortController | null>(null);
   const storedController = useRef<AbortController | null>(null);
+  const lastStoredLoad = useRef<{ label: string; load: (signal: AbortSignal) => Promise<Trajectory> } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -162,6 +165,7 @@ export default function App() {
     storedController.current?.abort();
     const controller = new AbortController();
     storedController.current = controller;
+    lastStoredLoad.current = { label, load };
     setStored({ status: 'loading', label, trajectory: null, message: '' });
     try {
       const trajectory = await load(controller.signal);
@@ -172,10 +176,21 @@ export default function App() {
     }
   }
 
+  function retryStored() {
+    const last = lastStoredLoad.current;
+    if (last) void openTrajectory(last.label, last.load);
+  }
+
   function searchTrace(traceId: string) {
     const id = traceId.trim();
     if (!id) return;
     void openTrajectory(`持久化轨迹 ${id}`, (signal) => fetchPersistedTrace(id, signal));
+  }
+
+  function openTraceFromExperience(traceId: string) {
+    setView('trajectory');
+    setTraceInput(traceId);
+    searchTrace(traceId);
   }
 
   return (
@@ -212,12 +227,20 @@ export default function App() {
           >
             治理工作台
           </button>
+          <button
+            type="button"
+            aria-current={view === 'experience' ? 'page' : undefined}
+            onClick={() => setView('experience')}
+          >
+            经验浏览
+          </button>
         </nav>
       </header>
 
       {view === 'evaluation' && <EvaluationWorkbench />}
       {view === 'ontology' && <OntologyWorkbench />}
       {view === 'governance' && <GovernanceWorkbench />}
+      {view === 'experience' && <ExperienceWorkbench onOpenTrace={openTraceFromExperience} />}
 
       <section aria-labelledby="run-heading" hidden={view !== 'trajectory'}>
         <h2 id="run-heading">运行 Demo 问题</h2>
@@ -295,6 +318,8 @@ export default function App() {
           </pre>
 
           <h3>语义事件</h3>
+          <RunNarrative events={run.events} />
+          <h4>事件原始载荷</h4>
           <EventTimeline events={run.events} />
 
           {run.traceId && (
@@ -341,11 +366,21 @@ export default function App() {
 
         {stored.status === 'idle' && <p>输入 trace_id 检索已持久化轨迹，或查看现有演示轨迹。</p>}
         {stored.status === 'loading' && <p role="status">正在读取轨迹…</p>}
-        {stored.status === 'failed' && <p role="alert">{stored.message}</p>}
+        {stored.status === 'failed' && (
+          <p role="alert">
+            {stored.message}{' '}
+            <button type="button" className="secondary" onClick={retryStored}>
+              重试
+            </button>
+          </p>
+        )}
         {stored.status === 'loaded' && stored.trajectory && (
           <>
             <h3>{stored.label}</h3>
             <VersionAnchors envelope={stored.trajectory.envelope} />
+            <h3>语义事件</h3>
+            <RunNarrative events={stored.trajectory.events} />
+            <h4>事件原始载荷</h4>
             <EventTimeline events={stored.trajectory.events} />
           </>
         )}
