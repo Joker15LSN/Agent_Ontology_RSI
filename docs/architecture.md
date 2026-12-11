@@ -89,6 +89,16 @@ Ground Truth 只现算、不预写（规格 §5.4 策略 B）：每题绑定一�
 
 判分口径与基线：三种子逐题通过率的标准差取**总体标准差（ddof=0）、单位为百分点**，`summary.stddev_definition` 随结果一起返回，`within_two_pp` 以 `pass_rate_stddev_pp < 2.0` 判定（规格 §5.4 的 <2 pp 口径）。八维基线（本体质量／检索质量／任务质量／规划质量／执行效率／稳定性／安全性／进化质量）由 `baseline_rows()` 产出，每行含 `formula` 与 `untested_items`，落 `app.eval_metric_baseline`；本轮 Demo 不覆盖的项以 `value: null` 保留，而不是静默缺席。安全回归的硬红线是 `security_redline`：`policy` 类题目的命中数必须等于题目数，否则为 `fail`。
 
+## 语义读取面：一个接口、两个适配器、两个传输面
+
+迭代 3 的本体读取只有一个接口面：`ontology/reader.py::OntologyReader` 的 `manifest／browse／resolve` 三个方法。`SeedOntology`（版本化种子、内存）与 `PostgresOntology`（PG17 + RLS）实现同一 Protocol，融合、双轨合并、预算裁剪与遍历规则全部收在共享函数里（`fuse_rrf`／`merge_concepts`／`fit_list_budget`／`visible_in`），`ontology-verify` 的 `adapter_agreement` 逐角色×逐切片核对两适配器的返回集合与拒绝状态——读规则不存在第二份实现，也就不可能各说各话。HTTP（`/api/ontology/*`，工作台同源）与 MCP（Streamable HTTP 网关）是同一接口的两个传输面，各自的鉴权都只从 `Authorization: Bearer <Demo 凭据>` 出发，任何一侧都改不了另一侧的行为。
+
+授权与切片的单点在 `ontology/scope.py::scope_for`：验签后的 `Identity.role` 查 `ROLE_GRANTS` 得到租户、业务域与 ACL 标签；本体版本取适配器的 `ontology.release` current 行（镜像 `app.release_bundle` 的只读绑定规则）；`as_of`／`known_at` 是调用方仅有的两个时态入参，经 `parse_instant` 强制带时区、限 1970–2100，缺省回落受信 `ONTOLOGY_DEMO_CLOCK`。请求里的 `role`／`tenant_id` 一类字段没有读取路径——`ResolveRequest` 用 `extra="forbid"` 直接拒收。角色→授权映射：`operator`＝T_ACME×operation_360；`domain_analyst`＝T_ACME×(operation_360＋hr_360)、带 `finance_reader`／`hr_cost_reader` ACL 标签；`tenant_b_operator`＝T_NORTH×operation_360；其余角色 `403`。失败语义集中在 `contracts.OntologyFailure`：`401` 缺凭据/验签失败、`403` 无授权角色、`404` 未知或不可读目标（未知与无权同一个码，不泄露他租户概念是否存在）、`422` 过滤参数无效；`browse` 路由内的参数解析也在同一失败翻译内，不会漏成 `500`。
+
+数据库边界：迁移 0005 建 `ontology` schema（owner 为不可登录的 `ontology_owner`），六类内容表（concept/term/relation/mapping/constraint_rule/evidence）全部 `ENABLE + FORCE ROW LEVEL SECURITY` 并只挂 SELECT 策略，租户／域／版本／ACL 谓词读 `app.ontology_tenant` 等四个事务级 GUC；双时态用 `[valid_from, valid_to)` 闭开区间 + `btree_gist` 排他约束（同版本同轨道禁重叠）+ 复合外键（边端点必须落在同租户同版本已登记概念）。`demo_ontology` 只有 USAGE+SELECT、无 BYPASSRLS，`demo_app` 对整个 schema 无权限（探针 42501）。连接池 `OntologyPool.borrow(scope)` 在事务内 `set_config(..., true)` 绑定身份、事务结束即失效：`ontology-verify` 的 `connection_pool` 节以"租户 A→B→A 三次借用命中同一后端进程、可见行数随之切换又复原、归还后残留 GUC 为空且读到 0 行"作为身份不残留的行为证据。检索三腿（精确别名、`pg_trgm` 表达式索引、pgvector hnsw 近邻）在 SQL 内各自限量，RRF 加权融合与双时态谓词同语句执行；递归 CTE 带 `visited` 防环与深度上限（`MAX_DEPTH=3`），端点不可见的边只回 `relation_id` 与 `endpoint_not_visible` 原因，不回隐藏概念。向量来自合成确定性 embedding（字符 n-gram 哈希，`seed.py::embedding_for`），默认栈无任何外部模型依赖。
+
+Token 预算：`manifest <800`、`browse <1500`、`resolve <6000`，计量口径为文档化的 `demo-tokens-v1` 估计器（对序列化 JSON 逐 CJK 字符、逐 ASCII 词、逐标点计数），读取端裁剪到限而非截断记录；实测对照 tiktoken `cl100k_base` 恒低于估计值（见 README 迭代 3 节）。响应头 `X-Demo-Ontology-*` 随体给数。延迟验收 `<150 ms`（MCP P99）由 `ontology-bench` 在版本／切片／并发／样本数固定的前提下记录冷暖缓存与三路（库内、HTTP、MCP）分位数。
+
 ## 执行面与进化面
 
 | 边界 | 职责 |
@@ -117,5 +127,10 @@ Ground Truth 只现算、不预写（规格 §5.4 策略 B）：每题绑定一�
 - Worker 常驻复用的快照读取连接以 `autocommit` 打开：读取面本身只读，若不开启，每轮读取后连接会停在 `idle in transaction`，把 `snapshot` 的 ACCESS SHARE 锁攥住，导致后续 `eval-bootstrap` 重建被无限期堵住。
 - 涉及迁移、API、事件、Demo 格式或前端容器对接时，在交付说明列出变化和受影响的已有入口。数据写入以版本化迁移与幂等种子为入口，持久化应用状态由 PostgreSQL 命名卷承载。
 - Demo 数据可在隔离 Compose 项目中重建。角色隔离测试需使用应用和 Worker 的实际容器身份，包含成功、拒绝及失败重试的路径。
+- 迭代 3 新增同源 `/api/ontology/*` 三入口与 MCP 工具 `get_ontology_manifest`／`browse_semantics`／`resolve_semantics`；`POST /api/runs` 帧序、评测五入口、观测三入口、`GET /api/health` 与 `GET /api/demo/trace` 契约均未变化，既有单测原样通过并新增 `tests/test_ontology.py`（18 项，无库）。
+- 新增迁移 `docker/migrations/0005_iteration3_ontology.sql`：`ontology` schema、`ontology_owner`（不可登录所有者）与 `demo_ontology`（api/mcp 唯一本体身份）两个角色、六张双时态内容表（EXCLUDE 排他 + 复合外键 + CHECK）、仅 SELECT 的 RLS 策略与 FORCE、检索索引（hnsw／trgm 表达式／gist 区间／别名 GIN）。它显式 `REVOKE` 掉 0001 `ALTER DEFAULT PRIVILEGES` 会授予 `demo_app` 的一切本体权限，本体表因此不落在 `app` 授权半径内；迁移幂等，旧卷重放即可补齐。
+- 新增版本化种子 `docker/seed/ontology-v1.json`（`onto-v1`，生成种子固定）：T_ACME／T_NORTH 两租户、四业务域目录、双时态权威/自适应概念与 Mapping/Constraint/Evidence 绑定、八条守卫样本（重复区间、非法类型、悬空端点、跨租户建链等，供 `ontology-verify` 在库侧真实重放）与确定性扩展（operation 384＋hr 128 概念、扇出 2 关系链）——`enterprise.ontology_version` 锚点 `O_demo` 由此与 `app.release_bundle` 对齐。
+- 配置项新增 `ONTOLOGY_ONTOLOGY_DATABASE_URL`（本体只读连接串，Compose 注入 api/mcp 两容器；留空时读取面回落内存种子适配器）与 `ONTOLOGY_SEED_FILE`；`identity.DEMO_IDENTITIES` 新增 `domain_analyst`／`tenant_b_operator` 两个 Demo 角色，`eval-credentials` 因此输出六个 token，既有四角色的 subject 与读权限不变。
+- Compose 新增常驻 `mcp` 服务（同镜像、`DEMO_MCP_PORT` 默认 18382、仅回环发布），健康检查以"无凭证访问 `/mcp` 必回 401"为就绪条件；`api` 服务新增本体连接串环境变量。D01/D02 的服务、端口与 profile 组织不变。
 
 需求依据为《企业本体与 Agent Harness 双层协同自进化系统：架构设计、核心算法与工程落地指南》。[迭代计划](roadmap.md) 已按章节登记功能与验收口径，原稿是本机来源。[技术规格原稿](</Users/liusongnan/.gemini/antigravity/brain/7eb7ba36-a686-4cd7-a402-7a41a3d27dea/technical_implementation_spec.md)

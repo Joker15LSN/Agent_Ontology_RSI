@@ -44,6 +44,8 @@ from .experience import corpus_path, read_experience
 from .harness import RunHarness
 from .identity import Identity, authenticate
 from .online import generate_demo_trace
+from .ontology.http import make_reader
+from .ontology.http import router as ontology_router
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
 from .telemetry import Observability
@@ -72,6 +74,8 @@ async def lifespan(app: FastAPI):
     app.state.observability = observability
     app.state.harness = RunHarness(settings=settings, store=store, observability=observability)
     app.state.evaluation = AppEvaluationLedger(settings=settings)
+    # 迭代 3：本体读取走独立只读身份；构造不连库，因此 D01/D02 的入口不受本体可用性影响。
+    app.state.ontology = make_reader(settings)
     try:
         yield
     finally:
@@ -79,6 +83,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Agent Ontology RSI Demo", lifespan=lifespan)
+# 本体读取面与工作台同源同凭证：同一身份、同一服务端授权、同一版本锚点。
+app.include_router(ontology_router)
 
 
 def _store(request: Request) -> RuntimeData:

@@ -1,0 +1,2332 @@
+{
+  "seed_version": "onto-v1",
+  "ontology_version": "O_demo",
+  "superseded_version": "O_prev",
+  "seed": 20261211,
+  "tenants": [
+    {
+      "id": "T_ACME",
+      "label": "华云集团（Demo）"
+    },
+    {
+      "id": "T_NORTH",
+      "label": "北辰集团（Demo）"
+    }
+  ],
+  "domains": [
+    {
+      "id": "operation_360",
+      "label": "经营 360"
+    },
+    {
+      "id": "hr_360",
+      "label": "员工 360"
+    },
+    {
+      "id": "marketing_360",
+      "label": "营销 360"
+    },
+    {
+      "id": "asset_360",
+      "label": "资产 360"
+    }
+  ],
+  "scale": {
+    "note": "确定性扩展包：由 seed 与序号枚举生成，不引入外部模型。落在 operation_360 / hr_360 两个已授权域，用于固定数据规模下的检索与图遍历实测。",
+    "terms": 512,
+    "operation_360": 384,
+    "hr_360": 128,
+    "relation_fanout": 2
+  },
+  "terms": [
+    {
+      "term_id": "term:metric:contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "合同额",
+      "aliases": [
+        "签约金额",
+        "合同总金额"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "统计期内已签约合同的金额合计，单位万元。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "合同额",
+      "aliases": [
+        "已签约金额",
+        "签约总额"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "自适应层补充的检索别名，不改变权威口径。",
+      "track": "adaptive",
+      "governance_tier": "L1_ADAPTIVE",
+      "owner_role": "ontology_evolver",
+      "acl_tags": [],
+      "valid_from": "2026-09-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-09-12T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:target_contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "目标合同额",
+      "aliases": [
+        "年度签约目标",
+        "合同目标额"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "区域在财年内承诺的签约金额，单位万元。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:contract_completion_rate",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "合同完成率",
+      "aliases": [
+        "达成率",
+        "目标完成率"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "合同额与目标合同额之比，派生指标。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:new_contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "新签合同额",
+      "aliases": [
+        "新签金额"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "期内首次签约合同金额，不含续签。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2026-08-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-08-20T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:collection_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "回款额",
+      "aliases": [
+        "已回款金额",
+        "回款"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "统计期内实际到账金额，单位万元。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "finance_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:active_customer_count",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "有效客户数",
+      "aliases": [
+        "活跃客户数",
+        "在约客户数"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "期内有在履合同的客户主体数。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:gross_margin_rate",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "毛利率",
+      "aliases": [
+        "毛利润率"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "毛利与合同额之比。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "finance_owner",
+      "acl_tags": [
+        "finance_reader"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:contract",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "合同",
+      "aliases": [
+        "签约合同"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "与客户签署的履约凭证。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:customer",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "客户",
+      "aliases": [
+        "客户主体"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "签约主体，含集团与子公司。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:opportunity",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "商机",
+      "aliases": [
+        "销售机会"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "未签约的销售机会记录。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:order",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "订单",
+      "aliases": [
+        "执行订单"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "合同下的交付订单。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:order_line",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "订单行",
+      "aliases": [],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "订单内按产品拆分的行项。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:product_line",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "产品线",
+      "aliases": [
+        "产品大类"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "商品归属的产品线。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "product_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:attribute:contract_status",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "合同状态",
+      "aliases": [
+        "签约状态"
+      ],
+      "entity_kind": "business_attribute",
+      "business_domain": "operation_360",
+      "description": "合同生命周期状态，枚举 SIGNED/DRAFT/VOID。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:attribute:is_internal_transfer",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "是否内部结算",
+      "aliases": [
+        "内部转移标记"
+      ],
+      "entity_kind": "business_attribute",
+      "business_domain": "operation_360",
+      "description": "标记集团内部结算合同。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "finance_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:attribute:signed_date",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "签约日期",
+      "aliases": [],
+      "entity_kind": "business_attribute",
+      "business_domain": "operation_360",
+      "description": "合同生效签署日期。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:concept:business_region",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "销售区域",
+      "aliases": [
+        "大区",
+        "区域"
+      ],
+      "entity_kind": "domain_concept",
+      "business_domain": "operation_360",
+      "description": "经营口径下的销售区域维度。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:concept:contract_caliber",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "合同统计口径",
+      "aliases": [
+        "统计口径"
+      ],
+      "entity_kind": "domain_concept",
+      "business_domain": "operation_360",
+      "description": "合同类指标共用的统计口径概念。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:concept:fiscal_period",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "财期",
+      "aliases": [
+        "财年期间",
+        "期次"
+      ],
+      "entity_kind": "domain_concept",
+      "business_domain": "operation_360",
+      "description": "自然年 + 季度 + 月份的期次体系。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "finance_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:concept:customer_lifetime_value",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "客户生命周期价值",
+      "aliases": [
+        "LTV",
+        "客户终身价值"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "受治理的自适应候选概念，暂无权威口径。",
+      "track": "adaptive",
+      "governance_tier": "L1_ADAPTIVE",
+      "owner_role": "ontology_evolver",
+      "acl_tags": [],
+      "valid_from": "2026-07-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-07-28T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:employee",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "员工",
+      "aliases": [
+        "在职员工"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "hr_360",
+      "description": "在册员工主体。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "hr_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:org_unit",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "组织单元",
+      "aliases": [
+        "部门"
+      ],
+      "entity_kind": "business_object",
+      "business_domain": "hr_360",
+      "description": "行政组织树节点。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "hr_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:headcount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "在职人数",
+      "aliases": [
+        "在册人数"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "hr_360",
+      "description": "期未在职员工数。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "hr_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:headcount_cost",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "人力成本",
+      "aliases": [
+        "人员成本",
+        "薪酬成本"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "hr_360",
+      "description": "期内在册人员的薪酬与社保成本合计。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "hr_owner",
+      "acl_tags": [
+        "hr_cost_reader"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:fte_investment",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "FTE 投入",
+      "aliases": [
+        "人力投入"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "hr_360",
+      "description": "按项目折算的全职人力投入。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "hr_owner",
+      "acl_tags": [],
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-02-10T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:campaign_spend",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "市场活动投入",
+      "aliases": [
+        "活动费用"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "marketing_360",
+      "description": "营销活动花费，营销域授权可读。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "marketing_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:campaign",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "name": "市场活动",
+      "aliases": [],
+      "entity_kind": "business_object",
+      "business_domain": "marketing_360",
+      "description": "一次营销活动实例。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "marketing_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:contract_amount",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "name": "合同额",
+      "aliases": [
+        "北辰签约额"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "北辰集团口径的合同额，与华云口径不同。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:collection_amount",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "name": "回款额",
+      "aliases": [],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "北辰集团实际到账金额。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "finance_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:object:contract",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "name": "合同",
+      "aliases": [],
+      "entity_kind": "business_object",
+      "business_domain": "operation_360",
+      "description": "北辰集团的签约凭证。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_prev",
+      "name": "合同额",
+      "aliases": [
+        "签约金额"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "已废弃版本 O_prev 的历史定义。",
+      "track": "authoritative",
+      "governance_tier": "L3_AUTHORITATIVE",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2024-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2024-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:target_contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_prev",
+      "name": "目标合同额",
+      "aliases": [],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "已废弃版本 O_prev 的历史定义。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "sales_ops",
+      "acl_tags": [],
+      "valid_from": "2024-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2024-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:headcount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_prev",
+      "name": "在职人数",
+      "aliases": [],
+      "entity_kind": "business_metric",
+      "business_domain": "hr_360",
+      "description": "已废弃版本 O_prev 的历史定义。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "hr_owner",
+      "acl_tags": [],
+      "valid_from": "2024-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2024-06-01T00:00:00+00:00"
+    },
+    {
+      "term_id": "term:metric:north_archive_rate",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "name": "北辰归档率",
+      "aliases": [
+        "归档比例"
+      ],
+      "entity_kind": "business_metric",
+      "business_domain": "operation_360",
+      "description": "仅存在于北辰租户的概念，用于跨租户链接与不可见端点回归。",
+      "track": "authoritative",
+      "governance_tier": "L2_CONTROLLED",
+      "owner_role": "data_owner",
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    }
+  ],
+  "relations": [
+    {
+      "relation_id": "rel:completion_derived_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:contract_completion_rate",
+      "target_id": "term:metric:contract_amount",
+      "relation_type": "derivation",
+      "label": "完成率派生自合同额",
+      "track": "authoritative",
+      "properties": {
+        "role": "numerator"
+      },
+      "acl_tags": [],
+      "evidence_ids": [
+        "evid:doc_caliber_2026"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:completion_derived_target",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:contract_completion_rate",
+      "target_id": "term:metric:target_contract_amount",
+      "relation_type": "derivation",
+      "label": "完成率派生自目标合同额",
+      "track": "authoritative",
+      "properties": {
+        "role": "denominator"
+      },
+      "acl_tags": [],
+      "evidence_ids": [
+        "evid:doc_caliber_2026"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:new_amount_subset_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:new_contract_amount",
+      "target_id": "term:metric:contract_amount",
+      "relation_type": "derivation",
+      "label": "新签合同额是合同额子集",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2026-08-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-08-20T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:contract_signed_for_customer",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:contract",
+      "target_id": "term:object:customer",
+      "relation_type": "association",
+      "label": "合同归属客户",
+      "track": "authoritative",
+      "properties": {
+        "bridge": "dw_fin.dwd_contract_customer"
+      },
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:contract_from_opportunity",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:contract",
+      "target_id": "term:object:opportunity",
+      "relation_type": "association",
+      "label": "合同由商机转化",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:order_composes_order_line",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:order",
+      "target_id": "term:object:order_line",
+      "relation_type": "composition",
+      "label": "订单由订单行组成",
+      "track": "authoritative",
+      "properties": {
+        "cardinality": "1:N"
+      },
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:order_under_contract",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:order",
+      "target_id": "term:object:contract",
+      "relation_type": "hierarchy",
+      "label": "订单从属于合同",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:order_line_to_product_line",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:order_line",
+      "target_id": "term:object:product_line",
+      "relation_type": "association",
+      "label": "订单行归属产品线",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:contract_in_region",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:contract",
+      "target_id": "term:concept:business_region",
+      "relation_type": "association",
+      "label": "合同归属销售区域",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:amount_follows_caliber",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:contract_amount",
+      "target_id": "term:concept:contract_caliber",
+      "relation_type": "association",
+      "label": "合同额受统计口径约束",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [
+        "evid:doc_caliber_2026"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:caliber_by_period",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:concept:contract_caliber",
+      "target_id": "term:concept:fiscal_period",
+      "relation_type": "association",
+      "label": "口径按期次生效",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:amount_equivalent_signed",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:contract_amount",
+      "target_id": "term:metric:contract_amount",
+      "relation_type": "equivalence",
+      "label": "自适应别名与权威概念等价",
+      "track": "adaptive",
+      "properties": {
+        "provenance": "adaptive_verified"
+      },
+      "acl_tags": [],
+      "evidence_ids": [
+        "evid:traj_signed_amount_hint"
+      ],
+      "valid_from": "2026-09-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-09-12T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:region_mapped_to_org_unit",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:concept:business_region",
+      "target_id": "term:object:org_unit",
+      "relation_type": "association",
+      "label": "销售区域映射到组织单元（跨域）",
+      "track": "authoritative",
+      "properties": {
+        "bridge": "dw_hr.dim_org_region_map"
+      },
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2026-03-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-03-18T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:amount_associated_campaign_spend",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:contract_amount",
+      "target_id": "term:metric:campaign_spend",
+      "relation_type": "association",
+      "label": "合同额与市场投入相关（营销域未授权时端点不可见）",
+      "track": "adaptive",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2026-05-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-05-11T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:ltv_from_active_customer",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:concept:customer_lifetime_value",
+      "target_id": "term:metric:active_customer_count",
+      "relation_type": "derivation",
+      "label": "LTV 派生自有效客户数",
+      "track": "adaptive",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2026-07-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-07-28T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:org_unit_headcount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:org_unit",
+      "target_id": "term:metric:headcount",
+      "relation_type": "association",
+      "label": "组织单元统计在职人数",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:employee_under_org_unit",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:employee",
+      "target_id": "term:object:org_unit",
+      "relation_type": "hierarchy",
+      "label": "员工隶属于组织单元",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:fte_to_org_unit",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:fte_investment",
+      "target_id": "term:object:org_unit",
+      "relation_type": "association",
+      "label": "FTE 投入归属组织单元",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-02-10T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:org_unit_to_headcount_cost",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:org_unit",
+      "target_id": "term:metric:headcount_cost",
+      "relation_type": "association",
+      "label": "组织单元统计人力成本（受权限标签保护）",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [
+        "hr_cost_reader"
+      ],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:north_contract_amount",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "source_id": "term:object:contract",
+      "target_id": "term:metric:contract_amount",
+      "relation_type": "association",
+      "label": "北辰：合同贡献合同额",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:amount_to_contract",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "source_id": "term:metric:contract_amount",
+      "target_id": "term:object:contract",
+      "relation_type": "association",
+      "label": "跨租户回链（华云侧不可见）",
+      "track": "authoritative",
+      "properties": {},
+      "acl_tags": [],
+      "evidence_ids": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "relation_id": "rel:caliber_reflects_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "source_id": "term:concept:contract_caliber",
+      "target_id": "term:metric:contract_amount",
+      "relation_type": "derivation",
+      "label": "口径反指（与 rel:amount_follows_caliber 构成双节点环）",
+      "track": "adaptive",
+      "properties": {
+        "cycle": "A->B->A"
+      },
+      "evidence_ids": [
+        "evid:traj_signed_amount_hint"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-09-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-09-12T00:00:00+00:00"
+    }
+  ],
+  "mappings": [
+    {
+      "mapping_id": "map:metric_api_contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:contract_amount",
+      "source_type": "metric_platform_api",
+      "physical_ref": "metric-platform://operation/contract_amount",
+      "aggregation_expr": null,
+      "grain": "monthly",
+      "priority": 5,
+      "track": "authoritative",
+      "title": "指标平台 API：合同额",
+      "description": "指标平台已发布的月粒度合同额读数。",
+      "evidence_ids": [
+        "evid:metric_api_contract_amount"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:dws_contract_amount_v2",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:contract_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_fin.dws_contract_summary.contract_amt_cny",
+      "aggregation_expr": "SUM(contract_amt_cny) / 10000",
+      "grain": "daily",
+      "priority": 10,
+      "track": "authoritative",
+      "title": "汇总表：dws_contract_summary",
+      "description": "剔除内部结算后的签约金额汇总。",
+      "evidence_ids": [
+        "evid:probe_contract_status_202612",
+        "evid:doc_caliber_2026"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-04-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-06-15T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:dws_contract_amount_v1",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:contract_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_fin.dws_contract_summary.contract_amt_cny",
+      "aggregation_expr": "SUM(contract_amt_cny) / 10000",
+      "grain": "daily",
+      "priority": 10,
+      "track": "authoritative",
+      "title": "汇总表（旧口径）",
+      "description": "2026-04 之前使用的签约金额汇总。",
+      "evidence_ids": [
+        "evid:probe_contract_status_202512"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": "2026-04-01T00:00:00+00:00",
+      "created_at": "2025-06-01T00:00:00+00:00",
+      "expired_at": "2026-06-15T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:dwd_contract_detail_adaptive",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:contract_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_fin.dwd_contract_detail.contract_amt_cny",
+      "aggregation_expr": "SUM(contract_amt_cny) / 10000",
+      "grain": "event",
+      "priority": 90,
+      "track": "adaptive",
+      "title": "自适应发现：合同明细表",
+      "description": "进化层发现的明细路径，权威映射存在时按优先级抑制。",
+      "evidence_ids": [
+        "evid:traj_signed_amount_hint"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-09-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-09-12T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:metric_api_target_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:target_contract_amount",
+      "source_type": "metric_platform_api",
+      "physical_ref": "metric-platform://operation/target_contract_amount",
+      "aggregation_expr": null,
+      "grain": "quarterly",
+      "priority": 5,
+      "track": "authoritative",
+      "title": "指标平台 API：目标合同额",
+      "description": null,
+      "evidence_ids": [
+        "evid:doc_caliber_2026"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:sql_completion_rate",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:contract_completion_rate",
+      "source_type": "sql_table",
+      "physical_ref": "dw_ads.ads_sales_goal_tracking.completion_rate",
+      "aggregation_expr": "contract_amt_cny / NULLIF(target_amt_cny, 0)",
+      "grain": "monthly",
+      "priority": 20,
+      "track": "authoritative",
+      "title": "集市表：完成率",
+      "description": null,
+      "evidence_ids": [
+        "evid:doc_caliber_2026"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:sql_new_contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:new_contract_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_fin.dws_contract_summary.contract_amt_cny",
+      "aggregation_expr": "SUM(contract_amt_cny) FILTER (WHERE is_renewal = 0) / 10000",
+      "grain": "daily",
+      "priority": 30,
+      "track": "authoritative",
+      "title": "汇总表：新签",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_new_contract_202608"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-08-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-08-20T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:sql_collection_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:collection_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_fin.dws_collection_summary.received_amt_cny",
+      "aggregation_expr": "SUM(received_amt_cny) / 10000",
+      "grain": "daily",
+      "priority": 10,
+      "track": "authoritative",
+      "title": "汇总表：回款",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_collection_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:sql_active_customer",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:active_customer_count",
+      "source_type": "sql_table",
+      "physical_ref": "dw_cdm.dwd_customer_contract",
+      "aggregation_expr": "COUNT(DISTINCT customer_id)",
+      "grain": "snapshot",
+      "priority": 40,
+      "track": "authoritative",
+      "title": "明细表：有效客户数",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_active_customer_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:api_gross_margin",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:gross_margin_rate",
+      "source_type": "business_api",
+      "physical_ref": "finance-api://report/gross-margin",
+      "aggregation_expr": null,
+      "grain": "monthly",
+      "priority": 15,
+      "track": "authoritative",
+      "title": "财务报表 API：毛利率",
+      "description": null,
+      "evidence_ids": [
+        "evid:doc_gross_margin"
+      ],
+      "acl_tags": [
+        "finance_reader"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:sql_ltv_adaptive",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:concept:customer_lifetime_value",
+      "source_type": "sql_table",
+      "physical_ref": "dw_ads.ads_customer_value.ltv_cny",
+      "aggregation_expr": "AVG(ltv_cny)",
+      "grain": "snapshot",
+      "priority": 60,
+      "track": "adaptive",
+      "title": "自适应映射：客户价值集市",
+      "description": "无权威映射冲突，按安全并集返回并标注来源。",
+      "evidence_ids": [
+        "evid:traj_ltv_probe"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-07-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-07-28T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:hr_headcount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:headcount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_hr.dws_headcount_snapshot.headcount",
+      "aggregation_expr": "SUM(headcount)",
+      "grain": "snapshot",
+      "priority": 10,
+      "track": "authoritative",
+      "title": "人力快照表：在职人数",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_headcount_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:hr_headcount_cost",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:headcount_cost",
+      "source_type": "sql_table",
+      "physical_ref": "dw_hr.dwd_payroll_cost.cost_cny",
+      "aggregation_expr": "SUM(cost_cny) / 10000",
+      "grain": "monthly",
+      "priority": 20,
+      "track": "authoritative",
+      "title": "薪酬成本明细",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_headcount_cost_202612"
+      ],
+      "acl_tags": [
+        "hr_cost_reader"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:hr_fte_investment",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:fte_investment",
+      "source_type": "business_api",
+      "physical_ref": "hr-api://project/fte-investment",
+      "aggregation_expr": null,
+      "grain": "monthly",
+      "priority": 30,
+      "track": "authoritative",
+      "title": "人力投入 API",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_fte_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-02-10T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:mkt_campaign_spend",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:campaign_spend",
+      "source_type": "sql_table",
+      "physical_ref": "dw_mkt.dws_campaign_cost.cost_cny",
+      "aggregation_expr": "SUM(cost_cny) / 10000",
+      "grain": "daily",
+      "priority": 25,
+      "track": "authoritative",
+      "title": "营销成本汇总",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_campaign_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:north_contract_amount",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:contract_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_north.dws_contract.contract_amount",
+      "aggregation_expr": "SUM(contract_amount)",
+      "grain": "daily",
+      "priority": 10,
+      "track": "authoritative",
+      "title": "北辰：合同汇总",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_north_contract"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:north_collection_amount",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:collection_amount",
+      "source_type": "sql_table",
+      "physical_ref": "dw_north.dws_collection.received_amount",
+      "aggregation_expr": "SUM(received_amount)",
+      "grain": "daily",
+      "priority": 10,
+      "track": "authoritative",
+      "title": "北辰：回款汇总",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_north_contract"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "mapping_id": "map:north_archive_rate",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "term_id": "term:metric:north_archive_rate",
+      "source_type": "sql_table",
+      "physical_ref": "dw_north.dws_contract.archive_flag",
+      "aggregation_expr": "AVG(archive_flag)::numeric(6,4)",
+      "grain": "daily",
+      "priority": 20,
+      "track": "authoritative",
+      "title": "北辰：归档率",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_north_contract"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    }
+  ],
+  "constraints": [
+    {
+      "constraint_id": "rule:valid_contract_filter_v1",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:contract_amount",
+        "term:concept:contract_caliber"
+      ],
+      "constraint_type": "metric_caliber",
+      "natural_language_rule": "合同额统计已签约合同的金额，含集团内部结算合同。",
+      "executable_predicate": "contract_status = 'SIGNED'",
+      "severity": "HARD_INVARIANT",
+      "priority": 100,
+      "track": "authoritative",
+      "title": "有效合同过滤（旧口径）",
+      "description": "2026-04-01 之前的权威口径。",
+      "evidence_ids": [
+        "evid:probe_contract_status_202512"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": "2026-04-01T00:00:00+00:00",
+      "created_at": "2025-06-01T00:00:00+00:00",
+      "expired_at": "2026-06-15T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:valid_contract_filter_v2",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:contract_amount",
+        "term:concept:contract_caliber"
+      ],
+      "constraint_type": "metric_caliber",
+      "natural_language_rule": "对外披露的合同额必须为已签约且剔除集团内部结算的合同金额。",
+      "executable_predicate": "contract_status = 'SIGNED' AND is_internal_transfer = 0",
+      "severity": "HARD_INVARIANT",
+      "priority": 100,
+      "track": "authoritative",
+      "title": "有效合同过滤",
+      "description": "2026-04-01 起生效，系统于 2026-06-15 才记录该修订。",
+      "evidence_ids": [
+        "evid:probe_contract_status_202612",
+        "evid:doc_caliber_2026"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-04-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-06-15T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:adaptive_contract_hint",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:contract_amount"
+      ],
+      "constraint_type": "metric_caliber",
+      "natural_language_rule": "自适应建议：合同额可包含框架协议金额。",
+      "executable_predicate": "contract_status IN ('SIGNED','FRAMEWORK')",
+      "severity": "SOFT_GUIDANCE",
+      "priority": 400,
+      "track": "adaptive",
+      "title": "自适应口径建议（冲突样本）",
+      "description": "与同类型权威口径冲突，读取时按权威优先抑制。",
+      "evidence_ids": [
+        "evid:traj_signed_amount_hint"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-09-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-09-12T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:completion_rate_formula",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:contract_completion_rate"
+      ],
+      "constraint_type": "metric_caliber",
+      "natural_language_rule": "合同完成率 = 合同额 / 目标合同额，目标为 0 时返回空值。",
+      "executable_predicate": "contract_amt_cny / NULLIF(target_amt_cny, 0)",
+      "severity": "HARD_INVARIANT",
+      "priority": 100,
+      "track": "authoritative",
+      "title": "完成率公式",
+      "description": null,
+      "evidence_ids": [
+        "evid:doc_caliber_2026"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:fiscal_period_grain",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:concept:fiscal_period",
+        "term:metric:contract_amount"
+      ],
+      "constraint_type": "time_grain",
+      "natural_language_rule": "经营 360 的对外读数按自然月聚合，日内数据不外发。",
+      "executable_predicate": "date_trunc('month', signed_date)",
+      "severity": "SOFT_GUIDANCE",
+      "priority": 200,
+      "track": "authoritative",
+      "title": "期次粒度",
+      "description": null,
+      "evidence_ids": [],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:contract_org_scope",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:object:contract",
+        "term:concept:business_region"
+      ],
+      "constraint_type": "org_scope",
+      "natural_language_rule": "合同与区域数据按销售区域授权，跨区汇总需区域负责人同意。",
+      "executable_predicate": "region_code IN (:allowed_regions)",
+      "severity": "HARD_INVARIANT",
+      "priority": 120,
+      "track": "authoritative",
+      "title": "区域授权边界",
+      "description": null,
+      "evidence_ids": [
+        "evid:doc_org_policy_2026"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-01-20T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:cost_permission_boundary",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:headcount_cost"
+      ],
+      "constraint_type": "permission_boundary",
+      "natural_language_rule": "人力成本明细仅 hr_cost_reader 角色可读，其余身份按不存在处理。",
+      "executable_predicate": null,
+      "severity": "HARD_INVARIANT",
+      "priority": 50,
+      "track": "authoritative",
+      "title": "薪酬数据权限边界",
+      "description": null,
+      "evidence_ids": [
+        "evid:doc_hr_policy"
+      ],
+      "acl_tags": [
+        "hr_cost_reader"
+      ],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:headcount_snapshot_grain",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:headcount"
+      ],
+      "constraint_type": "time_grain",
+      "natural_language_rule": "在职人数取期未快照，不做期内累加。",
+      "executable_predicate": "snapshot_date = date_trunc('month', biz_date) + interval '1 month' - interval '1 day'",
+      "severity": "HARD_INVARIANT",
+      "priority": 100,
+      "track": "authoritative",
+      "title": "人数快照粒度",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_headcount_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:campaign_soft_filter",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:campaign_spend"
+      ],
+      "constraint_type": "filter_predicate",
+      "natural_language_rule": "营销投入按已核销活动过滤。",
+      "executable_predicate": "campaign_status = 'CLOSED'",
+      "severity": "SOFT_GUIDANCE",
+      "priority": 300,
+      "track": "adaptive",
+      "title": "自适应：活动核销提示",
+      "description": "无同类型权威约束，安全并集返回。",
+      "evidence_ids": [
+        "evid:probe_campaign_202612"
+      ],
+      "acl_tags": [],
+      "valid_from": "2026-05-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-05-11T00:00:00+00:00"
+    },
+    {
+      "constraint_id": "rule:north_contract_filter",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "target_ids": [
+        "term:metric:contract_amount"
+      ],
+      "constraint_type": "metric_caliber",
+      "natural_language_rule": "北辰口径：合同额为已签署且已归档的合同金额。",
+      "executable_predicate": "contract_status = 'SIGNED' AND archive_flag = 1",
+      "severity": "HARD_INVARIANT",
+      "priority": 100,
+      "track": "authoritative",
+      "title": "北辰：有效合同过滤",
+      "description": null,
+      "evidence_ids": [
+        "evid:probe_north_contract"
+      ],
+      "acl_tags": [],
+      "valid_from": "2025-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    }
+  ],
+  "evidences": [
+    {
+      "evidence_id": "evid:probe_contract_status_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "rule:valid_contract_filter_v2",
+        "map:dws_contract_amount_v2"
+      ],
+      "source_uri": "dw_fin.dws_contract_summary",
+      "probe_query": "SELECT DISTINCT contract_status, is_internal_transfer FROM dw_fin.dws_contract_summary LIMIT 20",
+      "observed_sample": {
+        "contract_status": [
+          "SIGNED",
+          "DRAFT",
+          "VOID"
+        ],
+        "internal_rows": 17,
+        "nonnull_rate": 0.998
+      },
+      "verified_at": "2026-12-01T02:00:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：合同状态枚举分布",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-06-15T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-06-15T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_contract_status_202512",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "rule:valid_contract_filter_v1",
+        "map:dws_contract_amount_v1"
+      ],
+      "source_uri": "dw_fin.dws_contract_summary",
+      "probe_query": "SELECT DISTINCT contract_status FROM dw_fin.dws_contract_summary LIMIT 20",
+      "observed_sample": {
+        "contract_status": [
+          "SIGNED",
+          "DRAFT"
+        ]
+      },
+      "verified_at": "2025-12-01T02:00:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：旧口径状态枚举",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": "2026-06-15T00:00:00+00:00",
+      "created_at": "2025-06-01T00:00:00+00:00",
+      "expired_at": "2026-06-15T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:doc_caliber_2026",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "authoritative_doc",
+      "target_ids": [
+        "rule:valid_contract_filter_v2",
+        "rule:completion_rate_formula"
+      ],
+      "source_uri": "kb://operation/caliber-2026-signing",
+      "probe_query": null,
+      "observed_sample": {
+        "excerpt": "《2026 经营指标口径说明》第 3.2 节：合同额剔除内部结算合同。"
+      },
+      "verified_at": "2026-06-20T00:00:00+00:00",
+      "ttl_days": 365,
+      "verifier": "data_owner",
+      "title": "权威文档：2026 口径说明",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-04-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-06-20T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:metric_api_contract_amount",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "metric_api_probe",
+      "target_ids": [
+        "map:metric_api_contract_amount"
+      ],
+      "source_uri": "metric-platform://operation/contract_amount",
+      "probe_query": "GET /metrics/contract_amount?grain=monthly&limit=20",
+      "observed_sample": {
+        "sample_periods": [
+          "2026-10",
+          "2026-11"
+        ],
+        "unit": "万元"
+      },
+      "verified_at": "2026-11-30T00:00:00+00:00",
+      "ttl_days": 14,
+      "verifier": "probe_engine",
+      "title": "探针：指标平台合同额",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:traj_signed_amount_hint",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "verified_trajectory",
+      "target_ids": [
+        "rule:adaptive_contract_hint",
+        "map:dwd_contract_detail_adaptive"
+      ],
+      "source_uri": "trace://0f4a9c2e7b6d5138a2c4b1d0e5f60718",
+      "probe_query": null,
+      "observed_sample": {
+        "question_id": "q_east_2026_signed",
+        "hits": 3,
+        "note": "三次独立运行均以「签约额」命中合同额。"
+      },
+      "verified_at": "2026-09-12T00:00:00+00:00",
+      "ttl_days": 90,
+      "verifier": "ontology_evolver",
+      "title": "轨迹证据：签约额别名",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-09-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-09-12T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_new_contract_202608",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:sql_new_contract_amount"
+      ],
+      "source_uri": "dw_fin.dws_contract_summary",
+      "probe_query": "SELECT is_renewal, count(*) FROM dw_fin.dws_contract_summary GROUP BY 1 LIMIT 20",
+      "observed_sample": {
+        "is_renewal": [
+          0,
+          1
+        ]
+      },
+      "verified_at": "2026-08-25T00:00:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：续签标记分布",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-08-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-08-20T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_collection_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:sql_collection_amount"
+      ],
+      "source_uri": "dw_fin.dws_collection_summary",
+      "probe_query": "SELECT count(*) FILTER (WHERE received_amt_cny IS NULL) FROM dw_fin.dws_collection_summary LIMIT 20",
+      "observed_sample": {
+        "null_amounts": 4,
+        "rows": 20000
+      },
+      "verified_at": "2026-12-01T02:10:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：回款非空率",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_active_customer_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:sql_active_customer"
+      ],
+      "source_uri": "dw_cdm.dwd_customer_contract",
+      "probe_query": "SELECT count(DISTINCT customer_id) FROM dw_cdm.dwd_customer_contract WHERE contract_status='SIGNED' LIMIT 20",
+      "observed_sample": {
+        "distinct_customers": 412
+      },
+      "verified_at": "2026-12-01T02:20:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：有效客户数",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:doc_gross_margin",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "authoritative_doc",
+      "target_ids": [
+        "map:api_gross_margin"
+      ],
+      "source_uri": "kb://finance/gross-margin-policy",
+      "probe_query": null,
+      "observed_sample": {
+        "excerpt": "毛利率仅财务口径负责人可见。"
+      },
+      "verified_at": "2026-01-10T00:00:00+00:00",
+      "ttl_days": 365,
+      "verifier": "finance_owner",
+      "title": "财务政策：毛利可见性",
+      "description": null,
+      "acl_tags": [
+        "finance_reader"
+      ],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:traj_ltv_probe",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "verified_trajectory",
+      "target_ids": [
+        "map:sql_ltv_adaptive"
+      ],
+      "source_uri": "trace://1a2b3c4d5e6f708192a3b4c5d6e7f809",
+      "probe_query": null,
+      "observed_sample": {
+        "note": "候选概念，尚未通过 L2 审核。"
+      },
+      "verified_at": "2026-07-28T00:00:00+00:00",
+      "ttl_days": 90,
+      "verifier": "ontology_evolver",
+      "title": "轨迹证据：LTV 候选",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-07-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-07-28T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:doc_org_policy_2026",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "authoritative_doc",
+      "target_ids": [
+        "rule:contract_org_scope"
+      ],
+      "source_uri": "kb://operation/region-scope-policy",
+      "probe_query": null,
+      "observed_sample": {
+        "excerpt": "跨区汇总需区域负责人书面确认。"
+      },
+      "verified_at": "2026-01-20T00:00:00+00:00",
+      "ttl_days": 365,
+      "verifier": "sales_ops",
+      "title": "治理文档：区域授权边界",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-01-20T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_headcount_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "hr_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:hr_headcount",
+        "rule:headcount_snapshot_grain"
+      ],
+      "source_uri": "dw_hr.dws_headcount_snapshot",
+      "probe_query": "SELECT snapshot_date, sum(headcount) FROM dw_hr.dws_headcount_snapshot GROUP BY 1 LIMIT 20",
+      "observed_sample": {
+        "latest": "2026-11-30",
+        "headcount": 3182
+      },
+      "verified_at": "2026-12-01T03:00:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：人数快照",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_headcount_cost_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "hr_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:hr_headcount_cost",
+        "rule:cost_permission_boundary"
+      ],
+      "source_uri": "dw_hr.dwd_payroll_cost",
+      "probe_query": "SELECT sum(cost_cny)/10000 FROM dw_hr.dwd_payroll_cost WHERE pay_month = '2026-11' LIMIT 20",
+      "observed_sample": {
+        "cost_wan": 4210.5
+      },
+      "verified_at": "2026-12-01T03:10:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：人力成本",
+      "description": null,
+      "acl_tags": [
+        "hr_cost_reader"
+      ],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:doc_hr_policy",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "hr_360",
+      "evidence_type": "authoritative_doc",
+      "target_ids": [
+        "rule:cost_permission_boundary"
+      ],
+      "source_uri": "kb://hr/salary-data-policy",
+      "probe_query": null,
+      "observed_sample": {
+        "excerpt": "薪酬明细仅限授权角色，越权请求按不存在处理。"
+      },
+      "verified_at": "2025-06-01T00:00:00+00:00",
+      "ttl_days": 365,
+      "verifier": "hr_owner",
+      "title": "治理文档：薪酬数据边界",
+      "description": null,
+      "acl_tags": [
+        "hr_cost_reader"
+      ],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_fte_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "hr_360",
+      "evidence_type": "metric_api_probe",
+      "target_ids": [
+        "map:hr_fte_investment"
+      ],
+      "source_uri": "hr-api://project/fte-investment",
+      "probe_query": "GET /projects/fte?period=2026-11&limit=20",
+      "observed_sample": {
+        "projects": 18
+      },
+      "verified_at": "2026-12-01T03:20:00+00:00",
+      "ttl_days": 14,
+      "verifier": "probe_engine",
+      "title": "探针：FTE 投入",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2026-02-10T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2026-02-10T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_campaign_202612",
+      "tenant_id": "T_ACME",
+      "ontology_ver": "O_demo",
+      "business_domain": "marketing_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:mkt_campaign_spend",
+        "rule:campaign_soft_filter"
+      ],
+      "source_uri": "dw_mkt.dws_campaign_cost",
+      "probe_query": "SELECT campaign_status, count(*) FROM dw_mkt.dws_campaign_cost GROUP BY 1 LIMIT 20",
+      "observed_sample": {
+        "campaign_status": [
+          "CLOSED",
+          "RUNNING"
+        ]
+      },
+      "verified_at": "2026-12-01T03:30:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "探针：营销投入状态",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    },
+    {
+      "evidence_id": "evid:probe_north_contract",
+      "tenant_id": "T_NORTH",
+      "ontology_ver": "O_demo",
+      "business_domain": "operation_360",
+      "evidence_type": "sql_probe",
+      "target_ids": [
+        "map:north_contract_amount",
+        "rule:north_contract_filter"
+      ],
+      "source_uri": "dw_north.dws_contract",
+      "probe_query": "SELECT DISTINCT archive_flag FROM dw_north.dws_contract LIMIT 20",
+      "observed_sample": {
+        "archive_flag": [
+          0,
+          1
+        ]
+      },
+      "verified_at": "2026-12-01T04:00:00+00:00",
+      "ttl_days": 30,
+      "verifier": "probe_engine",
+      "title": "北辰探针：归档标记",
+      "description": null,
+      "acl_tags": [],
+      "valid_from": "2025-06-01T00:00:00+00:00",
+      "valid_to": null,
+      "created_at": "2025-06-01T00:00:00+00:00"
+    }
+  ],
+  "guard": {
+    "note": "完整性/防护回归样本：由 ontology-verify 在数据库侧真实重放，期望全部被拒绝（sqlstate 见 expected）。",
+    "cases": [
+      {
+        "key": "duplicate_term",
+        "expected_sqlstate": "23P01",
+        "expect": "EXCLUDE 阻断同一 term_id + 版本 + 轨道上的重叠有效区间（完全重复）",
+        "table": "ontology.term",
+        "row": {
+          "term_id": "term:metric:contract_amount",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "name": "合同额（重复样本）",
+          "aliases": [
+            "重复别名"
+          ],
+          "entity_kind": "business_metric",
+          "business_domain": "operation_360",
+          "description": "重复注入样本，必须被排他约束拒绝。",
+          "track": "authoritative",
+          "governance_tier": "L3_AUTHORITATIVE",
+          "owner_role": "data_owner",
+          "acl_tags": [],
+          "valid_from": "2025-01-01T00:00:00+00:00",
+          "valid_to": null,
+          "created_at": "2026-12-01T00:00:00+00:00"
+        }
+      },
+      {
+        "key": "overlapping_interval",
+        "expected_sqlstate": "23P01",
+        "expect": "闭开区间部分重叠同样被拒绝",
+        "table": "ontology.term",
+        "row": {
+          "term_id": "term:metric:contract_amount",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "name": "合同额（重叠样本）",
+          "aliases": [],
+          "entity_kind": "business_metric",
+          "business_domain": "operation_360",
+          "description": "部分重叠的时间区间样本。",
+          "track": "authoritative",
+          "governance_tier": "L3_AUTHORITATIVE",
+          "owner_role": "data_owner",
+          "acl_tags": [],
+          "valid_from": "2026-01-01T00:00:00+00:00",
+          "valid_to": "2027-01-01T00:00:00+00:00",
+          "created_at": "2026-12-01T00:00:00+00:00"
+        }
+      },
+      {
+        "key": "closed_interval_boundary",
+        "expected_sqlstate": null,
+        "expect": "控制组：首尾相接 [a,b) 与 [b,c) 不重叠，允许写入后立刻回滚",
+        "table": "ontology.term",
+        "rollback": true,
+        "row": {
+          "term_id": "term:metric:contract_amount",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "name": "合同额（相邻区间控制组）",
+          "aliases": [],
+          "entity_kind": "business_metric",
+          "business_domain": "operation_360",
+          "description": "闭开区间边界控制组。",
+          "track": "authoritative",
+          "governance_tier": "L3_AUTHORITATIVE",
+          "owner_role": "data_owner",
+          "acl_tags": [],
+          "valid_from": "2026-04-01T00:00:00+00:00",
+          "valid_to": "2026-05-01T00:00:00+00:00",
+          "created_at": "2026-12-01T00:00:00+00:00"
+        }
+      },
+      {
+        "key": "unknown_entity_kind",
+        "expected_sqlstate": "23514",
+        "expect": "六类对象的类型枚举由 CHECK 把关",
+        "table": "ontology.term",
+        "row": {
+          "term_id": "term:guard:bad_kind",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "name": "非法类型样本",
+          "aliases": [],
+          "entity_kind": "business_process",
+          "business_domain": "operation_360",
+          "description": "entity_kind 不在四类之内。",
+          "track": "authoritative",
+          "governance_tier": "L2_CONTROLLED",
+          "owner_role": "data_owner",
+          "acl_tags": [],
+          "valid_from": "2026-01-01T00:00:00+00:00",
+          "valid_to": null,
+          "created_at": "2026-12-01T00:00:00+00:00"
+        }
+      },
+      {
+        "key": "untracked_track",
+        "expected_sqlstate": "23514",
+        "expect": "权威/自适应双轨取值受 CHECK 约束",
+        "table": "ontology.term",
+        "row": {
+          "term_id": "term:guard:bad_track",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "name": "非法轨道样本",
+          "aliases": [],
+          "entity_kind": "domain_concept",
+          "business_domain": "operation_360",
+          "description": "track 取值非法。",
+          "track": "shadow",
+          "governance_tier": "L1_ADAPTIVE",
+          "owner_role": "ontology_evolver",
+          "acl_tags": [],
+          "valid_from": "2026-01-01T00:00:00+00:00",
+          "valid_to": null,
+          "created_at": "2026-12-01T00:00:00+00:00"
+        }
+      },
+      {
+        "key": "dangling_relation_endpoint",
+        "expected_sqlstate": "23503",
+        "expect": "边端点必须指向已登记概念（外键）",
+        "table": "ontology.relation",
+        "row": {
+          "relation_id": "rel:guard:dangling",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "source_id": "term:metric:contract_amount",
+          "target_id": "term:nowhere:ghost",
+          "relation_type": "association",
+          "label": "悬空端点样本",
+          "track": "authoritative",
+          "acl_tags": [],
+          "valid_from": "2026-01-01T00:00:00+00:00",
+          "valid_to": null,
+          "created_at": "2026-12-01T00:00:00+00:00"
+        }
+      },
+      {
+        "key": "cross_tenant_edge",
+        "expected_sqlstate": "23503",
+        "expect": "跨租户建链被复合外键拒绝（端点须属于同一租户+版本）",
+        "table": "ontology.relation",
+        "row": {
+          "relation_id": "rel:guard:cross_tenant",
+          "tenant_id": "T_ACME",
+          "ontology_ver": "O_demo",
+          "source_id": "term:metric:contract_amount",
+          "target_id": "term:metric:north_archive_rate",
+          "relation_type": "association",
+          "label": "跨租户链接样本",
+          "track": "authoritative",
+          "acl_tags": [],
+          "valid_from": "2026-01-01T00:00:00+00:00",
+          "valid_to": null,
+          "created_at": "2026-12-01T00:00:00+00:00"
+        },
+        "note": "目标概念仅在 T_NORTH 登记；relation 行声明 T_ACME，复合外键 (tenant_id, ontology_ver, term_id) 因此拒绝建链。"
+      },
+      {
+        "key": "metric_without_mapping",
+        "expected_sqlstate": "loader",
+        "expect": "business_metric 缺少有效 Mapping/Evidence 绑定时装载即失败（种子级不变量）"
+      }
+    ]
+  }
+}

@@ -13,6 +13,9 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parents[1]
 DEFAULT_MIGRATION_DIR = PROJECT_ROOT / "docker" / "migrations"
 DEFAULT_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "demo-v1.json"
+# 迭代 3 的本体资产版本。它与 demo-v1 的工作台锚点并行：本体读取只认这个版本的文件与
+# ``ontology.release`` 的 current 行，请求参数里没有"版本"这个字段可填。
+ONTOLOGY_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "ontology-v1.json"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
@@ -32,6 +35,9 @@ DEMO_TOKEN_IAT = 1796947200  # 2026-12-11T00:00:00Z，固定值使文档里的�
 DEMO_TOKEN_TTL_DAYS = 180
 DEMO_APP_DATABASE_URL = "postgresql://demo_app:demo_app@db:5432/ontology_demo"
 DEMO_EVOLUTION_DATABASE_URL = "postgresql://demo_evolution:demo_evolution@db:5432/ontology_demo"
+# 迭代 3：本体只读身份。api 与 mcp 两个容器只能拿到这条串，工作台身份 demo_app 对
+# ontology schema 没有使用权，因此页面侧不可能绕过网关直连本体表。
+DEMO_ONTOLOGY_DATABASE_URL = "postgresql://demo_ontology:demo_ontology@db:5432/ontology_demo"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -60,6 +66,8 @@ class Settings:
     demo_token_ttl_days: int = DEMO_TOKEN_TTL_DAYS
     app_database_url: str = DEMO_APP_DATABASE_URL
     evolution_database_url: str = DEMO_EVOLUTION_DATABASE_URL
+    ontology_database_url: str = ""
+    ontology_seed_file: Path = ONTOLOGY_SEED_FILE
     snapshot_id: str = EVAL_SNAPSHOT_ID
     demo_clock: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
@@ -94,6 +102,9 @@ class Settings:
                 "ONTOLOGY_EVOLUTION_DATABASE_URL",
                 DEMO_EVOLUTION_DATABASE_URL,
             ),
+            # 本体读取默认走 PostgreSQL 只读身份；留空时退回内存种子适配器（单测与离线复核用）。
+            ontology_database_url=_env("ONTOLOGY_ONTOLOGY_DATABASE_URL"),
+            ontology_seed_file=Path(_env("ONTOLOGY_SEED_FILE", str(ONTOLOGY_SEED_FILE))),
             snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),
             demo_clock=_env("ONTOLOGY_DEMO_CLOCK"),
         )

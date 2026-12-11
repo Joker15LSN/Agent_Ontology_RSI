@@ -10,7 +10,7 @@
 docker compose up --build -d --wait
 ```
 
-工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。迭代 2 另有一次性 `eval-bootstrap`（以超级用户物化冻结快照与题库）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立评测容器，不对外提供端口）；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台仍照常启动。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
+工作台地址为 [http://127.0.0.1:8080](http://127.0.0.1:8080)。`db` 首次启动时初始化 PostgreSQL 扩展和 Demo 角色，一次性任务 `migrate` 应用 `docker/migrations/*.sql` 并加载幂等种子 `docker/seed/demo-v1.json`，`api` 等待该任务成功后才启动。迭代 2 另有一次性 `eval-bootstrap`（以超级用户物化冻结快照与题库）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立评测容器，不对外提供端口）；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台仍照常启动。迭代 3 增加常驻 `mcp`（FastMCP Streamable HTTP 网关，唯一与 `api` 并列持有本体只读连接串的容器，仅按 `DEMO_MCP_PORT` 发布到本机回环）与 `migrate` 内的本体种子装载步骤。数据卷随 Compose 项目隔离，`docker compose down` 停止并移除服务容器但保留数据卷。
 
 启用观测 profile（Collector + Tempo + Langfuse v3 自托管栈）：
 
@@ -88,6 +88,59 @@ docker compose -p $P run -T --rm --no-deps api .venv/bin/ontology-rsi eval-repor
 
 `ontology-rsi verify-eval` 在 `ONTOLOGY_STORE=memory` 下跑同一条判分链，不接数据库：期望 `passed: true`、`rebuilt_truths: 674`、`rebuild_errors: []`、`annotations_missing: []`、`truth_preview_stored: false`、八个维度齐备。
 
+## 本体读取入口（迭代 3）
+
+本体是独立的一条只读面：`ontology` schema + `demo_ontology` 只读身份 + RLS，只有 `api`（工作台同源）与 `mcp`（FastMCP 网关）两个容器持有这条连接串，`demo_app` 对 ontology schema 连 USAGE 都没有，页面无法绕过网关直读。三个读取入口与三个 MCP 工具走**同一个读取接口**（`ontology/reader.py`），租户、业务域授权、本体版本与双时态切片全部由服务端从 Bearer 凭据解析——请求体和查询串不承载可改变身份或租户的字段（`ResolveRequest` 以 `extra="forbid"` 拒收多余键）。
+
+角色与凭据仍由 `eval-credentials` 现场签发，迭代 3 新增两个本体角色：`domain_analyst`（跨域分析师：经营＋员工 360，带成本读取标签）与 `tenant_b_operator`（北辰集团操作员：另一租户的经营 360）。`evaluator`／`security_reviewer`／`evolution` 没有本体读取授权（`403`）。
+
+```bash
+docker compose -p ontology-d03-backend exec -T api .venv/bin/ontology-rsi eval-credentials   # 六角色 token
+```
+
+同源 HTTP（经 Nginx，`DEMO_PORT=18372` 时基址为 `http://127.0.0.1:18372`）：
+
+```bash
+curl -s "http://127.0.0.1:18372/api/ontology/manifest" -H "Authorization: Bearer $TOK"
+curl -s "http://127.0.0.1:18372/api/ontology/browse?q=%E7%AD%BE%E7%BA%A6%E9%87%91%E9%A2%9D&limit=3" -H "Authorization: Bearer $TOK"
+curl -s -X POST http://127.0.0.1:18372/api/ontology/resolve -H "Authorization: Bearer $TOK" \
+  -H 'content-type: application/json' -d '{"concept_ids":["term:metric:contract_completion_rate"],"depth":2,"include_evidence":true}'
+```
+
+三接口都返回 `{"version":"O_demo","slice":{"as_of":...,"known_at":...}}` 加各自字段；`as_of`（业务生效）与 `known_at`（系统记录）是仅有的时态入参，缺省取受信 Demo 时钟。状态码：无/坏凭据 `401`、角色无授权 `403`、未知或不可读目标 `404`（租户 B 读不到 A 的概念与租户 A 一样是 `404`）、过滤参数无效 `422`。响应头 `X-Demo-Ontology-Tokens`／`-Ceiling`／`-Estimator` 随体给出 token 计量。
+
+MCP 网关是同一接口的第二个**传输面**（独立容器，发布端口 `DEMO_MCP_PORT`，默认 `18382`），FastMCP Streamable HTTP、无状态 JSON 响应，工具为 `get_ontology_manifest`／`browse_semantics`／`resolve_semantics`；Bearer 凭据缺失时请求在 ASGI 闸门处直接 `401`，触不到任何工具：
+
+```bash
+curl -s -X POST http://127.0.0.1:18382/mcp -H "Authorization: Bearer $TOK" \
+  -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browse_semantics","arguments":{"q":"签约金额","limit":5}}}'
+```
+
+双时态样例切片（对 `term:metric:contract_completion_rate` 做 `depth=1` resolve，`ontology-rsi ontology-slices` 一条命令复现，`passed` 以退出码为准）：
+
+| 切片 | as_of／known_at | 预期可见口径规则 | Mapping | 权威/自适应冲突 |
+| --- | --- | --- | --- | --- |
+| A 纯权威 | 均 `2026-01-15T00:00:00+00:00` | 含旧口径「有效合同过滤（旧口径）」，无新口径 | v1 组 | 0 |
+| B 当前（含受治理自适应） | 均 `2026-12-01T00:00:00+00:00` | 新口径「有效合同过滤」替换旧口径，自适应别名安全并集 | v2 组 | 2（权威覆盖，Telemetry 记 `conflicts`） |
+| C 知识滞后 | as_of `2026-12-01`／known_at `2026-05-01` | B 的新口径「有效合同过滤」此时尚未入库（`C_hidden_rules`），口径与 Mapping 集合是 B 的真子集 | 3 条 | 0 |
+
+差异要点：B 相对 A「+有效合同过滤／−旧口径、Mapping v1→v2、冲突计数 0→2」；C 相对 B 只**少知道**新口径（系统时间窗把 v2 资产挡在 `created_at` 之后），不会知道得不同。三个切片同参重放逐字节一致（`all_slices_repeatable`）。
+
+验证与度量入口（都在 `api` 容器内以真实身份执行；守卫用例需要迁移身份，读侧断言用 `demo_ontology`）：
+
+```bash
+P=ontology-d03-backend
+docker compose -p $P exec -T -e DATABASE_URL=postgresql://postgres:demo_bootstrap@db:5432/ontology_demo api \
+  .venv/bin/ontology-rsi ontology-verify    # schema 事实/守卫/角色隔离/RLS/连接池/token/双适配器一致性，7 节全 passed
+docker compose -p $P exec -T api .venv/bin/ontology-rsi ontology-slices    # 上表切片与预期差异
+docker compose -p $P exec -T api .venv/bin/ontology-rsi ontology-bench --samples 60 --concurrency 6 \
+  --http-base http://api:8000 --mcp-base http://mcp:8100                   # 版本与切片固定：冷暖缓存、并发 6、HTTP 与 MCP P99
+docker compose -p $P exec -T api .venv/bin/ontology-rsi ontology-bootstrap # 幂等重放本体种子（migrate 已自动执行一次）
+```
+
+`ontology-verify` 记录的事实包括：扩展版本（pgvector `0.8.7`、btree_gist `1.7`、pg_trgm `1.6`，PostgreSQL 17.11）、六条 42501 权限探针、RLS 未设身份读到 0 行、连接池三次借用（租户 A→B→A）复用同一后端进程且归还后无残留身份、`demo-tokens-v1` 估计器下的预算读数。Token 口径：`demo-tokens-v1` 是确定性离线估计器（逐 CJK 字符、逐 ASCII 词、逐标点各计 1，对序列化 JSON 计数），运行路径不依赖词表下载；对照 tiktoken `cl100k_base` 在同一样例体上实测（切片 B：manifest 749／524、browse 988／706、resolve 2904／2292），估计器始终高于真实计数，作为文档化上界使用。性能验收 `<150 ms` 在版本 `O_demo`、切片 B、并发 6、每读 60 样本、冷暖分记的口径下记录，MCP 侧另含 20 次真实工具往返。
+
 ## 验证基线
 
 ```bash
@@ -119,6 +172,8 @@ ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18071 docker compose -p ontology-d01-backend
 ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18081 docker compose -p ontology-t01 --profile observability up --build -d --wait
 ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18172 DEMO_LANGFUSE_PORT=18272 \
   docker compose -p ontology-d02-backend --profile observability up --build -d --wait
+DEMO_PORT=18372 DEMO_LANGFUSE_PORT=18472 DEMO_MCP_PORT=18382 \
+  docker compose -p ontology-d03-backend up --build -d --wait
 ```
 
 ## 仓库入口
@@ -130,7 +185,8 @@ ONTOLOGY_OBSERVABILITY=on DEMO_PORT=18172 DEMO_LANGFUSE_PORT=18272 \
 | [docs/roadmap.md](docs/roadmap.md) | 需求映射、AgentScope 正式版策略、Demo 资产、容器与迭代验收 |
 | [docs/architecture.md](docs/architecture.md) | 执行面、进化面、前端和数据库接口，含运行接口的事件次序与失败行为 |
 | [compose.yaml](compose.yaml) | 工作台、API、数据库、迁移任务与观测 profile |
-| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表 |
+| [docker/migrations](docker/migrations) | 版本化 SQL 迁移与分区轨迹表（迭代 3 起含 `0005_iteration3_ontology.sql`） |
 | [docker/seed/demo-v1.json](docker/seed/demo-v1.json) | `demo-v1` 题库、发布包与只读业务快照 |
+| [docker/seed/ontology-v1.json](docker/seed/ontology-v1.json) | `onto-v1` 本体资产：双时态概念、映射、规则、证据、守卫样本与确定性扩展 |
 
 Python 契约与运行入口在 `src/agent_ontology_rsi/`，React 工作台位于 `web/`，数据库与观测配置位于 `docker/`。

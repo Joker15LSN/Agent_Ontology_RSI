@@ -32,6 +32,9 @@ OPERATOR = "operator"
 EVALUATOR = "evaluator"
 SECURITY_REVIEWER = "security_reviewer"
 EVOLUTION = "evolution"
+# 迭代 3 为本体读取新增的两个角色：跨域授权与另一租户，各自只为验证一条边界而存在。
+DOMAIN_ANALYST = "domain_analyst"
+TENANT_B_OPERATOR = "tenant_b_operator"
 
 # subject / role / 页面展示名。角色划分对应规格 §5.4 的评测集访问边界。
 DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
@@ -39,6 +42,8 @@ DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
     EVALUATOR: ("demo-evaluator", "评测发起人（Demo）"),
     SECURITY_REVIEWER: ("demo-security-reviewer", "安全回归负责人（Demo）"),
     EVOLUTION: ("demo-evolution-svc", "进化服务（Demo）"),
+    DOMAIN_ANALYST: ("demo-domain-analyst", "跨域分析师（Demo）"),
+    TENANT_B_OPERATOR: ("demo-tenant-b-operator", "北辰集团操作员（Demo）"),
 }
 
 

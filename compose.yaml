@@ -4,6 +4,9 @@ x-db-url: &migrate-db-url postgresql://postgres:demo_bootstrap@db:5432/ontology_
 x-api-db-url: &api-db-url postgresql://demo_app:demo_app@db:5432/ontology_demo
 # 评测 Worker 专用身份：只有它能读 snapshot／evaluation 两个 schema，也是唯一能推进运行状态的连接串。
 x-eval-db-url: &eval-db-url postgresql://demo_evaluator:demo_evaluator@db:5432/ontology_demo
+# 迭代 3：本体只读身份。只有 api 与 mcp 两个容器持有这条串；工作台身份 demo_app 对
+# ontology schema 没有使用权，因此页面不可能绕过网关直连本体表。
+x-ontology-db-url: &ontology-db-url postgresql://demo_ontology:demo_ontology@db:5432/ontology_demo
 # 候选镜像名带 Compose 项目名：并行任务各自构建，不再相互覆盖；api 与 migrate 共用同一值。
 x-api-image: &api-image ontology-rsi-api:${COMPOSE_PROJECT_NAME:-demo}
 # Langfuse v3 自托管栈的公共环境：数据库 / ClickHouse / Redis / S3 与 OTLP 事件落盘桶。
@@ -98,6 +101,7 @@ services:
     environment:
       DATABASE_URL: *api-db-url
       ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
       ONTOLOGY_STORE: postgres
       # 演示时钟注入真实读路径（滚动批次解析与进化侧冻结门控），与 eval-worker 同源。
       ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
@@ -121,6 +125,39 @@ services:
       interval: 3s
       timeout: 4s
       retries: 15
+
+  # 迭代 3：FastMCP 网关。与 api 共用同一个读取接口与同一套 Demo 凭据，
+  # 但它是独立容器、独立身份（只有本体 SELECT），浏览器不直连它。
+  mcp:
+    build: .
+    image: *api-image
+    command:
+      - ".venv/bin/uvicorn"
+      - "--factory"
+      - "agent_ontology_rsi.ontology.mcp:create_app"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8100"
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
+    ports:
+      - "127.0.0.1:${DEMO_MCP_PORT:-18382}:8100"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      # 无凭证访问 /mcp 必须回 401：这既确认端口活着，也确认鉴权闸门在拦截未验签的请求。
+      test: ["CMD", ".venv/bin/python", "-c", "import http.client;c=http.client.HTTPConnection('127.0.0.1',8100,timeout=3);c.request('GET','/mcp');r=c.getresponse();raise SystemExit(0 if r.status==401 else 1)"]
+      interval: 3s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
 
   web:
     build:

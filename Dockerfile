@@ -10,6 +10,7 @@ RUN uv sync --locked --no-dev --extra server --no-editable --no-managed-python
 COPY tests ./tests
 ENV MIGRATION_DIR=/app/docker/migrations \
     SEED_FILE=/app/docker/seed/demo-v1.json \
+    ONTOLOGY_SEED_FILE=/app/docker/seed/ontology-v1.json \
     EXPERIENCE_DIR=/app/data/experience
 
 EXPOSE 8000

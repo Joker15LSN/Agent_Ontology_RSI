@@ -63,6 +63,26 @@ def main(argv: list[str] | None = None) -> int:
     validate = commands.add_parser("validate-trace", help="Validate and summarize a trajectory.")
     validate.add_argument("source", help="A UTF-8 JSON file or - for standard input.")
     commands.add_parser("bootstrap", help="Apply migrations and the idempotent Demo seed.")
+    commands.add_parser(
+        "ontology-bootstrap",
+        help="Load the versioned ontology asset into the ontology schema (bootstrap identity).",
+    )
+    commands.add_parser(
+        "ontology-verify",
+        help="Replay the guard cases, role isolation, RLS, pool-identity and token proofs.",
+    )
+    commands.add_parser(
+        "ontology-slices",
+        help="Print the documented temporal slices, their answers and the expected diff.",
+    )
+    bench = commands.add_parser(
+        "ontology-bench",
+        help="Fixed version and slice: latency percentiles for the reader, HTTP and MCP faces.",
+    )
+    bench.add_argument("--samples", type=int, default=60)
+    bench.add_argument("--concurrency", type=int, default=6)
+    bench.add_argument("--http-base", default="", help="api base URL, e.g. http://api:8000")
+    bench.add_argument("--mcp-base", default="", help="mcp base URL, e.g. http://mcp:8100")
     commands.add_parser("list-questions", help="List seeded Demo questions and covered events.")
     run = commands.add_parser("run-demo", help="Stream one Demo run to completion.")
     run.add_argument("question_id")
@@ -136,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval-credentials":
         return _echo(demo_credentials(Settings.from_env()))
+
+    # 本体命令只需要连接串与资产，不需要工作台存储；放在建 store 之前，
+    # 这样本体校验不会因工作台数据不可用而被连带拖垮。
+    if args.command in {"ontology-bootstrap", "ontology-verify", "ontology-slices", "ontology-bench"}:
+        return _ontology_command(args)
 
     try:
         settings = Settings.from_env()
@@ -249,7 +274,48 @@ def _bootstrap(store: Any) -> int:
     bootstrap = getattr(store, "bootstrap", None)
     if bootstrap is None:
         return _echo({"backend": "memory", "note": "in-memory seed parsed from the versioned file"})
-    return _echo(bootstrap())
+    report = dict(bootstrap())
+    # 迭代 3：本体资产随同一次 bootstrap 装载，D01/D02 的入口命令不变，只是多出一段本体计数。
+    settings = Settings.from_env()
+    if settings.ontology_seed_file.exists():
+        from .ontology import verify as ontology_verify
+
+        report["ontology"] = ontology_verify.bootstrap(settings)
+    return _echo(report)
+
+
+def _ontology_command(args: argparse.Namespace) -> int:
+    from .ontology import verify as ontology_verify
+
+    settings = Settings.from_env()
+    try:
+        if args.command == "ontology-bootstrap":
+            report = ontology_verify.bootstrap(settings)
+            passed = report["release_bundle_registered"] and report["concept_identity_mismatches"] == 0
+        elif args.command == "ontology-verify":
+            report = ontology_verify.verify(settings)
+            passed = bool(report["passed"])
+        elif args.command == "ontology-slices":
+            report = ontology_verify.slices(settings)
+            diff = report["expected_diff"]
+            passed = bool(
+                diff["all_slices_repeatable"]
+                and diff["conflicts_only_in_B"]
+                and diff["C_lags_the_new_caliber"]
+                and diff["rules_added_in_B"]
+            )
+        else:
+            report = ontology_verify.bench(
+                settings,
+                samples=args.samples,
+                concurrency=args.concurrency,
+                http_base=args.http_base,
+                mcp_base=args.mcp_base,
+            )
+            passed = bool(report["passed"])
+    except (RuntimeError, OSError, ValueError) as error:
+        return _echo({"error": str(error), "command": args.command}, exit_code=2)
+    return _echo(report, exit_code=0 if passed else 2)
 
 
 def _build_experience(store: Any, settings: Settings, limit: int) -> dict[str, Any]:
