@@ -61,6 +61,9 @@ services:
     command: [".venv/bin/ontology-rsi", "bootstrap"]
     environment:
       DATABASE_URL: *migrate-db-url
+      # 迭代 4：bootstrap 随链装载治理种子，候选门控的成对评估要经本体只读身份读候选版本。
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
     depends_on:
       db:
         condition: service_healthy

@@ -16,6 +16,9 @@ DEFAULT_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "demo-v1.json"
 # 迭代 3 的本体资产版本。它与 demo-v1 的工作台锚点并行：本体读取只认这个版本的文件与
 # ``ontology.release`` 的 current 行，请求参数里没有"版本"这个字段可填。
 ONTOLOGY_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "ontology-v1.json"
+# 迭代 4 的治理资产版本：事件/工单/题库/探针注册表全部版本化，独立于本体种子文档。
+GOVERNANCE_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "governance-v1.json"
+GOVERNANCE_ASSETS_VERSION = "gov-v1"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
@@ -38,6 +41,12 @@ DEMO_EVOLUTION_DATABASE_URL = "postgresql://demo_evolution:demo_evolution@db:543
 # 迭代 3：本体只读身份。api 与 mcp 两个容器只能拿到这条串，工作台身份 demo_app 对
 # ontology schema 没有使用权，因此页面侧不可能绕过网关直连本体表。
 DEMO_ONTOLOGY_DATABASE_URL = "postgresql://demo_ontology:demo_ontology@db:5432/ontology_demo"
+# 迭代 4：治理面三条独立身份——账本读写、候选物化（仅 O_demo_ 前缀可写）、只读探针。
+# 三者都与页面身份 demo_app、在线只读身份 demo_ontology 分离（规格"离线候选写入使用
+# 独立身份"），正常订单与指标读数通道不受影响。
+DEMO_GOVERNANCE_DATABASE_URL = "postgresql://demo_governance:demo_governance@db:5432/ontology_demo"
+DEMO_CANDIDATE_DATABASE_URL = "postgresql://demo_candidate_writer:demo_candidate_writer@db:5432/ontology_demo"
+DEMO_PROBE_DATABASE_URL = "postgresql://demo_probe:demo_probe@db:5432/ontology_demo"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -68,6 +77,10 @@ class Settings:
     evolution_database_url: str = DEMO_EVOLUTION_DATABASE_URL
     ontology_database_url: str = ""
     ontology_seed_file: Path = ONTOLOGY_SEED_FILE
+    governance_database_url: str = DEMO_GOVERNANCE_DATABASE_URL
+    candidate_database_url: str = DEMO_CANDIDATE_DATABASE_URL
+    probe_database_url: str = DEMO_PROBE_DATABASE_URL
+    governance_seed_file: Path = GOVERNANCE_SEED_FILE
     snapshot_id: str = EVAL_SNAPSHOT_ID
     demo_clock: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
@@ -105,6 +118,10 @@ class Settings:
             # 本体读取默认走 PostgreSQL 只读身份；留空时退回内存种子适配器（单测与离线复核用）。
             ontology_database_url=_env("ONTOLOGY_ONTOLOGY_DATABASE_URL"),
             ontology_seed_file=Path(_env("ONTOLOGY_SEED_FILE", str(ONTOLOGY_SEED_FILE))),
+            governance_database_url=_env("ONTOLOGY_GOVERNANCE_DATABASE_URL", DEMO_GOVERNANCE_DATABASE_URL),
+            candidate_database_url=_env("ONTOLOGY_CANDIDATE_DATABASE_URL", DEMO_CANDIDATE_DATABASE_URL),
+            probe_database_url=_env("ONTOLOGY_PROBE_DATABASE_URL", DEMO_PROBE_DATABASE_URL),
+            governance_seed_file=Path(_env("GOVERNANCE_SEED_FILE", str(GOVERNANCE_SEED_FILE))),
             snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),
             demo_clock=_env("ONTOLOGY_DEMO_CLOCK"),
         )

@@ -35,6 +35,9 @@ EVOLUTION = "evolution"
 # 迭代 3 为本体读取新增的两个角色：跨域授权与另一租户，各自只为验证一条边界而存在。
 DOMAIN_ANALYST = "domain_analyst"
 TENANT_B_OPERATOR = "tenant_b_operator"
+# 迭代 4 治理面：L1/L2 签批人与 L3 权威 Owner（Owner 绑定见 governance/grants.py）。
+GOVERNANCE_APPROVER = "governance_approver"
+AUTHORITATIVE_OWNER = "authoritative_owner"
 
 # subject / role / 页面展示名。角色划分对应规格 §5.4 的评测集访问边界。
 DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
@@ -44,6 +47,8 @@ DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
     EVOLUTION: ("demo-evolution-svc", "进化服务（Demo）"),
     DOMAIN_ANALYST: ("demo-domain-analyst", "跨域分析师（Demo）"),
     TENANT_B_OPERATOR: ("demo-tenant-b-operator", "北辰集团操作员（Demo）"),
+    GOVERNANCE_APPROVER: ("demo-governance-approver", "治理签批人（Demo）"),
+    AUTHORITATIVE_OWNER: ("demo-authoritative-owner", "权威口径 Owner（Demo）"),
 }
 
 

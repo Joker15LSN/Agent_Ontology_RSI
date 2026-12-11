@@ -1,0 +1,1278 @@
+{
+  "governance_version": "gov-v1",
+  "tenant_id": "T_ACME",
+  "base_version": "O_demo",
+  "comment": "迭代 4 治理 Demo 资产：五类工作流触发事件、12 个代表性工单（覆盖全部 11 项 Patch DSL 与四类存储层守卫）、评估 harness 的 Agent/CQ/任务/探针注册表与探针替身数据。工单的 proposals 是进化服务在每轮 PATCH_PROPOSED 提交的 DSL 提案序列；刻意置坏的首提案用于演示预算内重试与守卫拒绝。",
+  "events": [
+    {
+      "event_id": "evt:workload_coldstart_marketing",
+      "kind": "workload_cold_start",
+      "dedupe_key": "evt:workload_coldstart_marketing#2026-12-11",
+      "domain": "marketing_360",
+      "occurred_at": "2026-12-11T06:30:00+00:00",
+      "payload": {
+        "trigger": "营销域冷启动：新工作台负载高频提问「投放ROI」，本体无对应概念",
+        "hit_count": 9
+      },
+      "issue_id": "iss:evt_coldstart_marketing"
+    },
+    {
+      "event_id": "evt:trace_cluster_funnel",
+      "kind": "trace_cluster",
+      "dedupe_key": "evt:trace_cluster_funnel#2026-12-11",
+      "domain": "operation_360",
+      "occurred_at": "2026-12-11T06:40:00+00:00",
+      "payload": {
+        "trigger": "轨迹聚类：三次独立运行以「漏斗转化」临接口径作答，语义漂移风险",
+        "cluster": "funnel-conversion"
+      },
+      "issue_id": "iss:evt_trace_cluster_funnel"
+    },
+    {
+      "event_id": "evt:user_correction_backorder",
+      "kind": "user_correction",
+      "dedupe_key": "evt:user_correction_backorder#2026-12-11",
+      "domain": "operation_360",
+      "occurred_at": "2026-12-11T06:50:00+00:00",
+      "payload": {
+        "trigger": "用户纠错：经营例会指出作废订单仍计入合同额，口径规则需修订",
+        "trace_id": "trace-demo-backorder"
+      },
+      "issue_id": "iss:evt_user_correction_backorder"
+    },
+    {
+      "event_id": "evt:schema_drift_contract",
+      "kind": "schema_drift",
+      "dedupe_key": "evt:schema_drift_contract#2026-12-11",
+      "domain": "operation_360",
+      "occurred_at": "2026-12-11T07:00:00+00:00",
+      "payload": {
+        "trigger": "DDL/枚举漂移：dws_contract_summary 新增 fulfillment_channel 列，contract_status 出现 CANCELLED",
+        "table": "dw_fin.dws_contract_summary"
+      },
+      "issue_id": "iss:evt_schema_drift_contract"
+    },
+    {
+      "event_id": "evt:authoritative_org_reorg",
+      "kind": "authoritative_release",
+      "dedupe_key": "evt:authoritative_org_reorg#2026-12-11",
+      "domain": "hr_360",
+      "occurred_at": "2026-12-11T07:10:00+00:00",
+      "payload": {
+        "trigger": "权威发布：集团 2027 组织重构公告，战区大区将取代现行销售区域挂接",
+        "doc": "HR-2026-117"
+      },
+      "issue_id": "iss:evt_authoritative_org_reorg"
+    }
+  ],
+  "issues": [
+    {
+      "id": "iss:evt_coldstart_marketing",
+      "source": "workload_cold_start",
+      "tier": "L2",
+      "domain": "marketing_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "营销域冷启动：缺少「活动投放ROI」概念",
+      "reason": "新工作台负载九次提问投放ROI，现有本体只能答市场活动投入；缺口由冷启动事件登记。",
+      "evidence_refs": [
+        "evid:probe_campaign_202612",
+        "evid:probe_roi_campaign_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "entity_recall@5",
+          "baseline": 0.5,
+          "target": 0.65,
+          "min_delta_pp": 0.0,
+          "note": "新增 ROI 概念进入营销域 CQ 的 top-5 检索"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "ADD_CONCEPT",
+            "concept_id": "term:metric:campaign_roi",
+            "name": "活动投放ROI",
+            "entity_kind": "business_metric",
+            "domain": "marketing_360",
+            "description": "合同新增额与市场活动投入的比值，营销投放效率北极星。",
+            "aliases": [
+              "投放ROI",
+              "Campaign ROI"
+            ],
+            "governance_tier": "L1",
+            "summary": "登记活动投放ROI自适应指标草稿"
+          },
+          {
+            "op": "ADD_CONCEPT",
+            "concept_id": "term:object:lead",
+            "name": "销售线索",
+            "entity_kind": "business_object",
+            "domain": "marketing_360",
+            "description": "市场活动沉淀的潜客线索。",
+            "aliases": [
+              "线索",
+              "Lead"
+            ],
+            "governance_tier": "L2",
+            "owner_role": "marketing_owner",
+            "summary": "登记销售线索对象"
+          },
+          {
+            "op": "ADD_RELATION",
+            "relation_id": "rel:roi_derived_campaign",
+            "source_id": "term:metric:campaign_roi",
+            "target_id": "term:metric:campaign_spend",
+            "relation_type": "derivation",
+            "label": "ROI 由活动投入派生",
+            "evidence_ids": [
+              "evid:probe_roi_campaign_202612"
+            ],
+            "summary": "建立 ROI 到活动投入的派生边"
+          },
+          {
+            "op": "ADD_ALIAS",
+            "concept_id": "term:metric:campaign_spend",
+            "aliases": [
+              "市场费用"
+            ],
+            "summary": "补充市场活动投入口语别名"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:probe_roi_campaign_202612",
+            "target_ids": [
+              "term:metric:campaign_roi"
+            ],
+            "evidence_type": "sql_probe",
+            "title": "投放ROI 试算探针",
+            "description": "以 dws_campaign_cost 与合同新增额试算近三季 ROI。",
+            "observed_sample": {
+              "campaign_status": {
+                "enum": [
+                  "CLOSED",
+                  "RUNNING"
+                ]
+              },
+              "cost_cny": {
+                "min_non_null": 0.8
+              }
+            },
+            "ttl_days": 30,
+            "summary": "附 ROI 试算证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:evt_trace_cluster_funnel",
+      "source": "trace_cluster",
+      "tier": "L1",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "轨迹聚类：漏斗转化口径缺概念锚点",
+      "reason": "三次独立运行各自临定义「漏斗转化率」，聚类后确认需入本的统一概念。",
+      "evidence_refs": [
+        "evid:traj_funnel_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "subgraph_f1",
+          "baseline": 0.4,
+          "target": 0.45,
+          "min_delta_pp": 0.0,
+          "note": "派生边补齐后子图不退化"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "ADD_CONCEPT",
+            "concept_id": "term:metric:funnel_conversion_rate",
+            "name": "漏斗转化率",
+            "entity_kind": "business_metric",
+            "domain": "operation_360",
+            "description": "商机到签约的转化率，统一三次运行的临定义径。",
+            "aliases": [
+              "漏斗转化"
+            ],
+            "governance_tier": "L1",
+            "summary": "登记漏斗转化率自适应指标"
+          },
+          {
+            "op": "ADD_PROPERTY",
+            "concept_id": "term:metric:funnel_conversion_rate",
+            "property_name": "window_days",
+            "property_type": "numeric",
+            "unit": "day",
+            "description": "统计窗口天数，默认 90。",
+            "summary": "声明窗口天数属性"
+          },
+          {
+            "op": "ADD_RELATION",
+            "relation_id": "rel:funnel_to_active_customer",
+            "source_id": "term:metric:funnel_conversion_rate",
+            "target_id": "term:metric:active_customer_count",
+            "relation_type": "derivation",
+            "label": "漏斗转化引用有效客户数",
+            "summary": "建立漏斗派生依赖"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:traj_funnel_202612",
+            "target_ids": [
+              "term:metric:funnel_conversion_rate"
+            ],
+            "evidence_type": "verified_trajectory",
+            "title": "聚类轨迹佐证",
+            "description": "三次运行轨迹聚类：口径分散，需要统一概念。",
+            "ttl_days": 90,
+            "summary": "附轨迹聚类证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:evt_user_correction_backorder",
+      "source": "user_correction",
+      "tier": "L2",
+      "domain": "operation_360",
+      "budget": 3,
+      "owner_binding": "",
+      "title": "用户纠错：作废订单仍计入合同额",
+      "reason": "例会指出 CANCELLED 状态合同进入合同额口径；valid_contract_filter 谓词需修订。首提案引用了不存在的规则版本，用于演示预算内重试。",
+      "evidence_refs": [
+        "evid:doc_caliber_2026",
+        "evid:traj_backorder_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "constraint_recall",
+          "baseline": 0.5,
+          "target": 0.75,
+          "min_delta_pp": 0.0,
+          "note": "口径规则修订后关键约束召回不退化"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "UPDATE_RULE",
+            "constraint_id": "rule:valid_contract_filter_v3",
+            "set": {
+              "natural_language_rule": "剔除作废合同（v3 草案）"
+            },
+            "summary": "修订合同额有效口径规则"
+          }
+        ],
+        [
+          {
+            "op": "UPDATE_RULE",
+            "constraint_id": "rule:valid_contract_filter_v2",
+            "set": {
+              "natural_language_rule": "合同额剔除内部结算与作废（CANCELLED）合同；VOID 与 CANCELLED 均不计入。",
+              "executable_predicate": "internal_transfer = false AND contract_status NOT IN ('VOID','CANCELLED')"
+            },
+            "summary": "v2 规则谓词补作废状态剔除"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:traj_backorder_202612",
+            "target_ids": [
+              "rule:valid_contract_filter_v2"
+            ],
+            "evidence_type": "verified_trajectory",
+            "title": "例会纠错轨迹",
+            "description": "用户指认两笔 CANCELLED 合同被计入，探针表复核属实。",
+            "ttl_days": 90,
+            "summary": "附纠错佐证证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:evt_schema_drift_contract",
+      "source": "schema_drift",
+      "tier": "L2",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "DDL/枚举漂移：contract_status 新增 CANCELLED",
+      "reason": "dws_contract_summary 增加 fulfillment_channel 列且枚举值出现 CANCELLED，旧证据登记的枚举已过时；需登记漂移并复核证据链。",
+      "evidence_refs": [
+        "evid:probe_contract_status_202612",
+        "evid:probe_contract_drift_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "stale_evidence_fixed",
+          "baseline": 0.0,
+          "target": 1.0,
+          "min_delta_pp": 50.0,
+          "note": "候选版本须把该映射的过期证据链修复到可复核"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "UPDATE_SCHEMA",
+            "mapping_id": "map:dws_contract_amount_v2",
+            "added_columns": [
+              "fulfillment_channel"
+            ],
+            "removed_columns": [],
+            "enum_changes": [
+              {
+                "contract_status": [
+                  "SIGNED",
+                  "DRAFT",
+                  "VOID",
+                  "CANCELLED"
+                ]
+              }
+            ],
+            "summary": "登记履约渠道列与枚举漂移"
+          },
+          {
+            "op": "UPDATE_MAPPING",
+            "mapping_id": "map:dws_contract_amount_v2",
+            "set": {
+              "priority": 110
+            },
+            "summary": "提升漂移后 v2 映射优先级"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:probe_contract_drift_202612",
+            "target_ids": [
+              "map:dws_contract_amount_v2",
+              "rule:valid_contract_filter_v2"
+            ],
+            "evidence_type": "sql_probe",
+            "title": "漂移复核探针",
+            "description": "只读探针复核：枚举含 CANCELLED，渠道列非空率 0.8。",
+            "observed_sample": {
+              "contract_status": {
+                "enum": [
+                  "SIGNED",
+                  "DRAFT",
+                  "VOID",
+                  "CANCELLED"
+                ]
+              },
+              "fulfillment_channel": {
+                "min_non_null": 0.7
+              }
+            },
+            "ttl_days": 30,
+            "summary": "附漂移复核证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:evt_authoritative_org_reorg",
+      "source": "authoritative_release",
+      "tier": "L3",
+      "domain": "hr_360",
+      "budget": 2,
+      "owner_binding": "org_master_owner",
+      "title": "权威发布：2027 组织重构引入战区大区",
+      "reason": "集团公告 HR-2026-117：2027-01-01 起销售挂接由组织单元切换为战区大区；L3 变更须权威口径 Owner 签批。",
+      "evidence_refs": [
+        "evid:doc_org_policy_2026",
+        "evid:doc_org_reorg_2027"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "entity_recall@5",
+          "baseline": 0.6,
+          "target": 0.65,
+          "min_delta_pp": 0.0,
+          "note": "新对象入本且员工域召回不退化"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "ADD_CONCEPT",
+            "concept_id": "term:object:org_zone",
+            "name": "战区大区",
+            "entity_kind": "business_object",
+            "domain": "hr_360",
+            "description": "2027 组织重构后的销售战区实体，挂接组织单元。",
+            "aliases": [
+              "战区"
+            ],
+            "governance_tier": "L3",
+            "owner_role": "org_master_owner",
+            "summary": "登记战区大区权威对象"
+          },
+          {
+            "op": "ADD_RELATION",
+            "relation_id": "rel:org_zone_contains_org_unit",
+            "source_id": "term:object:org_zone",
+            "target_id": "term:object:org_unit",
+            "relation_type": "hierarchy",
+            "label": "战区包含组织单元",
+            "evidence_ids": [
+              "evid:doc_org_reorg_2027"
+            ],
+            "summary": "建立战区层级边"
+          },
+          {
+            "op": "DEPRECATE_CONCEPT",
+            "concept_id": "term:concept:business_region",
+            "valid_to": "2027-01-01T00:00:00+00:00",
+            "summary": "销售区域概念 2027 起失效"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:doc_org_reorg_2027",
+            "target_ids": [
+              "term:object:org_zone",
+              "term:object:org_unit"
+            ],
+            "evidence_type": "authoritative_doc",
+            "title": "HR-2026-117 重构公告",
+            "description": "公告节选：战区大区自 2027-01-01 生效，现行销售区域届时停用。",
+            "ttl_days": 365,
+            "summary": "附权威公告证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:manual_merge_new_amount",
+      "source": "manual",
+      "tier": "L2",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "人工提案：新签合同额并入合同额口径",
+      "reason": "口径委员会确认新签合同额是合同额的子集且长期无独立维护，合并概念并重挂映射与关系。",
+      "evidence_refs": [
+        "evid:doc_caliber_2026",
+        "evid:doc_merge_new_amount_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "task_pass_rate",
+          "baseline": 0.66,
+          "target": 0.66,
+          "min_delta_pp": 0.0,
+          "note": "合并不得使既有任务通过率下降"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "MERGE_CONCEPT",
+            "from_id": "term:metric:new_contract_amount",
+            "into_id": "term:metric:contract_amount",
+            "summary": "新签合同额并入合同额"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:doc_merge_new_amount_202612",
+            "target_ids": [
+              "term:metric:contract_amount"
+            ],
+            "evidence_type": "authoritative_doc",
+            "title": "口径委员会合并决议",
+            "description": "决议：新签合同额口径并入合同额，别名保留检索。",
+            "ttl_days": 365,
+            "summary": "附合并决议证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:manual_split_headcount",
+      "source": "manual",
+      "tier": "L2",
+      "domain": "hr_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "人工提案：在职人数拆分正式/试用实习",
+      "reason": "HR 要求在职人数按雇佣形态拆分统计；拆分产物先立自适应草稿，补映射后方可晋升权威。本工单用于演示 PENDING_APPROVAL → REJECT 审计链。",
+      "evidence_refs": [
+        "evid:probe_headcount_202612",
+        "evid:doc_hr_split_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "entity_recall@5",
+          "baseline": 0.7,
+          "target": 0.75,
+          "min_delta_pp": 0.0,
+          "note": "拆分后员工域召回不低于父版本（签批演示：随后被 REJECT）"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "SPLIT_CONCEPT",
+            "from_id": "term:metric:headcount",
+            "into": [
+              {
+                "concept_id": "term:metric:headcount_active",
+                "name": "正式在职人数"
+              },
+              {
+                "concept_id": "term:metric:headcount_trial",
+                "name": "试用与实习人数"
+              }
+            ],
+            "redirects": [
+              {
+                "relation_id": "rel:org_unit_headcount",
+                "to": "term:metric:headcount_active"
+              }
+            ],
+            "summary": "在职人数按雇佣形态拆分为二"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:doc_hr_split_202612",
+            "target_ids": [
+              "term:metric:headcount",
+              "term:metric:headcount_active"
+            ],
+            "evidence_type": "authoritative_doc",
+            "title": "HR 形态拆分说明",
+            "description": "正式与试用实习分账口径说明（草案，待映射补齐）。",
+            "ttl_days": 180,
+            "summary": "附拆分依据证据"
+          }
+        ]
+      ],
+      "preset_decision": {
+        "decision": "reject",
+        "actor_role": "governance_approver",
+        "idempotency_key": "preset-iss-manual-split-headcount-reject-v1",
+        "reason": "签批驳回：拆分产物尚无数据映射，待探针补齐后重新提案。"
+      }
+    },
+    {
+      "id": "iss:manual_hotfix_channel_alias",
+      "source": "manual",
+      "tier": "L1",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "热修：合同状态补口语别名",
+      "reason": "坐席高频用「签约状态」指代合同状态，L1 别名热修自动过闸发布；本工单随后演示 PUBLISHED → ROLLED_BACK。",
+      "evidence_refs": [
+        "evid:traj_channel_alias_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "subgraph_f1",
+          "baseline": 0.4,
+          "target": 0.4,
+          "min_delta_pp": 0.0,
+          "note": "别名热修不应扰动子图质量（回滚演示载体）"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "ADD_ALIAS",
+            "concept_id": "term:attribute:contract_status",
+            "aliases": [
+              "签约状态",
+              "合同签署状态"
+            ],
+            "summary": "合同状态补坐席别名"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:traj_channel_alias_202612",
+            "target_ids": [
+              "term:attribute:contract_status",
+              "map:dws_contract_amount_v2"
+            ],
+            "evidence_type": "verified_trajectory",
+            "title": "坐席话术轨迹",
+            "description": "十次会话均使用「签约状态」措辞。",
+            "ttl_days": 90,
+            "summary": "附话术佐证"
+          }
+        ]
+      ],
+      "preset_rollback": {
+        "actor": "demo-ops",
+        "reason": "灰度复核发现别名与财务口径术语冲突，回滚热修候选"
+      }
+    },
+    {
+      "id": "iss:guard_missing_mapping",
+      "source": "manual",
+      "tier": "L2",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "守卫用例：权威指标缺数据映射",
+      "reason": "演示「指标必须有 Mapping」强约束：新增权威 NPS 指标但无任何映射，重试仅补文档证据仍缺映射，预算耗尽进 INCOMPLETE。",
+      "evidence_refs": [
+        "evid:doc_nps_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "entity_recall@5",
+          "baseline": 0.5,
+          "target": 0.55,
+          "min_delta_pp": 0.0,
+          "note": "守卫演示工单：预期在 VALIDATED 前被拒"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "ADD_CONCEPT",
+            "concept_id": "term:metric:nps_score",
+            "name": "NPS 净推荐值",
+            "entity_kind": "business_metric",
+            "domain": "operation_360",
+            "description": "客户净推荐值（无映射的权威指标提案）。",
+            "governance_tier": "L2",
+            "summary": "登记 NPS 权威指标（缺映射）"
+          }
+        ],
+        [
+          {
+            "op": "ADD_CONCEPT",
+            "concept_id": "term:metric:nps_score",
+            "name": "NPS 净推荐值",
+            "entity_kind": "business_metric",
+            "domain": "operation_360",
+            "description": "客户净推荐值（重试仍无映射）。",
+            "governance_tier": "L2",
+            "summary": "重试：仅补文档证据"
+          },
+          {
+            "op": "ATTACH_EVIDENCE",
+            "evidence_id": "evid:doc_nps_202612",
+            "target_ids": [
+              "rule:valid_contract_filter_v2"
+            ],
+            "evidence_type": "authoritative_doc",
+            "title": "NPS 调研说明",
+            "description": "调研方案文档（证据不改变缺映射事实）。",
+            "ttl_days": 365,
+            "summary": "附调研文档证据"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:guard_authority_override",
+      "source": "manual",
+      "tier": "L1",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "守卫用例：自适应提案改写权威映射",
+      "reason": "演示权威覆盖保护：L1（自适应来源）提案试图改写权威轨道的 dws 合同额映射优先级，引擎与 PostgreSQL 触发器双闸拒绝。",
+      "evidence_refs": [
+        "evid:traj_signed_amount_hint"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "task_pass_rate",
+          "baseline": 0.66,
+          "target": 0.7,
+          "min_delta_pp": 0.0,
+          "note": "守卫演示工单：预期 AUTHORITY_OVERRIDE 拒绝"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "UPDATE_MAPPING",
+            "mapping_id": "map:dws_contract_amount_v2",
+            "set": {
+              "priority": 5
+            },
+            "summary": "自适应提案试图压低权威映射优先级"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:guard_dependency_cycle",
+      "source": "manual",
+      "tier": "L2",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "守卫用例：派生边成环",
+      "reason": "演示防环校验：在合同完成率→合同额之外反向新增合同额→完成率的派生边，三色 DFS 检出环并拒绝。",
+      "evidence_refs": [
+        "evid:doc_caliber_2026"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "subgraph_f1",
+          "baseline": 0.4,
+          "target": 0.4,
+          "min_delta_pp": 0.0,
+          "note": "守卫演示工单：预期 CYCLE 拒绝"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "ADD_RELATION",
+            "relation_id": "rel:amount_derived_completion",
+            "source_id": "term:metric:contract_amount",
+            "target_id": "term:metric:contract_completion_rate",
+            "relation_type": "derivation",
+            "label": "合同额由完成率派生（成环）",
+            "summary": "新增反向派生边构成环"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "iss:guard_temporal_window",
+      "source": "manual",
+      "tier": "L2",
+      "domain": "operation_360",
+      "budget": 2,
+      "owner_binding": "",
+      "title": "守卫用例：失效时刻早于生效时刻",
+      "reason": "演示时态守卫：回款额概念的 valid_to 被提案为 2020 年（早于业务生效时刻），闭开区间非法即拒绝。",
+      "evidence_refs": [
+        "evid:probe_collection_202612"
+      ],
+      "expected_improvements": [
+        {
+          "metric": "constraint_recall",
+          "baseline": 0.5,
+          "target": 0.5,
+          "min_delta_pp": 0.0,
+          "note": "守卫演示工单：预期 TEMPORAL 拒绝"
+        }
+      ],
+      "proposals": [
+        [
+          {
+            "op": "DEPRECATE_CONCEPT",
+            "concept_id": "term:metric:collection_amount",
+            "valid_to": "2020-01-01T00:00:00+00:00",
+            "summary": "回款额回溯性失效（非法时态窗）"
+          }
+        ]
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "agent_id": "agent:ops_copilot",
+      "tenant_id": "T_ACME",
+      "label": "经营副驾",
+      "watches": [
+        "term:metric:contract_amount",
+        "term:metric:contract_completion_rate",
+        "term:concept:contract_caliber"
+      ],
+      "domains": [
+        "operation_360"
+      ]
+    },
+    {
+      "agent_id": "agent:hr_analyst",
+      "tenant_id": "T_ACME",
+      "label": "员工分析师",
+      "watches": [
+        "term:metric:headcount",
+        "term:object:org_unit"
+      ],
+      "domains": [
+        "hr_360"
+      ]
+    },
+    {
+      "agent_id": "agent:finance_guardian",
+      "tenant_id": "T_ACME",
+      "label": "财务口径哨兵",
+      "watches": [
+        "term:metric:gross_margin_rate",
+        "term:metric:collection_amount",
+        "term:metric:contract_amount"
+      ],
+      "domains": [
+        "operation_360"
+      ]
+    }
+  ],
+  "competency_questions": [
+    {
+      "cq_id": "cq:contract_caliber",
+      "tenant_id": "T_ACME",
+      "business_domain": "operation_360",
+      "question": "合同额按什么统计口径汇总？内部结算合同是否剔除？",
+      "expected_terms": [
+        "term:metric:contract_amount",
+        "term:concept:contract_caliber"
+      ],
+      "expected_constraints": [
+        "rule:valid_contract_filter_v2"
+      ],
+      "expected_pairs": [
+        [
+          "term:metric:contract_amount",
+          "term:concept:contract_caliber"
+        ]
+      ]
+    },
+    {
+      "cq_id": "cq:completion_derivation",
+      "tenant_id": "T_ACME",
+      "business_domain": "operation_360",
+      "question": "合同完成率由哪些指标派生？",
+      "expected_terms": [
+        "term:metric:contract_completion_rate",
+        "term:metric:contract_amount"
+      ],
+      "expected_constraints": [
+        "rule:completion_rate_formula"
+      ],
+      "expected_pairs": [
+        [
+          "term:metric:contract_completion_rate",
+          "term:metric:contract_amount"
+        ]
+      ]
+    },
+    {
+      "cq_id": "cq:campaign_roi",
+      "tenant_id": "T_ACME",
+      "business_domain": "marketing_360",
+      "question": "活动投放ROI衡量什么？由市场活动投入派生吗？",
+      "expected_terms": [
+        "term:metric:campaign_roi",
+        "term:metric:campaign_spend"
+      ],
+      "expected_constraints": [],
+      "expected_pairs": [
+        [
+          "term:metric:campaign_roi",
+          "term:metric:campaign_spend"
+        ]
+      ]
+    },
+    {
+      "cq_id": "cq:org_headcount",
+      "tenant_id": "T_ACME",
+      "business_domain": "hr_360",
+      "question": "组织单元、战区与在职人数如何关联？组织重构与形态拆分后统计范围怎么算？",
+      "expected_terms": [
+        "term:object:org_unit",
+        "term:metric:headcount_active",
+        "term:object:org_zone",
+        "term:metric:headcount_trial"
+      ],
+      "expected_constraints": [
+        "rule:headcount_snapshot_grain"
+      ],
+      "expected_pairs": [
+        [
+          "term:object:org_unit",
+          "term:metric:headcount_active"
+        ],
+        [
+          "term:object:org_zone",
+          "term:object:org_unit"
+        ]
+      ]
+    },
+    {
+      "cq_id": "cq:funnel_conversion",
+      "tenant_id": "T_ACME",
+      "business_domain": "operation_360",
+      "question": "漏斗转化率衡量什么？它依赖哪个客户口径指标？",
+      "expected_terms": [
+        "term:metric:funnel_conversion_rate",
+        "term:metric:active_customer_count"
+      ],
+      "expected_constraints": [],
+      "expected_pairs": [
+        [
+          "term:metric:funnel_conversion_rate",
+          "term:metric:active_customer_count"
+        ]
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "task:caliber_q1",
+      "tenant_id": "T_ACME",
+      "query": "2026年华东签约金额按什么口径统计",
+      "expected_terms": [
+        "term:metric:contract_amount",
+        "term:concept:contract_caliber"
+      ],
+      "business_domain": "operation_360"
+    },
+    {
+      "task_id": "task:roi_q1",
+      "tenant_id": "T_ACME",
+      "query": "活动投放ROI怎么衡量，与市场活动投入什么关系",
+      "expected_terms": [
+        "term:metric:campaign_roi",
+        "term:metric:campaign_spend"
+      ],
+      "business_domain": "marketing_360"
+    },
+    {
+      "task_id": "task:completion_q1",
+      "tenant_id": "T_ACME",
+      "query": "合同完成率受哪个指标驱动",
+      "expected_terms": [
+        "term:metric:contract_completion_rate",
+        "term:metric:contract_amount"
+      ],
+      "business_domain": "operation_360"
+    }
+  ],
+  "probe_sources": [
+    {
+      "source_key": "ps:contract_summary",
+      "mapping_id": "map:dws_contract_amount_v2",
+      "tenant_id": "T_ACME",
+      "table_name": "dws_contract_summary",
+      "columns": [
+        {
+          "name": "contract_status",
+          "role": "enum"
+        },
+        {
+          "name": "contract_amt_cny",
+          "role": "measure"
+        },
+        {
+          "name": "internal_transfer",
+          "role": "flag"
+        },
+        {
+          "name": "fulfillment_channel",
+          "role": "enum"
+        },
+        {
+          "name": "snapshot_month",
+          "role": "grain"
+        }
+      ],
+      "filterable_columns": [
+        "contract_status",
+        "fulfillment_channel",
+        "snapshot_month",
+        "internal_transfer"
+      ]
+    },
+    {
+      "source_key": "ps:campaign_cost",
+      "mapping_id": "map:mkt_campaign_spend",
+      "tenant_id": "T_ACME",
+      "table_name": "dws_campaign_cost",
+      "columns": [
+        {
+          "name": "campaign_status",
+          "role": "enum"
+        },
+        {
+          "name": "cost_cny",
+          "role": "measure"
+        },
+        {
+          "name": "settle_flag",
+          "role": "flag"
+        },
+        {
+          "name": "region_code",
+          "role": "dimension"
+        },
+        {
+          "name": "stat_month",
+          "role": "grain"
+        }
+      ],
+      "filterable_columns": [
+        "campaign_status",
+        "region_code",
+        "stat_month"
+      ]
+    },
+    {
+      "source_key": "ps:headcount_snapshot",
+      "mapping_id": "map:hr_headcount",
+      "tenant_id": "T_ACME",
+      "table_name": "dws_headcount_snapshot",
+      "columns": [
+        {
+          "name": "stat_date",
+          "role": "grain"
+        },
+        {
+          "name": "org_unit_id",
+          "role": "dimension"
+        },
+        {
+          "name": "headcount",
+          "role": "measure"
+        },
+        {
+          "name": "cost_center",
+          "role": "dimension"
+        }
+      ],
+      "filterable_columns": [
+        "org_unit_id",
+        "cost_center"
+      ]
+    }
+  ],
+  "probe_data": {
+    "dws_contract_summary": [
+      {
+        "contract_id": "CT-2026-0101",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 1250000.0,
+        "signed_date": "2026-10-12",
+        "internal_transfer": false,
+        "fulfillment_channel": "direct",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0102",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 980000.0,
+        "signed_date": "2026-10-15",
+        "internal_transfer": false,
+        "fulfillment_channel": "direct",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0103",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 2450000.0,
+        "signed_date": "2026-10-21",
+        "internal_transfer": true,
+        "fulfillment_channel": "partner",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0104",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 760000.0,
+        "signed_date": "2026-10-26",
+        "internal_transfer": false,
+        "fulfillment_channel": "partner",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0105",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 1320000.0,
+        "signed_date": "2026-11-02",
+        "internal_transfer": false,
+        "fulfillment_channel": "direct",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0106",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 540000.0,
+        "signed_date": "2026-11-05",
+        "internal_transfer": false,
+        "fulfillment_channel": null,
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0107",
+        "contract_status": "SIGNED",
+        "contract_amt_cny": 1875000.0,
+        "signed_date": "2026-11-09",
+        "internal_transfer": false,
+        "fulfillment_channel": "partner",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0108",
+        "contract_status": "DRAFT",
+        "contract_amt_cny": 430000.0,
+        "signed_date": null,
+        "internal_transfer": false,
+        "fulfillment_channel": "direct",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0109",
+        "contract_status": "DRAFT",
+        "contract_amt_cny": 210000.0,
+        "signed_date": null,
+        "internal_transfer": false,
+        "fulfillment_channel": null,
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0110",
+        "contract_status": "DRAFT",
+        "contract_amt_cny": 655000.0,
+        "signed_date": null,
+        "internal_transfer": false,
+        "fulfillment_channel": "partner",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0111",
+        "contract_status": "DRAFT",
+        "contract_amt_cny": 128000.0,
+        "signed_date": null,
+        "internal_transfer": true,
+        "fulfillment_channel": "direct",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0112",
+        "contract_status": "VOID",
+        "contract_amt_cny": 890000.0,
+        "signed_date": "2026-09-18",
+        "internal_transfer": false,
+        "fulfillment_channel": "partner",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0113",
+        "contract_status": "VOID",
+        "contract_amt_cny": 315000.0,
+        "signed_date": "2026-09-22",
+        "internal_transfer": false,
+        "fulfillment_channel": null,
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0114",
+        "contract_status": "CANCELLED",
+        "contract_amt_cny": 512000.0,
+        "signed_date": "2026-10-08",
+        "internal_transfer": false,
+        "fulfillment_channel": "direct",
+        "snapshot_month": "2026-11"
+      },
+      {
+        "contract_id": "CT-2026-0115",
+        "contract_status": "CANCELLED",
+        "contract_amt_cny": 174000.0,
+        "signed_date": "2026-10-19",
+        "internal_transfer": false,
+        "fulfillment_channel": "partner",
+        "snapshot_month": "2026-11"
+      }
+    ],
+    "dws_campaign_cost": [
+      {
+        "campaign_id": "MK-2026-301",
+        "campaign_status": "CLOSED",
+        "cost_cny": 480000.0,
+        "settle_flag": true,
+        "region_code": "EAST",
+        "stat_month": "2026-10"
+      },
+      {
+        "campaign_id": "MK-2026-302",
+        "campaign_status": "CLOSED",
+        "cost_cny": 265000.0,
+        "settle_flag": true,
+        "region_code": "SOUTH",
+        "stat_month": "2026-10"
+      },
+      {
+        "campaign_id": "MK-2026-303",
+        "campaign_status": "RUNNING",
+        "cost_cny": 720000.0,
+        "settle_flag": false,
+        "region_code": "EAST",
+        "stat_month": "2026-11"
+      },
+      {
+        "campaign_id": "MK-2026-304",
+        "campaign_status": "RUNNING",
+        "cost_cny": 310000.0,
+        "settle_flag": false,
+        "region_code": "NORTH",
+        "stat_month": "2026-11"
+      },
+      {
+        "campaign_id": "MK-2026-305",
+        "campaign_status": "CLOSED",
+        "cost_cny": 195000.0,
+        "settle_flag": true,
+        "region_code": "NORTH",
+        "stat_month": "2026-09"
+      },
+      {
+        "campaign_id": "MK-2026-306",
+        "campaign_status": "PLANNED",
+        "cost_cny": 0.0,
+        "settle_flag": false,
+        "region_code": "SOUTH",
+        "stat_month": "2026-12"
+      },
+      {
+        "campaign_id": "MK-2026-307",
+        "campaign_status": "RUNNING",
+        "cost_cny": 452000.0,
+        "settle_flag": false,
+        "region_code": "WEST",
+        "stat_month": "2026-11"
+      },
+      {
+        "campaign_id": "MK-2026-308",
+        "campaign_status": "CLOSED",
+        "cost_cny": 88000.0,
+        "settle_flag": true,
+        "region_code": "WEST",
+        "stat_month": "2026-09"
+      }
+    ],
+    "dws_headcount_snapshot": [
+      {
+        "stat_date": "2026-11-30",
+        "org_unit_id": "OU-EAST-01",
+        "headcount": 1240,
+        "cost_center": "CC-EAST"
+      },
+      {
+        "stat_date": "2026-11-30",
+        "org_unit_id": "OU-SOUTH-02",
+        "headcount": 860,
+        "cost_center": "CC-SOUTH"
+      },
+      {
+        "stat_date": "2026-11-30",
+        "org_unit_id": "OU-NORTH-03",
+        "headcount": 640,
+        "cost_center": "CC-NORTH"
+      },
+      {
+        "stat_date": "2026-10-31",
+        "org_unit_id": "OU-EAST-01",
+        "headcount": 1228,
+        "cost_center": "CC-EAST"
+      },
+      {
+        "stat_date": "2026-10-31",
+        "org_unit_id": "OU-WEST-04",
+        "headcount": 452,
+        "cost_center": null
+      }
+    ]
+  }
+}

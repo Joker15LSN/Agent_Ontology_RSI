@@ -3,14 +3,15 @@ FROM python:3.12-slim-bookworm
 WORKDIR /app
 RUN pip install --no-cache-dir uv==0.11.7
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --locked --no-dev --extra server --no-install-project --no-managed-python
+RUN uv sync --locked --no-dev --extra server --extra governance --no-install-project --no-managed-python
 COPY src ./src
 COPY docker ./docker
-RUN uv sync --locked --no-dev --extra server --no-editable --no-managed-python
+RUN uv sync --locked --no-dev --extra server --extra governance --no-editable --no-managed-python
 COPY tests ./tests
 ENV MIGRATION_DIR=/app/docker/migrations \
     SEED_FILE=/app/docker/seed/demo-v1.json \
     ONTOLOGY_SEED_FILE=/app/docker/seed/ontology-v1.json \
+    GOVERNANCE_SEED_FILE=/app/docker/seed/governance-v1.json \
     EXPERIENCE_DIR=/app/data/experience
 
 EXPOSE 8000
