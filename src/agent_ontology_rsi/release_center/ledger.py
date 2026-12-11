@@ -35,7 +35,7 @@ from .contracts import (
     decision_target,
     rollout_target,
 )
-from .evidence import EvidenceIndex, binding_reasons, binding_view
+from .evidence import EvidenceIndex, binding_reasons, binding_view, lock_evidence_txn
 from .grants import authorize_decision, authorize_rollout
 
 RELEASE_COLUMNS = (
@@ -387,7 +387,12 @@ class PostgresReleaseLedger(_LedgerBase):
         return out
 
     def _read_evidence(self, connection: Any) -> EvidenceIndex:
-        """在当前事务内复读证据五件套：时间升序，最新门控判定在最后。"""
+        """在当前事务内复读证据五件套：时间升序，最新门控判定在最后。
+
+        "提交前不翻面"由 :func:`~.evidence.lock_evidence_txn` 的同键事务级咨询锁保证——
+        ``SELECT … FOR SHARE`` 需要 UPDATE 表权限，会把只读证据的发布身份挡在门外，
+        咨询锁则不需要任何表权限。
+        """
         candidates = [dict(row["document"]) for row in connection.execute(
             "SELECT document FROM evolution.candidate").fetchall()]
         gate_runs = [dict(row["document"]) for row in connection.execute(
@@ -424,13 +429,15 @@ class PostgresReleaseLedger(_LedgerBase):
         expected = {str(item["id"]): int(item.get("revision") or 0) for item in filter_none(row, peer)}
         with self._connect() as connection:
             if require_evidence:
-                # 绑定重算与 CAS 同事务：先锁住受影响的发布行再读证据，任一在途发布
-                # 变更都会体现在修订号上，被后面的 CAS 拒绝；证据表本身由离线身份
-                # 单写（demo_release 对 evolution 只有 SELECT），无并发翻面窗口。
+                # 绑定重算与 CAS 同事务：先锁住受影响的发布行，再持证据咨询锁复读——
+                # 离线写侧（replay/gate --write）改证据的事务会排在同一把
+                # pg_advisory_xact_lock 后面，批准/放量看到的证据到提交为止不会翻面；
+                # 报告被换成不同内容（同 ID 换指纹）则直接被绑定判定挡下（T06 二轮阻塞 1/3）。
                 connection.execute(
                     "SELECT release_id FROM versioncenter.release WHERE release_id = ANY(%(ids)s) FOR SHARE",
                     {"ids": [str(item["id"]) for item in filter_none(row, peer)]},
                 )
+                lock_evidence_txn(connection)
                 self._guard_evidence(row, self._read_evidence(connection))
             touched, decision, audit = self._decision_rows(
                 row, peer, to_status=to_status, weight=weight, action=action,

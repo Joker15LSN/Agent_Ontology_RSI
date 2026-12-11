@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping, Sequence
 
+from ..release_center.evidence import lock_evidence_txn
 from ..runtime import EVOLUTION_SEED_VERSION, Settings, load_versioned_document
 from .contracts import EvolutionFailure, InvalidEvidence, may_candidate_transition
 from .pareto import build_pareto_evidence
@@ -286,6 +287,7 @@ class PostgresEvolutionLedger:
     # ---- 受控写面（离线入口） -------------------------------------------- #
     def _transition(self, candidate_id: str, to: str) -> dict[str, Any]:
         with self._connect() as connection:
+            lock_evidence_txn(connection)
             row = connection.execute(
                 "SELECT document FROM evolution.candidate WHERE candidate_id = %(id)s FOR UPDATE",
                 {"id": candidate_id},
@@ -319,6 +321,7 @@ class PostgresEvolutionLedger:
     ) -> dict[str, Any]:
         self._guard_writer()
         with self._connect() as connection:
+            lock_evidence_txn(connection)
             row = connection.execute(
                 "SELECT document FROM evolution.candidate WHERE candidate_id = %(id)s FOR UPDATE",
                 {"id": candidate_id},
@@ -345,6 +348,7 @@ class PostgresEvolutionLedger:
         candidate = self._transition(candidate_id, "gated" if status == "pass" else "rejected")
         row = {**dict(run), "candidate_id": candidate_id}
         with self._connect() as connection:
+            lock_evidence_txn(connection)
             connection.execute(
                 """
                 INSERT INTO evolution.gate_run (id, candidate_id, status, document)
@@ -364,6 +368,7 @@ class PostgresEvolutionLedger:
         self._guard_writer()
         row = dict(report)
         with self._connect() as connection:
+            lock_evidence_txn(connection)
             connection.execute(
                 """
                 INSERT INTO evolution.report (report_id, candidate_id, side, set_key, document)
@@ -395,11 +400,13 @@ class PostgresEvolutionLedger:
 
 
 def make_ledger(settings: Settings, *, writer: bool = False) -> Any:
-    """组合根：Compose 里读面用 demo_release 只读身份、写面用离线引导身份；否则回退内存种子。
+    """组合根：Compose 里读面用 demo_release 只读身份、写面用离线演化身份；否则回退内存种子。
 
-    写侧 DSN 必须是有 ``evolution`` 属主链路的 ``database_url``——``release_database_url``
-    在迁移里只有 SELECT，Python 的 writer 标志只是第二道锁。GEPA 池文档随镜像里的
-    版本化种子进入两个适配器，前沿在读侧现算，账本不复制一份可能漂移的池。
+    写侧 DSN 是 ``evolution_database_url``（demo_evolution——0013 起对 ``evolution`` 有
+    DML）；正常运行/API 的 ``database_url``（demo_app）已被回收为只读，拿它写证据账本
+    会在数据库层直接 42501。``release_database_url`` 只有 SELECT，Python 的 writer
+    标志只是第二道锁。GEPA 池文档随镜像里的版本化种子进入两个适配器，前沿在读侧现算，
+    账本不复制一份可能漂移的池。
     """
     pool: list[dict[str, Any]] = []
     seed: SeedDocument | None = None
@@ -407,7 +414,7 @@ def make_ledger(settings: Settings, *, writer: bool = False) -> Any:
         seed = load_evolution_seed(settings)
         pool = seed.pool
     if settings.store_backend == "postgres" and settings.release_database_url:
-        dsn = settings.database_url if writer else settings.release_database_url
+        dsn = (settings.evolution_database_url or settings.database_url) if writer else settings.release_database_url
         return PostgresEvolutionLedger(dsn, pool=pool, writer=writer)
     if seed is None:
         raise EvolutionLedgerUnavailable(f"演化种子文件缺失: {settings.evolution_seed_file}")

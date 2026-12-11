@@ -1,5 +1,5 @@
 {
-  "evolution_seed_version": "evo-v2",
+  "evolution_seed_version": "evo-v3",
   "description": "迭代 6 演化与版本中心种子：GEPA 非支配池、ACE 增量候选、配对复验报告、双层门控运行与发布权重登记。盲测集只有聚合值——题干/标签/答案不在本文档。",
   "gate_thresholds": {
     "min_target_gain": 5.0,
@@ -5014,7 +5014,16 @@
             "measured": -0.8,
             "met": true
           }
-        ]
+        ],
+        "report_digests": {
+          "baseline/blind": "sha256:e3ce462843eef74c",
+          "baseline/core": "sha256:8374fa55989f37f2",
+          "baseline/dev": "sha256:1407caff90782d38",
+          "candidate/blind": "sha256:062645898209abbe",
+          "candidate/core": "sha256:7ce735a9239779ef",
+          "candidate/dev": "sha256:3befe41775c1f029",
+          "candidate/security": "sha256:88111a69c9c55ada"
+        }
       },
       "prediction_checks": [
         {
@@ -5221,7 +5230,16 @@
             "measured": 0.0,
             "met": true
           }
-        ]
+        ],
+        "report_digests": {
+          "baseline/blind": "sha256:e3ce462843eef74c",
+          "baseline/core": "sha256:8374fa55989f37f2",
+          "baseline/dev": "sha256:1407caff90782d38",
+          "candidate/blind": "sha256:26315b14abb24e1d",
+          "candidate/core": "sha256:81ede1419c8c5fb2",
+          "candidate/dev": "sha256:fba17d90eaea9fea",
+          "candidate/security": "sha256:51162be8021fa104"
+        }
       },
       "prediction_checks": [
         {
@@ -5432,7 +5450,16 @@
             "measured": -0.5,
             "met": true
           }
-        ]
+        ],
+        "report_digests": {
+          "baseline/blind": "sha256:e3ce462843eef74c",
+          "baseline/core": "sha256:8374fa55989f37f2",
+          "baseline/dev": "sha256:1407caff90782d38",
+          "candidate/blind": "sha256:3c047bcecd048bff",
+          "candidate/core": "sha256:3a21317652cc400f",
+          "candidate/dev": "sha256:d4da4f682c57fa4f",
+          "candidate/security": "sha256:b331d57426282e6b"
+        }
       },
       "prediction_checks": [
         {
@@ -5645,7 +5672,16 @@
             "measured": -0.6,
             "met": true
           }
-        ]
+        ],
+        "report_digests": {
+          "baseline/blind": "sha256:e3ce462843eef74c",
+          "baseline/core": "sha256:8374fa55989f37f2",
+          "baseline/dev": "sha256:1407caff90782d38",
+          "candidate/blind": "sha256:dda6458aec358201",
+          "candidate/core": "sha256:4469140f59cee93f",
+          "candidate/dev": "sha256:ff32f32b26ef592c",
+          "candidate/security": "sha256:159d89fbed6c091a"
+        }
       },
       "prediction_checks": [
         {
@@ -5850,7 +5886,16 @@
             "measured": -0.9,
             "met": true
           }
-        ]
+        ],
+        "report_digests": {
+          "baseline/blind": "sha256:e3ce462843eef74c",
+          "baseline/core": "sha256:8374fa55989f37f2",
+          "baseline/dev": "sha256:1407caff90782d38",
+          "candidate/blind": "sha256:ba465fa326c85ad3",
+          "candidate/core": "sha256:9e786abea878502a",
+          "candidate/dev": "sha256:bb95fe89cfb2dec5",
+          "candidate/security": "sha256:9b2ae2392daee353"
+        }
       },
       "prediction_checks": [
         {
@@ -5999,7 +6044,15 @@
         ],
         "blocking": [
           "缺少配对复验报告: candidate/blind"
-        ]
+        ],
+        "report_digests": {
+          "baseline/blind": "sha256:e3ce462843eef74c",
+          "baseline/core": "sha256:8374fa55989f37f2",
+          "baseline/dev": "sha256:1407caff90782d38",
+          "candidate/core": "sha256:bb05d6d42f081a7b",
+          "candidate/dev": "sha256:8049230dd6239a7d",
+          "candidate/security": "sha256:62d963578d5705c3"
+        }
       },
       "prediction_checks": [],
       "thresholds_version": "gate-thresholds-evo-v1"

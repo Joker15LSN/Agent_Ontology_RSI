@@ -110,7 +110,34 @@ def bootstrap(settings: Settings) -> dict[str, Any]:
         counts["reports"] = _upsert_reports(connection, seed)
         counts["gate_runs"] = _upsert_gate_runs(connection, seed)
         counts["releases"], counts["seeded_decisions"] = _materialize_releases(connection, seed)
+        counts["frozen_snapshots"] = _materialize_frozen(connection)
     return counts
+
+
+def _materialize_frozen(connection: Any) -> int:
+    """把每个发布锚点声明过的业务事实各冻结一份进 ``frozen`` 投影（重导入即重冻结）。
+
+    实况配对复验只读这份投影：之后有人改 ``app.*`` 活表，已声明快照的证据读数不动——
+    "声明只读快照"从封套字符串变成读取路径本身（T06 二轮阻塞 2）。
+    """
+    rows = connection.execute(
+        "SELECT DISTINCT data_snapshot FROM app.release_bundle WHERE data_snapshot IS NOT NULL"
+    ).fetchall()
+    snapshots = sorted({str(row["data_snapshot"]) for row in rows})
+    if not snapshots:
+        return 0
+    tables = {
+        "frozen.demo_contract": "app.demo_contract",
+        "frozen.headcount_fact": "harness.headcount_fact",
+    }
+    for target, source in tables.items():
+        connection.execute(f"DELETE FROM {target}")
+        for snapshot in snapshots:
+            connection.execute(
+                f"INSERT INTO {target} SELECT %(snapshot)s, s.* FROM {source} s",
+                {"snapshot": snapshot},
+            )
+    return len(snapshots)
 
 
 def _upsert_bundles(connection: Any, seed: Any) -> int:

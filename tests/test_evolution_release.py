@@ -44,6 +44,7 @@ from agent_ontology_rsi.release_center.contracts import (
     decision_target,
     rollout_target,
 )
+from agent_ontology_rsi.release_center.evidence import report_digest
 from agent_ontology_rsi.release_center.grants import allowed_actions
 from agent_ontology_rsi.release_center.ledger import InMemoryReleaseLedger
 from agent_ontology_rsi.release_center.routing import (
@@ -51,6 +52,7 @@ from agent_ontology_rsi.release_center.routing import (
     pick_effective_stable,
     route_release,
 )
+from agent_ontology_rsi.store import InMemoryStore
 
 THRESHOLDS = thresholds_from_document({})
 
@@ -75,7 +77,7 @@ def report(side, set_key, *, candidate_id=None, harness, **extra):
     }
     row.update(extra)
     if set_key in ("blind", "security"):
-        # 聚合型题集的可溯源要件（评测批次号 + 题量）与 evo-v2 种子同口径，
+        # 聚合型题集的可溯源要件（评测批次号 + 题量）与 evo-v3 种子同口径，
         # 让每个门控用例默认站在"证据可回溯"的一侧，负例用例再显式拆除。
         row.setdefault("eval_batch_id", f"batch-test-{row['id']}")
         aggregate = row.get("aggregate")
@@ -499,7 +501,7 @@ class SeedDocumentTests(unittest.TestCase):
         cls.seed = json.loads(Settings.from_env().evolution_seed_file.read_text(encoding="utf-8"))
 
     def test_structure_and_reports(self):
-        self.assertEqual(self.seed["evolution_seed_version"], "evo-v2")
+        self.assertEqual(self.seed["evolution_seed_version"], "evo-v3")
         self.assertEqual(self.seed["gate_thresholds"]["thresholds_version"], "gate-thresholds-evo-v1")
         ids = [row["id"] for row in self.seed["candidates"]]
         self.assertEqual(len(ids), len(set(ids)))
@@ -511,6 +513,20 @@ class SeedDocumentTests(unittest.TestCase):
             self.assertIn(run["status"], ("pass", "reject"))
             for item in run["items"]:
                 self.assertIn(item["status"], ("pass", "fail", "blocked", "not_run"))
+
+    def test_gate_runs_bind_report_digests(self):
+        by = {(r.get("candidate_id"), r.get("side"), r.get("set_key")): r for r in self.seed["paired_reports"]}
+        for run in self.seed["gate_runs"]:
+            measured = run["measured"]
+            digests = measured.get("report_digests") or {}
+            if run["status"] != "pass":
+                continue
+            self.assertEqual(sorted(digests), sorted(measured.get("reports_used") or []))
+            for key, want in digests.items():
+                side, _, set_key = key.partition("/")
+                row = by.get((run["candidate_id"], side, set_key)) or by.get((None, side, set_key))
+                self.assertIsNotNone(row, f"种子门控引用了不存在的报告 {key}")
+                self.assertEqual(want, report_digest(row), f"{run['id']}/{key} 指纹与种子报告不符")
 
     def test_paired_anchors_and_weight_conservation(self):
         for run in self.seed["gate_runs"]:
@@ -609,6 +625,12 @@ class EvidenceBindingTests(unittest.TestCase):
             "compatibility": {"all_passed": True}, "approvals": [], "decisions": [], "audit": [],
             "harness_version": "H_6",
         }
+        reports = [
+            report("baseline", "dev", harness="H_5"),
+            report("candidate", "dev", candidate_id="C_b", harness="H_6"),
+            report("candidate", "security", candidate_id="C_b", harness="H_6",
+                  aggregate={"security_pass_rate": 1.0}),
+        ]
         self.ledger = InMemoryReleaseLedger(
             release_rows=[
                 {"id": "R_base", "title": "b", "status": "stable", "revision": 10, "weight_percent": 100,
@@ -622,14 +644,12 @@ class EvidenceBindingTests(unittest.TestCase):
             }],
             gate_runs=[{
                 "candidate_id": "C_b", "status": "pass",
-                "measured": {"reports_used": ["baseline/dev", "candidate/dev", "candidate/security"]},
+                "measured": {
+                    "reports_used": [f"{r['side']}/{r['set_key']}" for r in reports],
+                    "report_digests": {f"{r['side']}/{r['set_key']}": report_digest(r) for r in reports},
+                },
             }],
-            reports=[
-                report("baseline", "dev", harness="H_5"),
-                report("candidate", "dev", candidate_id="C_b", harness="H_6"),
-                report("candidate", "security", candidate_id="C_b", harness="H_6",
-                      aggregate={"security_pass_rate": 1.0}),
-            ],
+            reports=reports,
             bundles=[{"release_bundle_id": "R_b6", "harness_version": "H_6"}],
         )
         self.fresh = fresh
@@ -682,8 +702,39 @@ class EvidenceBindingTests(unittest.TestCase):
         # 按现役基线重跑配对（报告刷新 + 候选声明的基线换代）后恢复放行。
         self.ledger.reports[0]["harness_version"] = "H_7"
         self.ledger.candidates[0]["baseline_harness_version"] = "H_7"
+        # 重跑配对必须重新门控：pass 行的指纹随新报告刷新，旧判定不再同源。
+        self.ledger.gate_runs[0]["measured"]["report_digests"] = {
+            f"{r['side']}/{r['set_key']}": report_digest(r) for r in self.ledger.reports
+        }
         row, _ = self._approve("kb")
         self.assertEqual(row["status"], "approved")
+
+    def test_same_id_replaced_report_content_blocks(self):
+        # Codex 二轮复现：报告行不删不换 ID，只把 document 内容改掉——旧 pass 不可复用。
+        self.ledger.reports[1]["aggregate"] = {"pass_rate": 99.0}
+        self.ledger.reports[1]["snapshot_version"] = "D_demo"
+        with self.assertRaises(ReleaseConflict) as ctx:
+            self._approve()
+        self.assertIn("同 ID 报告内容已变更", str(ctx.exception))
+        # 按当前证据重新门控（指纹刷新）即恢复放行。
+        self.ledger.gate_runs[0]["measured"]["report_digests"] = {
+            f"{r['side']}/{r['set_key']}": report_digest(r) for r in self.ledger.reports
+        }
+        row, _ = self._approve("kb")
+        self.assertEqual(row["status"], "approved")
+        # 批准后内容再变：上调被挡，降权止血仍常开。
+        self._raise_traffic(10, "k10", 2)
+        self.ledger.reports[1]["aggregate"] = {"pass_rate": 1.0}
+        with self.assertRaises(ReleaseConflict):
+            self._raise_traffic(40, "k40", 3)
+        row, _ = self._raise_traffic(5, "k5", 3)
+        self.assertEqual(row["weight_percent"], 5)
+
+    def test_pass_run_without_digests_fails_closed(self):
+        self.ledger.gate_runs[0]["measured"].pop("report_digests")
+        with self.assertRaises(ReleaseConflict) as ctx:
+            self._approve()
+        self.assertIn("未登记报告内容指纹", str(ctx.exception))
 
     def test_stale_bundle_anchor_blocks(self):
         self.ledger.bundles[0]["harness_version"] = "H_other"
@@ -844,8 +895,105 @@ class GateHardeningTests(unittest.TestCase):
         self.assertEqual(outcome.status, "reject")
 
 
+    def test_gate_rows_emit_content_digests_and_live_refs(self):
+        outcome = evaluate()
+        digests = outcome.measured["report_digests"]
+        self.assertEqual(sorted(digests), sorted(outcome.measured["reports_used"]))
+        pool = base_side() + cand_side()
+        for key, want in digests.items():
+            side, _, set_key = key.partition("/")
+            row = next(r for r in pool if r["side"] == side and r["set_key"] == set_key)
+            self.assertEqual(want, report_digest(row))
+        live = {"status": "live-replay-verified", "prediction_checks": [],
+                "live_replay": {"batch_id": "live-batch-1",
+                                "release_report_ids": ["rep_live_a", "rep_live_b"],
+                                "declared_snapshot": "D_iter5"}}
+        second = DeterministicReleaseGate(THRESHOLDS).evaluate(GateInputs(
+            candidate=CANDIDATE, reports=pool, thresholds=THRESHOLDS,
+            asset_texts={}, compatibility={"all_passed": True}, live_replay=live,
+        ))
+        self.assertEqual(second.measured["live_release_reports"], {
+            "batch_id": "live-batch-1", "report_ids": ["rep_live_a", "rep_live_b"],
+            "declared_snapshot": "D_iter5",
+        })
+
+
+class ReplaySnapshotBindingTests(unittest.TestCase):
+    """T06 二轮阻塞 2：实况重跑必须绑定声明的只读快照，而不是活表口径。"""
+
+    def setUp(self):
+        try:
+            import agent_ontology_rsi.evolution_center.replay  # noqa: F401
+        except ModuleNotFoundError:  # 本地缺 agentscope 时跳过，容器内必跑
+            raise unittest.SkipTest("replay 运行面需要 agentscope（容器内执行）")
+
+    def _side(self, snapshot: str):
+        from agent_ontology_rsi.evolution_center.replay import ReplaySide
+
+        return ReplaySide(
+            question_id="q_d05_caliber_fix", trace_id="t-1", duration_ms=12, answer="", error=None,
+            events=[{"name": "semantic"}],
+            envelope={
+                "enterprise.data_snapshot": snapshot,
+                "enterprise.evaluation_version": "E_demo",
+                "enterprise.model_version": "M_demo",
+                "enterprise.harness_version": "H_iter6",
+            },
+        )
+
+    def test_missing_declared_snapshot_fails_understandably(self):
+        from agent_ontology_rsi.evolution_center.replay import _declared_snapshot
+
+        with self.assertRaises(InvalidEvidence) as ctx:
+            _declared_snapshot({"id": "C_x", "release": {"anchors": {}}})
+        self.assertIn("data_snapshot", str(ctx.exception))
+
+    def test_envelope_snapshot_must_equal_declared(self):
+        from agent_ontology_rsi.evolution_center.replay import _side_anchors
+
+        with self.assertRaises(InvalidEvidence) as ctx:
+            _side_anchors([self._side("D_demo")], "D_iter5")
+        self.assertIn("只读快照", str(ctx.exception))
+        self.assertEqual(_side_anchors([self._side("D_iter5")], "D_iter5")["snapshot_version"], "D_iter5")
+
+    def test_store_facade_pins_business_reads_to_declared_snapshot(self):
+        from agent_ontology_rsi.evolution_center.replay import SnapshotBoundStore
+
+        class Base:
+            def __init__(self) -> None:
+                self.calls: list[Any] = []
+
+            def frozen_contract_metric(self, snapshot, region, year, caliber):
+                self.calls.append(("contract", snapshot))
+                return {"amount_wan": "2450.00", "contract_count": 6}
+
+            def frozen_headcount_metric(self, snapshot, unit, period, caliber):
+                self.calls.append(("headcount", snapshot))
+                return {"headcount": 42, "fact_count": 3, "departments": ["研发"]}
+
+            def org_unit(self, name):
+                self.calls.append(("org", None))
+                return {"name": name}
+
+        base = Base()
+        bound = SnapshotBoundStore(base, "D_iter5")
+        self.assertEqual(bound.contract_metric("华东", 2026, "signed")["amount_wan"], "2450.00")
+        self.assertEqual(bound.headcount_metric("研发", "2026-11", "active")["headcount"], 42)
+        self.assertEqual(bound.org_unit("研发")["name"], "研发")  # 非业务事实透传原 store
+        self.assertEqual(base.calls, [("contract", "D_iter5"), ("headcount", "D_iter5"), ("org", None)])
+
+    def test_inmemory_frozen_reads_mirror_seed_state(self):
+        store = InMemoryStore()
+        live = store.contract_metric("华东", 2026, "signed")
+        self.assertEqual(store.frozen_contract_metric("D_iter5", "华东", 2026, "signed"), live)
+        self.assertEqual(
+            store.frozen_headcount_metric("D_iter5", "研发", "2026-11", "active"),
+            store.headcount_metric("研发", "2026-11", "active"),
+        )
+
+
 class SeedTraceabilityTests(unittest.TestCase):
-    """evo-v2 种子的聚合证据必须自带批次与题量（实况可溯源口径）。"""
+    """evo-v3 种子的聚合证据必须自带批次与题量（实况可溯源口径）。"""
 
     @classmethod
     def setUpClass(cls):
