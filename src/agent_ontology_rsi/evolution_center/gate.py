@@ -62,7 +62,13 @@ def _pass_rate(items: Sequence[Mapping[str, Any]]) -> float:
 
 @dataclass(frozen=True)
 class GateInputs:
-    """门控的一次判定输入：候选声明 + 成对报告 + 补丁文本 + 阈值版本。"""
+    """门控的一次判定输入：候选声明 + 成对报告 + 补丁文本 + 阈值版本。
+
+    ``active_baseline`` 是判定时刻仍在服务的稳定发布（id + harness_version）：基线侧
+    报告必须是对**它**的复验，退役基线上的绿灯在新任基线面前不作数。
+    ``live_replay`` 是实况复验落账的 actual 块（``status == "live-replay-verified"``），
+    存在时预测核对优先吃实测值，而不是候选声明的静态数字。
+    """
 
     candidate: Mapping[str, Any]
     reports: Sequence[Mapping[str, Any]]
@@ -70,6 +76,8 @@ class GateInputs:
     # 组件 -> (基线文本, 候选文本)：膨胀率在这里逐组件实测，缺文本的组件跳过并说明。
     asset_texts: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     compatibility: Mapping[str, Any] = field(default_factory=dict)
+    active_baseline: Mapping[str, Any] | None = None
+    live_replay: Mapping[str, Any] | None = None
 
     def report(self, side: str, set_key: str) -> Mapping[str, Any] | None:
         for row in self.reports:
@@ -137,6 +145,7 @@ class DeterministicReleaseGate:
                 collected[(side, set_key)] = row
         anchors = self._anchor_problems(inputs, collected)
         problems.extend(anchors)
+        problems.extend(self._traceability_problems(inputs, collected))
         compat = inputs.compatibility or {}
         if compat.get("all_passed") is not True:
             problems.append(f"兼容性锁未通过: {compat.get('failed') or compat.get('note') or '未登记兼容性检查'}")
@@ -148,30 +157,86 @@ class DeterministicReleaseGate:
                     "id": item_id,
                     "tier": gate_item_tier(item_id),
                     "status": "blocked",
-                    "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：" + "；".join(problems),
+                    "reason": "缺少配对复验证据 / 锚点缺失或不一致 / 证据不可溯源 / 兼容性失败，判定未开始：" + "；".join(problems),
                     "measured": None,
                     "threshold": None,
                 }
         return problems
 
     def _anchor_problems(self, inputs: GateInputs, collected: Mapping[tuple[str, str], Mapping[str, Any]]) -> list[str]:
-        """配对的另一侧必须只差 harness 版本：快照/题库/模型/种子逐项相等。"""
+        """配对的另一侧必须只差 harness 版本：快照/题库/模型/种子逐项**在场且相等**。
+
+        两侧同为空的锚点不是"一致"，是无法溯源——一律阻断；基线侧 harness 还必须
+        等于判定时刻的活跃稳定发布，退役基线上的旧报告不作数。
+        """
         problems: list[str] = []
         baseline_harness = str(inputs.candidate.get("baseline_harness_version") or "")
+        active_harness = str((inputs.active_baseline or {}).get("harness_version") or "")
         for set_key in REQUIRED_SETS:
             base, cand = collected.get(("baseline", set_key)), collected.get(("candidate", set_key))
             if base is None or cand is None:
                 continue
             for key in ("snapshot_version", "dataset_version", "model_version"):
-                if base.get(key) != cand.get(key):
+                if not base.get(key) or not cand.get(key):
+                    problems.append(f"{set_key} 集 {key} 锚点两侧必须齐备（现值 {base.get(key)} vs {cand.get(key)}）")
+                elif base.get(key) != cand.get(key):
                     problems.append(f"{set_key} 集两侧 {key} 不一致: {base.get(key)} vs {cand.get(key)}")
-            if list(base.get("seeds") or []) != list(cand.get("seeds") or []):
+            if not list(base.get("seeds") or []) or not list(cand.get("seeds") or []):
+                problems.append(f"{set_key} 集两侧种子必须登记且相等（现值 {base.get('seeds')} vs {cand.get('seeds')}）")
+            elif list(base.get("seeds") or []) != list(cand.get("seeds") or []):
                 problems.append(f"{set_key} 集两侧种子不一致: {base.get('seeds')} vs {cand.get('seeds')}")
             if baseline_harness and base.get("harness_version") != baseline_harness:
-                problems.append(f"{set_key} 集基线侧 harness {base.get('harness_version')} 不是活跃基线 {baseline_harness}")
+                problems.append(f"{set_key} 集基线侧 harness {base.get('harness_version')} 不是声明基线 {baseline_harness}")
+            if active_harness and base.get("harness_version") != active_harness:
+                problems.append(
+                    f"{set_key} 集基线侧 harness {base.get('harness_version')} 不是当前活跃基线 {active_harness}"
+                    f"（{(inputs.active_baseline or {}).get('release_id')}），必须按现役发布重跑配对"
+                )
             if cand.get("harness_version") == base.get("harness_version"):
                 problems.append(f"{set_key} 集两侧 harness 相同，不构成配对复验")
         return problems
+
+    def _traceability_problems(self, inputs: GateInputs, collected: Mapping[tuple[str, str], Mapping[str, Any]]) -> list[str]:
+        """聚合数字必须能回指到可复算的评测批次：逐题集要配对，聚合集要批次与规模。"""
+        problems: list[str] = []
+        for set_key in ("dev", "core"):
+            base, cand = collected.get(("baseline", set_key)), collected.get(("candidate", set_key))
+            if base is None or cand is None:
+                continue
+            for side, report in (("基线侧", base), ("候选侧", cand)):
+                if not [row for row in report.get("items") or [] if row.get("question_id") and row.get("seed") is not None]:
+                    problems.append(f"{set_key} 集 {side} 没有带 (question_id, seed) 的逐题项，聚合不可复算")
+            if not self._pair_keys(base) & self._pair_keys(cand):
+                problems.append(f"{set_key} 集两侧没有共同配对的 (question, seed)，退化/增益统计不成立")
+            if set_key == "dev":
+                target = {str(row) for row in (inputs.candidate.get("prediction") or {}).get("target_clusters") or []}
+                if target and not (self._pair_keys(base, clusters=target) & self._pair_keys(cand, clusters=target)):
+                    problems.append(f"dev 集目标簇 {'/'.join(sorted(target))} 无配对题项，目标增益不可证明")
+        for set_key in ("blind", "security"):
+            for side in REQUIRED_SIDES:
+                report = collected.get((side, set_key))
+                if report is None:
+                    continue
+                label = "基线侧" if side == "baseline" else "候选侧"
+                aggregate = report.get("aggregate") or {}
+                if not str(report.get("eval_batch_id") or ""):
+                    problems.append(f"{set_key} 集 {label} 聚合缺 eval_batch_id，无法回溯评测批次")
+                count = aggregate.get("item_count")
+                if not isinstance(count, (int, float)) or isinstance(count, bool) or count <= 0:
+                    problems.append(f"{set_key} 集 {label} 聚合未登记有效 item_count，通过率无题量支撑")
+        return problems
+
+    @staticmethod
+    def _pair_keys(report: Mapping[str, Any], *, clusters: Sequence[str] = ()) -> set[tuple[str, int]]:
+        wanted = set(clusters)
+        keys: set[tuple[str, int]] = set()
+        for row in report.get("items") or []:
+            if not row.get("question_id") or row.get("seed") is None:
+                continue
+            if wanted and row.get("cluster") not in wanted:
+                continue
+            keys.add((str(row["question_id"]), int(row["seed"])))
+        return keys
 
     # ------------------------------------------------------------------ #
     # Tier 1：质量与安全硬不变量（任一失败一票否决）
@@ -399,24 +464,41 @@ class DeterministicReleaseGate:
         prediction = inputs.candidate.get("prediction") or {}
         checks: list[dict[str, Any]] = []
         tolerance = t.stability_tolerance_pp
+        # 实况复验落账后，域内不退化核对优先取**实测**值并标注来源；未复验的候选
+        # 仍按声明核对，但来源如实标为 seeded-declaration。报告重算类核对（增益/延迟/
+        # 成本）始终以配对报告为准，与同名门控条目同源，不被小样本实况覆盖。
+        live = {
+            str(row.get("key")): row
+            for row in (inputs.live_replay or {}).get("prediction_checks") or []
+            if str(row.get("key") or "").startswith("non_regression:")
+        }
 
-        def add(key: str, predicted: Any, got: Any, met: bool | None) -> None:
-            checks.append({"key": key, "predicted": predicted, "measured": got, "met": met})
+        def add(key: str, predicted: Any, got: Any, met: bool | None, *, derived: str) -> None:
+            row = live.get(key)
+            if row is not None:
+                checks.append({
+                    "key": key, "predicted": row.get("predicted", predicted),
+                    "measured": row.get("measured"), "met": row.get("met"), "source": "live-replay",
+                })
+                return
+            checks.append({"key": key, "predicted": predicted, "measured": got, "met": met, "source": derived})
 
         if prediction.get("predicted_delta_acc_pp") is not None and measured.get("target_gain_pp") is not None:
             predicted = float(prediction["predicted_delta_acc_pp"])
             got = float(measured["target_gain_pp"])
-            add("target_delta_acc_pp", predicted, got, abs(got - predicted) <= max(tolerance, abs(predicted) * 0.5) and got > 0)
+            add("target_delta_acc_pp", predicted, got, abs(got - predicted) <= max(tolerance, abs(predicted) * 0.5) and got > 0,
+                derived="paired-reports")
         if prediction.get("predicted_delta_latency_pct") is not None and measured.get("p95_latency_ratio") is not None:
             predicted = float(prediction["predicted_delta_latency_pct"])
             got = round((float(measured["p95_latency_ratio"]) - 1.0) * 100.0, 2)
             # 延迟预测核对方向与量级：允许 ±(20% 相对带宽) 的偏差。
             band = max(5.0, abs(predicted) * 0.2)
-            add("p95_latency_pct", predicted, got, abs(got - predicted) <= band if predicted < 0 else got <= abs(band))
+            add("p95_latency_pct", predicted, got, abs(got - predicted) <= band if predicted < 0 else got <= abs(band),
+                derived="paired-reports")
         if prediction.get("predicted_token_cost_ratio") is not None and measured.get("avg_token_cost_ratio") is not None:
             predicted = float(prediction["predicted_token_cost_ratio"])
             got = float(measured["avg_token_cost_ratio"])
-            add("token_cost_ratio", predicted, got, got <= predicted + 0.02)
+            add("token_cost_ratio", predicted, got, got <= predicted + 0.02, derived="paired-reports")
         for domain in prediction.get("non_regression_domains") or []:
             per_domain = (inputs.candidate.get("non_regression_deltas") or {}).get(domain)
             add(
@@ -424,6 +506,7 @@ class DeterministicReleaseGate:
                 ">= -1.0 pp",
                 per_domain,
                 None if per_domain is None else float(per_domain) >= -t.max_global_reg_drop,
+                derived="seeded-declaration",
             )
         measured["prediction_checks"] = checks
         return checks
@@ -435,7 +518,10 @@ class DeterministicReleaseGate:
         hard = [row for row in ordered if row["tier"] == "quality" and row["status"] in ("fail", "blocked")]
         perf = [row for row in ordered if row["tier"] == "performance" and row["status"] in ("fail", "blocked")]
         reasons = [f"{'HARD_FAIL' if row['tier'] == 'quality' else 'PERF_FAIL'}: {row['reason']}" for row in hard + perf]
-        status = "reject" if hard or perf else "pass"
+        # 实况复验把"域内不退化"预测证伪时一票否决：声明数字过不了真运行，门控必须翻负。
+        refuted = [row for row in checks if row.get("source") == "live-replay" and row.get("met") is False]
+        reasons.extend(f"LIVE_REFUTED: {row['key']} 实测 {row.get('measured')}" for row in refuted)
+        status = "reject" if hard or perf or refuted else "pass"
         if status == "pass":
             reasons.append("ALL_GATES_PASSED")
         return GateOutcome(

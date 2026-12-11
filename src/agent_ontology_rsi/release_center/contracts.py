@@ -97,6 +97,9 @@ class ReleaseDetail(ReleaseSummary):
     approvals: list[dict[str, JsonValue]] = Field(default_factory=list)
     audit: list[dict[str, JsonValue]] = Field(default_factory=list)
     anchors: dict[str, JsonValue] = Field(default_factory=dict)
+    # 增量字段：候选绑定发布的证据同源判定（unbound 行为空 dict），前端据此解释
+    # ``allowed_actions`` 为什么少一项；既有字段名与状态码全部保持不变。
+    evidence: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class ReleaseFailure(Exception):
@@ -133,13 +136,14 @@ def summary_for(row: dict[str, Any], actions: list[str]) -> dict[str, Any]:
     ).model_dump()
 
 
-def detail_for(row: dict[str, Any], actions: list[str]) -> dict[str, Any]:
+def detail_for(row: dict[str, Any], actions: list[str], evidence: dict[str, Any] | None = None) -> dict[str, Any]:
     return ReleaseDetail(
         **summary_for(row, actions),
         compatibility=dict(row.get("compatibility") or {}),
         approvals=[dict(item) for item in row.get("approvals") or []],
         audit=[dict(item) for item in row.get("audit") or []],
         anchors=dict(row.get("anchors") or {}),
+        evidence=dict(evidence or {}),
     ).model_dump()
 
 

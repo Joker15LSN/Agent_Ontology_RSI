@@ -55,6 +55,10 @@ class SeedDocument:
     def releases(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self.raw.get("releases") or []]
 
+    @property
+    def bundles(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.raw.get("release_bundles") or []]
+
 
 def load_evolution_seed(settings: Settings) -> SeedDocument:
     document = load_versioned_document(settings.evolution_seed_file, "evolution_seed_version", EVOLUTION_SEED_VERSION)
@@ -116,6 +120,13 @@ class InMemoryEvolutionLedger:
         run = self.gate_run(str(row["id"]))
         enriched["gates"] = list(run["items"]) if run else []
         enriched["gate_status"] = run["status"] if run else None
+        # report_ids 以账本现值为准：实况重跑落账的 release 报告要立刻可见，
+        # 不接受候选行里那份可能已过时的静态清单。
+        enriched["report_ids"] = sorted(
+            str(report["id"])
+            for report in self.reports
+            if report.get("candidate_id") in (None, str(row["id"]))
+        )
         return enriched
 
     def reports_for(self, candidate_id: str) -> list[dict[str, Any]]:
@@ -213,7 +224,8 @@ class PostgresEvolutionLedger:
     def candidates(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute("SELECT document FROM evolution.candidate ORDER BY candidate_id").fetchall()
-        return [self._detail(dict(row["document"]), self.pool) for row in rows]
+            report_index = self._report_index(connection)
+        return [self._detail(dict(row["document"]), self.pool, report_index) for row in rows]
 
     def candidate(self, candidate_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
@@ -221,15 +233,30 @@ class PostgresEvolutionLedger:
                 "SELECT document FROM evolution.candidate WHERE candidate_id = %(id)s",
                 {"id": candidate_id},
             ).fetchone()
-        if row is None:
-            return None
-        return self._detail(dict(row["document"]), self.pool)
+            if row is None:
+                return None
+            report_index = self._report_index(connection)
+        return self._detail(dict(row["document"]), self.pool, report_index)
 
-    def _detail(self, row: dict[str, Any], pool: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    @staticmethod
+    def _report_index(connection: Any) -> dict[str | None, list[str]]:
+        rows = connection.execute("SELECT report_id, candidate_id FROM evolution.report ORDER BY report_id").fetchall()
+        index: dict[str | None, list[str]] = {}
+        for row in rows:
+            index.setdefault(row["candidate_id"], []).append(str(row["report_id"]))
+        return index
+
+    def _detail(
+        self, row: dict[str, Any], pool: Sequence[Mapping[str, Any]], report_index: Mapping[str | None, Sequence[str]]
+    ) -> dict[str, Any]:
         enriched = with_pareto(row, pool)
         run = self.gate_run(str(row["id"]))
         enriched["gates"] = list(run["items"]) if run else []
         enriched["gate_status"] = run["status"] if run else None
+        # 与内存适配器同口径：报告清单以账本现值为准，重跑落账后计数立刻反映在投影里。
+        enriched["report_ids"] = sorted(
+            list(report_index.get(None) or []) + list(report_index.get(str(row["id"])) or [])
+        )
         return enriched
 
     def reports_for(self, candidate_id: str) -> list[dict[str, Any]]:

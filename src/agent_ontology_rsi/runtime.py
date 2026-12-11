@@ -33,7 +33,7 @@ EXPERIENCE_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "experience-v1.json"
 EXPERIENCE_SEED_VERSION = "exp-v1"
 # 迭代 6：离线优化面的候选池、成对复验报告与版本中心 GitOps 注册定义共用这一份种子。
 EVOLUTION_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "evolution-v1.json"
-EVOLUTION_SEED_VERSION = "evo-v1"
+EVOLUTION_SEED_VERSION = "evo-v2"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读

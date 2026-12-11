@@ -66,12 +66,25 @@ def recompute(settings: Settings, seed_document: Mapping[str, Any], candidate: M
         for row in seed_document.get("paired_reports") or []
         if row.get("candidate_id") in (None, candidate.get("id"))
     ]
+    # 活跃基线与实况复验的取法同 cli 门控分支：重算只认种子文档自己声明的稳定发布，
+    # 未做实况验证的候选（seeded-paired-evidence）仍按声明核对预测，保证 verify 幂等。
+    stable = next(
+        (row for row in seed_document.get("releases") or [] if str(row.get("status") or "") == "stable"),
+        None,
+    )
+    actual = candidate.get("actual") or {}
     inputs = GateInputs(
         candidate=dict(candidate),
         reports=reports,
         thresholds=thresholds,
         asset_texts=patch_asset_texts(settings, candidate),
         compatibility=dict(candidate.get("compatibility") or {}),
+        active_baseline=(
+            {"release_id": str(stable.get("id") or ""), "harness_version": str(stable.get("harness_version") or "")}
+            if stable
+            else None
+        ),
+        live_replay=actual if actual.get("status") == "live-replay-verified" else None,
     )
     outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
     pareto = build_pareto_evidence(

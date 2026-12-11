@@ -8,7 +8,7 @@ L3 必须 ``authoritative_owner`` 签批；``security_reviewer`` 只有否决权
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..identity import AUTHORITATIVE_OWNER, GOVERNANCE_APPROVER, RELEASE_MANAGER, SECURITY_REVIEWER
 from .contracts import ReleaseConflict, ReleaseForbidden, decision_target, rollout_target
@@ -37,9 +37,20 @@ def may_rollout(row: dict[str, Any], roles: Sequence[str]) -> bool:
     return rollout_target(str(row.get("status") or ""), 1) is not None and _holds(roles, ROLLOUT_ROLES)
 
 
-def allowed_actions(row: dict[str, Any], roles: Sequence[str]) -> list[str]:
+def allowed_actions(
+    row: dict[str, Any],
+    roles: Sequence[str],
+    evidence: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """角色 × 状态 → 动作清单；绑定发布再叠一层证据同源判定。
+
+    ``evidence.status == "blocked"`` 时去掉 approve——前端按钮与账本裁决一致；
+    reject/rollout 保留：降权与回退是止血路径，服务端会在写入事务里按目标权重
+    决定是否还需要证据（上调 409、回退放行）。
+    """
     actions: list[str] = []
-    if may_approve(row, roles):
+    blocked = str((evidence or {}).get("status") or "") == "blocked"
+    if may_approve(row, roles) and not blocked:
         actions.append("approve")
     if may_reject(row, roles):
         actions.append("reject")

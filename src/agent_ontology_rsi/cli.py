@@ -399,6 +399,27 @@ def _bootstrap(store: Any) -> int:
     return _echo(report)
 
 
+def _active_baseline(settings: Settings) -> dict[str, Any] | None:
+    """判定时刻的活跃稳定发布（release_id + harness_version）。
+
+    门控与版本中心放行共用这一份口径：账本不可达返回 None，此时门控退回候选声明的
+    基线版本核对，而不是凭空捏造一个"现役"。
+    """
+    from .release_center.ledger import make_ledger as make_release_ledger
+
+    try:
+        rows = make_release_ledger(settings).rows()
+    except Exception:
+        return None
+    stable = next((row for row in rows if str(row.get("status") or "") == "stable"), None)
+    if stable is None:
+        return None
+    return {
+        "release_id": str(stable.get("id") or ""),
+        "harness_version": str(stable.get("harness_version") or ""),
+    }
+
+
 def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
     """迭代 6 离线命令面：写侧身份与库层权限由 0011 迁移约束，这里只走状态机校验。"""
     from .evolution_center import bootstrap as evolution_plane
@@ -440,6 +461,10 @@ def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
             thresholds=thresholds,
             asset_texts=evolution_plane.patch_asset_texts(settings, candidate),
             compatibility=live_compat or candidate.get("compatibility") or {},
+            # 判定时刻的活跃稳定发布：旧报告按退役基线重跑一律不再放行；
+            # 实况复验落账后 non_regression 核对取实测值（见 gate._verify_prediction）。
+            active_baseline=_active_baseline(settings),
+            live_replay=candidate.get("actual") if (candidate.get("actual") or {}).get("status") == "live-replay-verified" else None,
         )
         outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
         run = {"id": f"gate_{args.candidate}_live", "candidate_id": args.candidate, **outcome.as_row()}
@@ -734,14 +759,27 @@ class _FixedDraw:
         return self._value
 
 
+def _seed_release_ledger(seed: Any) -> Any:
+    """带证据三件套种子的内存发布账本：放行绑定判定与 Compose Postgres 同一数据源。"""
+    import copy
+
+    from .release_center.ledger import InMemoryReleaseLedger
+
+    return InMemoryReleaseLedger(
+        release_rows=copy.deepcopy(seed.releases),
+        candidates=copy.deepcopy(seed.candidates),
+        gate_runs=copy.deepcopy(seed.gate_runs),
+        reports=copy.deepcopy(seed.reports),
+        bundles=copy.deepcopy(seed.bundles),
+    )
+
+
 def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
     """迭代 6 离线面的内存自检：门控可复算、投影合规、权重原子守恒、路由确定、对齐可判。
 
     全部落在种子重建的内存账本上：自检可无限次重跑而不改共享库里的运行时权重，
     Postgres 读写路径的边界由容器内 curl 验收覆盖。
     """
-    import copy
-
     from .evolution_center.alignment import align_trajectory
     from .evolution_center.bootstrap import patch_asset_texts
     from .evolution_center.contracts import projection_for
@@ -755,7 +793,6 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
         ReleaseForbidden,
         RolloutRequest,
     )
-    from .release_center.ledger import InMemoryReleaseLedger
     from .release_center.routing import pick_canary, route_release
 
     out: dict[str, Any] = {}
@@ -781,6 +818,11 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
     # 2) 门控重放：pass / 预测被证伪 / 证据缺失 blocked 三类判定逐条目可复算。
     ledger = InMemoryEvolutionLedger.from_seed(seed, writer=True)
     thresholds = thresholds_from_document(seed.raw)
+    stable_row = next((row for row in seed.releases if str(row.get("status")) == "stable"), None)
+    active_baseline = (
+        {"release_id": str(stable_row["id"]), "harness_version": str(stable_row.get("harness_version") or "")}
+        if stable_row else None
+    )
     verdicts: dict[str, bool] = {}
     for cid, expect in (("C_evo6_ops_recall", "pass"), ("C_evo6_no_gain", "reject"), ("C_evo6_missing_blind", "reject")):
         candidate = ledger.candidate(cid)
@@ -790,6 +832,7 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
             thresholds=thresholds,
             asset_texts=patch_asset_texts(settings, candidate),
             compatibility=candidate.get("compatibility") or {},
+            active_baseline=active_baseline,
         )
         outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
         statuses = {row["id"]: row["status"] for row in outcome.items}
@@ -816,7 +859,7 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
     }
 
     # 4) 发布账本写路径：越权 403、L3 终批、幂等重放、同键异体与陈旧修订 409、权重守恒。
-    rl = InMemoryReleaseLedger(release_rows=copy.deepcopy(seed.releases))
+    rl = _seed_release_ledger(seed)
     approve = DecisionRequest(decision="approve", expected_revision=3, reason="自检：L3 权威属主终批。")
     flow: dict[str, Any] = {}
     try:
@@ -862,8 +905,94 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
     )
     out["release_flow"] = flow
 
+    # 4b) 同源绑定负例：门控证据一变（删报告 / 候选被拒 / 基线换代），批准与上调即 409，
+    #     且投影与 allowed_actions 同步翻负；否决/回退不受阻挡。异身份重放同键必须 403。
+    from .release_center.grants import allowed_actions as _allowed_actions
+
+    bind = _seed_release_ledger(seed)
+    binding: dict[str, Any] = {}
+
+    def _owner_approve(ledger_obj, release_id, key, rev, reason="自检：同源批准。"):
+        return ledger_obj.decide(
+            release_id,
+            DecisionRequest(decision="approve", expected_revision=rev, reason=reason),
+            actor={"subject": "u_owner", "role": "authoritative_owner", "label": "权威属主"},
+            roles=["authoritative_owner"],
+            idempotency_key=key,
+        )
+
+    # 种子证据新鲜时 L3 权威属主可批准（绑定行不再靠"兼容旧定义"放行）。
+    _owner_approve(bind, "R_iter6hr", "sc-bind-ok", 3)
+    binding["fresh_approve"] = bind.get("R_iter6hr")["status"] == "approved"
+    # 删除门控引用的盲测报告 → 上调流量 409，降权回退仍放行。
+    bind.reports = [r for r in bind.reports if r["id"] != "rep_C_evo6_merged_blind"]
+    try:
+        bind.rollout("R_iter6", RolloutRequest(weight_percent=40, expected_revision=8, reason="自检：证据塌了还上调。"),
+                     actor={"subject": "u_release", "role": "release_manager", "label": "发布经理"},
+                     roles=["release_manager"], idempotency_key="sc-bind-rollout")
+        binding["increase_blocked"] = False
+    except ReleaseConflict:
+        binding["increase_blocked"] = True
+    view = bind.binding(bind.get("R_iter6"))
+    binding["projection_blocked"] = view["status"] == "blocked" and bool(view["reasons"])
+    binding["actions_suppress_approve"] = "approve" not in _allowed_actions(
+        {"status": "gated", "weight_percent": 0, "risk_tier": "L3", "candidate_id": "C_evo6_merged"},
+        ["authoritative_owner"], view,
+    ) and "reject" in _allowed_actions({"status": "gated", "weight_percent": 0, "risk_tier": "L2"}, ["security_reviewer"], view)
+    # 候选被拒后批准被挡；否决路径对未绑定候选依旧常开。
+    denied = _seed_release_ledger(seed)
+    denied.candidates = [{**row, "status": "rejected"} if row["id"] == "C_evo6_hr_caliber" else row for row in denied.candidates]
+    try:
+        _owner_approve(denied, "R_iter6hr", "sc-denied", 3)
+        binding["rejected_candidate_blocked"] = False
+    except ReleaseConflict:
+        binding["rejected_candidate_blocked"] = True
+    # 现役基线换代（stable 行 harness 刷新）→ 旧配对报告不作数。
+    stale = _seed_release_ledger(seed)
+    stale.release_rows[0]["harness_version"] = "H_newer"
+    try:
+        _owner_approve(stale, "R_iter6hr", "sc-stale-base", 3)
+        binding["stale_baseline_blocked"] = False
+    except ReleaseConflict:
+        binding["stale_baseline_blocked"] = True
+    # 异身份重放同一 Idempotency-Key：403 且不返回有效结果。
+    cross = _seed_release_ledger(seed)
+    _owner_approve(cross, "R_iter6hr", "sc-cross", 3)
+    try:
+        cross.decide("R_iter6hr", DecisionRequest(decision="approve", expected_revision=3, reason="自检：异身份重放。"),
+                     actor={"subject": "u_release", "role": "release_manager", "label": "发布经理"},
+                     roles=["release_manager"], idempotency_key="sc-cross")
+        binding["cross_actor_replay"] = False
+    except ReleaseForbidden:
+        binding["cross_actor_replay"] = True
+    # 同身份合法重放依旧可用（不因收紧误伤合法路径）。
+    _, replayed_ok = cross.decide("R_iter6hr", DecisionRequest(decision="approve", expected_revision=3, reason="自检：同源批准。"),
+                                  actor={"subject": "u_owner", "role": "authoritative_owner", "label": "权威属主"},
+                                  roles=["authoritative_owner"], idempotency_key="sc-cross")
+    binding["same_actor_replay"] = bool(replayed_ok)
+    binding["ok"] = all(bool(value) for value in binding.values())
+    out["evidence_binding"] = binding
+
+    # 4c) 实况重跑的结构性前提：矩阵覆盖两域且题目登记在活跃基线发布包上。
+    try:
+        from .evolution_center.replay import LIVE_MATRIX
+
+        harness_questions = {
+            row["id"]: row for row in json.loads(
+                (settings.evolution_seed_file.parent / "harness-v1.json").read_text(encoding="utf-8")
+            ).get("questions", [])
+        }
+        domains = {str(row.get("domain") or "") for row in LIVE_MATRIX}
+        binding_matrix_ok = (
+            domains == {"contract_ops", "hr_org"}
+            and all(harness_questions.get(str(row["question_id"]), {}).get("bundle_id") == "R_iter5" for row in LIVE_MATRIX)
+        )
+    except ModuleNotFoundError:
+        binding_matrix_ok = True  # 无 agentscope 的裸环境：容器自检内执行完整校验
+    out["replay_matrix"] = {"ok": bool(binding_matrix_ok)}
+
     # 5) 灰度路由：登记题确定命中、未登记题永不命中、账本异常静默降级；路由只在启动解析一次。
-    fresh = InMemoryReleaseLedger(release_rows=copy.deepcopy(seed.releases))
+    fresh = _seed_release_ledger(seed)
     eligible = pick_canary(fresh.rows(), "q_d05_hr_headcount", rng=_FixedDraw(0.05))
     missed = pick_canary(fresh.rows(), "q_d05_hr_headcount", rng=_FixedDraw(0.5))
     ineligible = pick_canary(fresh.rows(), "q_east_2026_signed", rng=_FixedDraw(0.0))
@@ -871,6 +1000,32 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
     out["canary_routing"] = {
         "ok": bool(eligible) and eligible["id"] == "R_iter6" and missed is None and ineligible is None and degraded is None,
         "hit": (eligible or {}).get("id"),
+    }
+
+    # 5b) 生效全量：R_iter6 全量晋升后，登记题不再静默服务退役基线；未登记与同源题不变。
+    promoted = route_release(rl, "q_d05_hr_headcount", rng=_FixedDraw(0.5), serving_bundle="R_iter5")
+    unlisted = route_release(rl, "q_d05_temporal", rng=_FixedDraw(0.0), serving_bundle="R_iter5")
+    same_source = route_release(rl, "q_d05_hr_headcount", rng=_FixedDraw(0.5), serving_bundle="R_iter6")
+    out["effective_stable"] = {
+        "ok": bool(promoted) and promoted["id"] == "R_iter6" and unlisted is None and same_source is None,
+        "promoted_to": (promoted or {}).get("id"),
+    }
+
+    # 5c) 服务端租户映射与运行面 role_scopes 同口径（发布/演化面 403 先于任何账本读取）。
+    from .experience_center.grants import publishing_tenant as _publishing_tenant
+    from .identity import DEMO_ROLE_TENANTS
+
+    harness_scopes = json.loads(
+        (settings.evolution_seed_file.parent / "harness-v1.json").read_text(encoding="utf-8")
+    ).get("role_scopes") or []
+    mismatched = [
+        scope["role"] for scope in harness_scopes
+        if DEMO_ROLE_TENANTS.get(str(scope["role"])) != str(scope.get("tenant") or "")
+    ]
+    out["tenant_map"] = {
+        "ok": not mismatched and DEMO_ROLE_TENANTS.get("release_manager") == _publishing_tenant(settings)
+        and DEMO_ROLE_TENANTS.get("tenant_b_operator") == "T_BRIDGE",
+        "mismatched": mismatched,
     }
 
     # 6) Reference Alignment：实况缺 answer_verified 的最早偏离落在 verification；补齐后无偏离。

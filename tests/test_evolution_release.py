@@ -46,7 +46,11 @@ from agent_ontology_rsi.release_center.contracts import (
 )
 from agent_ontology_rsi.release_center.grants import allowed_actions
 from agent_ontology_rsi.release_center.ledger import InMemoryReleaseLedger
-from agent_ontology_rsi.release_center.routing import pick_canary, route_release
+from agent_ontology_rsi.release_center.routing import (
+    pick_canary,
+    pick_effective_stable,
+    route_release,
+)
 
 THRESHOLDS = thresholds_from_document({})
 
@@ -70,6 +74,13 @@ def report(side, set_key, *, candidate_id=None, harness, **extra):
         "side": side, "set_key": set_key, **ANCHOR, "harness_version": harness,
     }
     row.update(extra)
+    if set_key in ("blind", "security"):
+        # 聚合型题集的可溯源要件（评测批次号 + 题量）与 evo-v2 种子同口径，
+        # 让每个门控用例默认站在"证据可回溯"的一侧，负例用例再显式拆除。
+        row.setdefault("eval_batch_id", f"batch-test-{row['id']}")
+        aggregate = row.get("aggregate")
+        if isinstance(aggregate, dict):
+            aggregate.setdefault("item_count", 120)
     return row
 
 
@@ -488,7 +499,7 @@ class SeedDocumentTests(unittest.TestCase):
         cls.seed = json.loads(Settings.from_env().evolution_seed_file.read_text(encoding="utf-8"))
 
     def test_structure_and_reports(self):
-        self.assertEqual(self.seed["evolution_seed_version"], "evo-v1")
+        self.assertEqual(self.seed["evolution_seed_version"], "evo-v2")
         self.assertEqual(self.seed["gate_thresholds"]["thresholds_version"], "gate-thresholds-evo-v1")
         ids = [row["id"] for row in self.seed["candidates"]]
         self.assertEqual(len(ids), len(set(ids)))
@@ -585,6 +596,302 @@ class CanaryRunBindingTests(unittest.TestCase):
         envelope = result["frames"][0]["data"]["envelope"]
         self.assertEqual(envelope["enterprise.release_bundle_id"], "R_iter5")
         self.assertEqual(envelope["enterprise.harness_version"], "H_iter5")
+
+
+class EvidenceBindingTests(unittest.TestCase):
+    """T06 补修一：批准与放量必须和门控判定同源，证据一变、放行即被挡。"""
+
+    def setUp(self):
+        fresh = {
+            "id": "R_bound", "title": "bound", "status": "gated", "revision": 1, "weight_percent": 0,
+            "risk_tier": "L2", "candidate_id": "C_b", "baseline_release_id": "R_base",
+            "canary_questions": ["q_x"], "anchors": {"release_bundle_id": "R_b6"},
+            "compatibility": {"all_passed": True}, "approvals": [], "decisions": [], "audit": [],
+            "harness_version": "H_6",
+        }
+        self.ledger = InMemoryReleaseLedger(
+            release_rows=[
+                {"id": "R_base", "title": "b", "status": "stable", "revision": 10, "weight_percent": 100,
+                 "risk_tier": "L1", "baseline_release_id": None, "canary_questions": [], "anchors": {},
+                 "compatibility": {}, "approvals": [], "decisions": [], "audit": [], "harness_version": "H_5"},
+                fresh,
+            ],
+            candidates=[{
+                "id": "C_b", "status": "gated", "baseline_harness_version": "H_5",
+                "compatibility": {"all_passed": True},
+            }],
+            gate_runs=[{
+                "candidate_id": "C_b", "status": "pass",
+                "measured": {"reports_used": ["baseline/dev", "candidate/dev", "candidate/security"]},
+            }],
+            reports=[
+                report("baseline", "dev", harness="H_5"),
+                report("candidate", "dev", candidate_id="C_b", harness="H_6"),
+                report("candidate", "security", candidate_id="C_b", harness="H_6",
+                      aggregate={"security_pass_rate": 1.0}),
+            ],
+            bundles=[{"release_bundle_id": "R_b6", "harness_version": "H_6"}],
+        )
+        self.fresh = fresh
+
+    def _approve(self, key="ka", actor=ACTOR_GOV, roles=("governance_approver",), rev=1):
+        return self.ledger.decide(
+            "R_bound", DecisionRequest(decision="approve", expected_revision=rev, reason="同源批准"),
+            actor=actor, roles=list(roles), idempotency_key=key,
+        )
+
+    def _raise_traffic(self, weight, key, rev):
+        return self.ledger.rollout(
+            "R_bound", RolloutRequest(weight_percent=weight, expected_revision=rev, reason="放量"),
+            actor=ACTOR_REL, roles=["release_manager"], idempotency_key=key,
+        )
+
+    def test_same_source_evidence_approves_then_raises(self):
+        row, _ = self._approve()
+        self.assertEqual(row["status"], "approved")
+        row, _ = self._raise_traffic(10, "k10", 2)
+        self.assertEqual((row["status"], row["weight_percent"]), ("canary", 10))
+
+    def test_deleted_report_blocks_approve(self):
+        self.ledger.reports = [r for r in self.ledger.reports if r["side"] != "baseline"]
+        with self.assertRaises(ReleaseConflict) as ctx:
+            self._approve()
+        self.assertIn("已缺失", str(ctx.exception))
+        # 拒绝/回退不受证据新鲜度阻挡——止血路径常开。
+        row, _ = self.ledger.decide(
+            "R_bound", DecisionRequest(decision="reject", expected_revision=1, reason="止血"),
+            actor=ACTOR_SEC, roles=["security_reviewer"], idempotency_key="kr",
+        )
+        self.assertEqual(row["status"], "rejected")
+
+    def test_candidate_rejection_or_stale_gate_blocks(self):
+        self.ledger.candidates[0]["status"] = "rejected"
+        with self.assertRaises(ReleaseConflict):
+            self._approve()
+        self.ledger.candidates[0]["status"] = "gated"
+        self.ledger.gate_runs[0]["status"] = "reject"
+        with self.assertRaises(ReleaseConflict):
+            self._approve()
+
+    def test_promotion_to_new_baseline_blocks_stale_reports(self):
+        # R_base 换代（H_5→H_7）后，旧基线报告不再同源：批准与上调都要被挡。
+        self.ledger.release_rows[0]["harness_version"] = "H_7"
+        with self.assertRaises(ReleaseConflict) as ctx:
+            self._approve()
+        self.assertIn("不是当前活跃基线", str(ctx.exception))
+        # 按现役基线重跑配对（报告刷新 + 候选声明的基线换代）后恢复放行。
+        self.ledger.reports[0]["harness_version"] = "H_7"
+        self.ledger.candidates[0]["baseline_harness_version"] = "H_7"
+        row, _ = self._approve("kb")
+        self.assertEqual(row["status"], "approved")
+
+    def test_stale_bundle_anchor_blocks(self):
+        self.ledger.bundles[0]["harness_version"] = "H_other"
+        with self.assertRaises(ReleaseConflict) as ctx:
+            self._approve()
+        self.assertIn("harness 与发布行不一致", str(ctx.exception))
+
+    def test_traffic_increase_guarded_but_decrease_passes(self):
+        self._approve()
+        self._raise_traffic(10, "k10", 2)
+        self.ledger.reports = []  # 证据塌了
+        with self.assertRaises(ReleaseConflict):
+            self._raise_traffic(40, "k40", 3)
+        row, _ = self._raise_traffic(5, "k5", 3)  # 降权回退放行，且证据被挡的写不回滚修订号
+        self.assertEqual((row["status"], row["weight_percent"]), ("canary", 5))
+        row, _ = self._raise_traffic(0, "k0", 4)
+        self.assertEqual((row["status"], row["weight_percent"]), ("rolled_back", 0))
+        self.assertEqual(self.ledger.rows()[0]["weight_percent"], 100)
+
+    def test_replay_requires_same_actor(self):
+        self._approve(key="kx", actor=ACTOR_GOV)
+        # 同身份同体重放：合法，返回既有结果。
+        row, replayed = self._approve(key="kx", actor=ACTOR_GOV)
+        self.assertTrue(replayed)
+        self.assertEqual(row["status"], "approved")
+        # 异身份重放同一 Idempotency-Key：403，且不泄漏任何有效结果。
+        with self.assertRaises(ReleaseForbidden):
+            self._approve(key="kx", actor=ACTOR_REL, roles=["release_manager"])
+
+
+class TenantIdentityTests(unittest.TestCase):
+    """T06 补修四：租户归属由服务端角色映射判定，且与运行面 role_scopes 同口径。"""
+
+    def test_role_tenants_cover_harness_scopes(self):
+        from agent_ontology_rsi.identity import DEMO_ROLE_TENANTS
+
+        harness = json.loads((Settings.from_env().evolution_seed_file.parent / "harness-v1.json").read_text(encoding="utf-8"))
+        for scope in harness["role_scopes"]:
+            role = str(scope["role"])
+            self.assertIn(role, DEMO_ROLE_TENANTS, f"运行面角色 {role} 缺服务端租户映射")
+            self.assertEqual(DEMO_ROLE_TENANTS[role], str(scope["tenant"]))
+
+    def test_identity_tenant_is_server_assigned(self):
+        from agent_ontology_rsi.identity import Identity
+
+        self.assertEqual(Identity("u", "t", "tenant_b_operator").tenant, "T_BRIDGE")
+        self.assertEqual(Identity("u", "t", "release_manager").tenant, "T_ACME")
+        self.assertEqual(Identity("u", "t", "unknown_role").tenant, "")
+
+
+class RoutingEffectiveStableTests(unittest.TestCase):
+    """T06 补修三：灰度桶未命中时的生效全量——注册题不再静默服务退役基线。"""
+
+    class Fixed:
+        def __init__(self, value):
+            self.value = value
+
+        def random(self):
+            return self.value
+
+    def rows(self):
+        rows = seeded_releases()
+        rows[0].update({"status": "retired", "weight_percent": 0})
+        rows[1].update({"status": "stable", "weight_percent": 100, "canary_questions": ["q_a"],
+                        "anchors": {"release_bundle_id": "R_can"}})
+        return rows
+
+    def test_retired_baseline_is_not_served_after_promotion(self):
+        rows = self.rows()
+        hit = pick_effective_stable(rows, "q_a", serving_bundle="R_base")
+        self.assertEqual(hit["id"], "R_can")
+        self.assertIsNone(pick_effective_stable(rows, "q_unlisted", serving_bundle="R_base"))
+        # 登记锚点与稳定锚点本就同源 → 不动既有 D01 信封。
+        self.assertIsNone(pick_effective_stable(rows, "q_a", serving_bundle="R_can"))
+
+    def test_route_release_stable_swap_and_canary_precedence(self):
+        rows = self.rows()
+
+        class Ledger:
+            def rows(self):
+                return rows
+
+        # 100% 生效全量：桶值无论大小都应换绑到生效发布。
+        for value in (0.0, 0.5, 0.999):
+            routed = route_release(Ledger(), "q_a", rng=self.Fixed(value), serving_bundle="R_base")
+            self.assertEqual(routed["id"], "R_can")
+        self.assertIsNone(route_release(Ledger(), "q_a", rng=self.Fixed(0.5), serving_bundle="R_can"))
+        # 灰度桶命中优先于生效全量：命中的是灰度行本身。
+        rows[1].update({"status": "canary", "weight_percent": 30})
+        rows.append({"id": "R_base2", "title": "s", "status": "stable", "revision": 3, "weight_percent": 70,
+                     "risk_tier": "L1", "baseline_release_id": None, "canary_questions": ["q_a"],
+                     "anchors": {"release_bundle_id": "R_base2"}, "compatibility": {}, "approvals": [],
+                     "decisions": [], "audit": []})
+        hit = route_release(Ledger(), "q_a", rng=self.Fixed(0.1), serving_bundle="R_base")
+        self.assertEqual(hit["id"], "R_can")
+
+
+class GateHardeningTests(unittest.TestCase):
+    """T06 补修一（门控侧）：两侧同缺锚点/无配对/聚合不可溯源一律 blocked。"""
+
+    def test_both_sides_missing_anchors_blocked(self):
+        stripped = lambda row: {k: v for k, v in row.items() if k not in ANCHOR}  # noqa: E731
+        rows = [stripped(r) if r["set_key"] == "dev" else r for r in base_side() + cand_side()]
+        outcome = evaluate(reports=rows)
+        self.assertEqual(outcome.status, "reject")
+        self.assertTrue(all(row["status"] == "blocked" for row in outcome.items))
+        self.assertIn("锚点两侧必须齐备", "；".join(outcome.measured["blocking"]))
+
+    def test_core_without_pair_overlap_blocked(self):
+        base = report("baseline", "core", harness="H_base",
+                      items=[{"question_id": "ev6-core-a", "seed": 1, "passed": True,
+                              "duration_ms": 100, "token_cost": 10.0, "cluster": "core_caliber"}],
+                      aggregate={"pass_rate": 100.0, "core_business_rule_pass_rate": 1.0, "new_critical_errors": 0})
+        cand = report("candidate", "core", candidate_id="C_t", harness="H_cand",
+                      items=[{"question_id": "ev6-core-b", "seed": 1, "passed": True,
+                              "duration_ms": 100, "token_cost": 10.0, "cluster": "core_caliber"}],
+                      aggregate={"pass_rate": 100.0, "core_business_rule_pass_rate": 1.0, "new_critical_errors": 0})
+        rows = [base, cand] + [r for r in base_side() + cand_side() if r["set_key"] not in ("core",)]
+        outcome = evaluate(reports=rows)
+        self.assertIn("没有共同配对", "；".join(outcome.measured["blocking"]))
+
+    def test_aggregate_without_batch_or_count_blocked(self):
+        rows = base_side() + cand_side()
+        for row in rows:
+            if row["set_key"] == "blind":
+                row.pop("eval_batch_id", None)
+                row["aggregate"].pop("item_count", None)
+        outcome = evaluate(reports=rows)
+        blocking = "；".join(outcome.measured["blocking"])
+        self.assertIn("eval_batch_id", blocking)
+        self.assertIn("item_count", blocking)
+
+    def test_stale_active_baseline_blocked(self):
+        rows = base_side() + cand_side()
+        inputs = GateInputs(
+            candidate=CANDIDATE, reports=rows, thresholds=THRESHOLDS, asset_texts={},
+            compatibility={"all_passed": True},
+            active_baseline={"release_id": "R_new", "harness_version": "H_newer"},
+        )
+        outcome = DeterministicReleaseGate(THRESHOLDS).evaluate(inputs)
+        self.assertIn("不是当前活跃基线", "；".join(outcome.measured["blocking"]))
+
+    def test_live_replay_overrides_declared_checks(self):
+        candidate = dict(CANDIDATE)
+        candidate["non_regression_deltas"] = {"contract_ops": 0.0}
+        candidate["prediction"] = {"target_clusters": ["target"], "non_regression_domains": ["contract_ops"]}
+        live = {"status": "live-replay-verified", "prediction_checks": [{
+            "key": "non_regression:contract_ops", "predicted": ">= -1.0 pp",
+            "measured": -4.0, "met": False,
+        }]}
+        outcome = DeterministicReleaseGate(THRESHOLDS).evaluate(GateInputs(
+            candidate=candidate, reports=base_side() + cand_side(), thresholds=THRESHOLDS,
+            asset_texts={}, compatibility={"all_passed": True}, live_replay=live,
+        ))
+        check = next(row for row in outcome.prediction_checks if row["key"] == "non_regression:contract_ops")
+        self.assertEqual((check["source"], check["met"]), ("live-replay", False))
+        # 实况证伪域内不退化即整体 reject——声明值不再说了算。
+        self.assertEqual(outcome.status, "reject")
+
+
+class SeedTraceabilityTests(unittest.TestCase):
+    """evo-v2 种子的聚合证据必须自带批次与题量（实况可溯源口径）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.seed = json.loads(Settings.from_env().evolution_seed_file.read_text(encoding="utf-8"))
+
+    def test_blind_and_security_reports_are_traceable(self):
+        for row in self.seed["paired_reports"]:
+            if row["set_key"] in ("blind", "security"):
+                self.assertTrue(str(row.get("eval_batch_id") or ""), f"{row['id']} 缺评测批次号")
+                self.assertGreater(int((row.get("aggregate") or {}).get("item_count") or 0), 0,
+                                   f"{row['id']} 缺题量")
+
+
+class ReplayMatrixShapeTests(unittest.TestCase):
+    """T06 补修二（离线侧结构）：实况矩阵两域齐备且与种子题集同源登记。"""
+
+    def test_matrix_covers_two_domains_on_registered_questions(self):
+        try:
+            from agent_ontology_rsi.evolution_center.replay import LIVE_MATRIX
+        except ModuleNotFoundError:
+            raise unittest.SkipTest("replay 运行面需要 agentscope（容器内执行）")
+
+        harness = json.loads((Settings.from_env().evolution_seed_file.parent / "harness-v1.json").read_text(encoding="utf-8"))
+        rows = {q["id"]: q for q in harness["questions"]}
+        domains = set()
+        for entry in LIVE_MATRIX:
+            question = rows[entry["question_id"]]
+            self.assertEqual(question["bundle_id"], "R_iter5", "实况矩阵必须绑定活跃基线发布包的题")
+            domains.add(entry["domain"])
+        self.assertEqual(domains, {"contract_ops", "hr_org"})
+
+    def test_memory_ledger_reports_bump_after_release_rows(self):
+        from agent_ontology_rsi.evolution_center.ledger import SeedDocument as SD
+
+        seed = SD(raw=json.loads(Settings.from_env().evolution_seed_file.read_text(encoding="utf-8")))
+        ledger = InMemoryEvolutionLedger.from_seed(seed, writer=True)
+        before = len(ledger.candidate("C_evo6_missing_blind")["report_ids"])
+        ledger.record_report({"id": "rep_live_C_evo6_missing_blind_candidate_release",
+                              "candidate_id": "C_evo6_missing_blind", "side": "candidate", "set_key": "release",
+                              "eval_batch_id": "live-C_evo6_missing_blind-20261211",
+                              "snapshot_version": "D_iter5", "dataset_version": "E_demo",
+                              "model_version": "M_demo", "harness_version": "H_iter6", "seeds": [20261211],
+                              "items": [], "aggregate": {"pass_rate": 100.0, "item_count": 3}})
+        after = ledger.candidate("C_evo6_missing_blind")["report_ids"]
+        self.assertEqual(len(after), before + 1)
+        self.assertIn("rep_live_C_evo6_missing_blind_candidate_release", after)
 
 
 if __name__ == "__main__":
