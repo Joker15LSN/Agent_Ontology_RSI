@@ -9,7 +9,8 @@ Three entry points, all runnable without a server and repeatable on the same dat
   writer identity to do it.
 * :func:`verify` re-derives the funnel and asserts the invariants this iteration is about —
   token ceiling, independent-question floor, no promotion on failure, desensitized content,
-  restricted scope preserved, and the per-role authorization matrix.
+  restricted scope preserved, no entry citing a trajectory the server cannot attribute, and the
+  per-role authorization matrix.
 
 Verification reads back through the *reader* identity rather than trusting what the builder
 held in memory, so a row that was written but is not readable (or is readable but was never
@@ -23,6 +24,7 @@ from typing import Any, Sequence
 from ..experience import scan_for_leaks
 from ..identity import DEMO_IDENTITIES, Identity
 from ..runtime import Settings
+from ..store import provenance_columns
 from .contracts import Entry, count_tokens, entry_from
 from .funnel import ExperienceFunnel
 from .grants import DEPARTMENT, PERSONAL, PUBLIC, scope_for
@@ -123,6 +125,9 @@ def verify(settings: Settings, store: Any, *, repository: Any = None, limit: int
     published = reader.entries()
 
     episodes = [entry for entry in published if entry.stage == "episode"]
+    provenance_by_trace = {
+        str(row.get("trace_id") or ""): provenance_columns(row) for row in traces
+    }
     patterns = [entry for entry in published if entry.stage == "pattern"]
     promoted = [entry for entry in published if entry.stage == "verified" and entry.source == "funnel"]
     candidate_status = {str(item.get("promotion_id")): str(item.get("status")) for item in funnel.candidates}
@@ -133,6 +138,15 @@ def verify(settings: Settings, store: Any, *, repository: Any = None, limit: int
 
     personal = next((entry for entry in published if entry.id == PERSONAL_ID), None)
     department = next((entry for entry in published if entry.id == DEPARTMENT_ID), None)
+    # 来源不可考的历史行不能因为默认章是 public 就被发布成本租户的公开经验。这里按种子的同一份规则
+    # 逐条复核已发布条目的证据句柄，而不是只信漏斗自己的 held 列表。
+    unattributed = [
+        f"{entry.id}/{item.trace_id[:12]}"
+        for entry in published
+        for item in entry.evidence
+        if item.trace_id
+        and funnel.scopes.origin_unknown(provenance_by_trace.get(item.trace_id, {"question_id": ""}))
+    ]
     over_budget = [
         entry.id
         for entry in episodes
@@ -200,6 +214,11 @@ def verify(settings: Settings, store: Any, *, repository: Any = None, limit: int
             f"personal={None if personal is None else personal.scope}/owner="
             f"{None if personal is None else personal.owner_subject}，department="
             f"{None if department is None else (department.scope, department.department)}",
+        ),
+        _check(
+            "unattributed-trace-not-published",
+            not unattributed,
+            f"引用了无服务端来源章轨迹的条目: {unattributed or '无'}（迁移 0010 之前的历史行停止复用，数据保留）",
         ),
         _check(
             "personal-entry-owner-only",

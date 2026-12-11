@@ -37,7 +37,13 @@ from agent_ontology_rsi.experience_center.contracts import (
     entry_from,
 )
 from agent_ontology_rsi.experience_center.funnel import ExperienceFunnel, Policy
-from agent_ontology_rsi.experience_center.grants import ExperienceGrant, scope_for
+from agent_ontology_rsi.experience_center.grants import (
+    UNKNOWN_ORIGIN,
+    ExperienceGrant,
+    honoured_trace_visibility,
+    scope_for,
+    shipped_scopes,
+)
 from agent_ontology_rsi.experience_center.repository import (
     ExperienceStoreUnavailable,
     JsonlExperienceStore,
@@ -199,13 +205,23 @@ class EpisodeStageTest(unittest.TestCase):
         produced, _ = funnel().episodes([trace("4" * 32, "q_hr", visibility="public")])
         self.assertEqual(produced[0].scope, "department", "种子声明的 department 不会被默认可见性放宽")
 
-    def test_legacy_row_without_provenance_still_publishes_as_public(self) -> None:
+    def test_a_row_without_a_server_stamp_is_held_out_of_public_experience(self) -> None:
+        """迁移 0010 之前写入的迭代 5 轨迹不再被发布成本租户的公开经验。
+
+        六列全空加一个 public 默认章只能证明"当时没盖过章"：它既不能证明这次运行只读了公开域，
+        也不能证明它是发布租户跑的。数据仍留在库里，但漏斗停止复用它；同一行一旦带上可信来源章就
+        照常发布，说明门槛是"有没有来源"，而不是"公开还是受限"。
+        """
         row = trace("5" * 32, "q_a")
         for key in ("tenant", "visibility", "owner_subject", "owner_department", "effective_domains"):
             row.pop(key)
         produced, held = funnel().episodes([row])
-        self.assertEqual([entry.id for entry in produced], ["exp-episode-" + "5" * 12])
-        self.assertEqual(held, [], "迁移 0010 之前入库的公开 Demo 轨迹仍可检索")
+        self.assertEqual(produced, [], "未知来源不得自动并入本租户经验")
+        self.assertEqual([item["trace_id"] for item in held], ["5" * 32])
+        self.assertIn("缺少服务端来源章", held[0]["reason"])
+        produced, held = funnel().episodes([trace("6" * 32, "q_a")])
+        self.assertEqual([entry.id for entry in produced], ["exp-episode-" + "6" * 12])
+        self.assertEqual(held, [], "带可信来源章的公开题目照常发布")
         self.assertEqual(produced[0].tenant, "T_ACME")
 
     def test_text_is_scrubbed_on_the_way_in_and_the_rules_are_recorded(self) -> None:
@@ -462,6 +478,40 @@ class GrantTest(unittest.TestCase):
         self.assertTrue(analyst.reads_trace(personal))
         self.assertFalse(operator.reads_trace(personal))
 
+    def test_an_unattributed_row_is_neither_public_nor_belonging_to_anyone(self) -> None:
+        """A default ``public`` stamp on a row nobody stamped is an absence of evidence, not proof.
+
+        The seed still bounds what it states: a question the seed declares department remains
+        replayable inside that department, while a question declared public has nothing left to
+        decide its origin, so no identity holding the handle may read it.  Questions outside the
+        governed set are the pre-iteration-5 public Demo contract and keep reading anonymously.
+        """
+        scopes = shipped_scopes(self.settings)
+        unattributed_cross_domain = {
+            "question_id": "q_d05_cross_domain", "tenant": "", "owner_subject": "",
+            "owner_role": "", "owner_department": "", "visibility": "public",
+            "effective_domains": [],
+        }
+        self.assertTrue(scopes.origin_unknown(unattributed_cross_domain))
+        self.assertEqual(
+            honoured_trace_visibility(self.settings, unattributed_cross_domain),
+            UNKNOWN_ORIGIN,
+            "未知来源不是一个可放宽的作用域，而是停止复用的结论",
+        )
+        for role in ("domain_analyst", "operator", "tenant_b_operator", "evaluator"):
+            self.assertFalse(
+                self.grant(role).reads_trace(unattributed_cross_domain, self.settings),
+                f"{role} may not replay a trajectory whose origin the server cannot state",
+            )
+        unattributed_headcount = {**unattributed_cross_domain, "question_id": "q_d05_hr_headcount"}
+        self.assertFalse(scopes.origin_unknown(unattributed_headcount), "题面声明仍是可信事实")
+        self.assertTrue(self.grant("domain_analyst").reads_trace(unattributed_headcount, self.settings))
+        self.assertFalse(self.grant("operator").reads_trace(unattributed_headcount, self.settings))
+        legacy_demo = {**unattributed_cross_domain, "question_id": "q_east_2026_signed"}
+        self.assertFalse(scopes.origin_unknown(legacy_demo), "旧版本公开契约的题目不受迭代 5 边界约束")
+        self.assertEqual(honoured_trace_visibility(self.settings, legacy_demo), "public")
+        self.assertTrue(self.grant("operator").reads_trace(legacy_demo, self.settings))
+
 
 class ProjectionTest(unittest.TestCase):
     def test_summary_never_carries_evidence_and_detail_never_grows_fields(self) -> None:
@@ -674,18 +724,7 @@ class HttpContractTest(unittest.TestCase):
         读侧继续按种子的域归属收紧，既不需要改动历史数据，也不依赖前端隐藏句柄。
         """
         handle = self._row("q_d05_hr_headcount")["trace_id"]
-        entry = self.store.trajectories[handle]
-        stamped = {key: entry[key] for key in PROVENANCE_KEYS}
-        entry.update(
-            {
-                "tenant": "",
-                "owner_subject": "",
-                "owner_role": "",
-                "owner_department": "",
-                "visibility": "public",
-                "effective_domains": [],
-            }
-        )
+        stamped = self.strip_provenance(handle)
         try:
             self.assertEqual(
                 self.client.get(f"/api/traces/{handle}", headers=self.header("domain_analyst")).status_code,
@@ -700,7 +739,67 @@ class HttpContractTest(unittest.TestCase):
                     role,
                 )
         finally:
-            entry.update(stamped)
+            self.store.trajectories[handle].update(stamped)
+
+    def strip_provenance(self, handle: str) -> dict[str, Any]:
+        """Rewrite one row as if migration 0010 had never run, and return what to restore."""
+        entry = self.store.trajectories[handle]
+        stamped = {key: entry[key] for key in PROVENANCE_KEYS}
+        entry.update(
+            {
+                "tenant": "",
+                "owner_subject": "",
+                "owner_role": "",
+                "owner_department": "",
+                "visibility": "public",
+                "effective_domains": [],
+            }
+        )
+        return stamped
+
+    def test_an_unattributed_iteration5_trace_replays_for_no_one(self) -> None:
+        """没有来源章的迭代 5 轨迹：越界要拒，无凭据也要拒，但数据本身保留。
+
+        默认章 ``public`` 只代表"当时没有盖过章"：一条真实的跨域运行读过人力数据、一次另一租户
+        被拒的运行，都会以同样的面目出现在旧卷里，而题面声明公开既不能证明它只读了公开域，也不能
+        证明它属于本租户。因此任何持有句柄的身份都是 404，匿名与伪造凭据是 401，轨迹与事件仍留在
+        库里等待可信依据。
+        """
+        handle = self._row("q_d05_cross_domain")["trace_id"]
+        stamped = self.strip_provenance(handle)
+        try:
+            self.assertEqual(
+                honoured_trace_visibility(self.settings, self.store.trace(handle)),
+                UNKNOWN_ORIGIN,
+            )
+            self.assertEqual(self.client.get(f"/api/traces/{handle}").status_code, 401, "无凭据不再白拿未知来源")
+            self.assertEqual(
+                self.client.get(f"/api/traces/{handle}", headers={"Authorization": "Bearer forged"}).status_code,
+                401,
+            )
+            for role in ("domain_analyst", "operator", "tenant_b_operator", "evaluator"):
+                self.assertEqual(
+                    self.client.get(f"/api/traces/{handle}", headers=self.header(role)).status_code,
+                    404,
+                    f"{role} must not inherit an origin the server never stamped",
+                )
+            stored = self.store.trace(handle)
+            self.assertTrue(stored["events"], "拒绝复用不等于删除受限数据")
+        finally:
+            self.store.trajectories[handle].update(stamped)
+
+    def test_a_pre_iteration5_demo_trace_keeps_reading_anonymously(self) -> None:
+        """确属旧版本公开契约的历史轨迹仍无凭据可读：收紧的是未知来源，不是"旧"本身。"""
+        handle = self._row("q_east_2026_signed")["trace_id"]
+        stamped = self.strip_provenance(handle)
+        try:
+            self.assertEqual(self.client.get(f"/api/traces/{handle}").status_code, 200)
+            self.assertEqual(
+                self.client.get(f"/api/traces/{handle}", headers=self.header("operator")).status_code,
+                200,
+            )
+        finally:
+            self.store.trajectories[handle].update(stamped)
 
     def _row(self, question_id: str, tenant: str = "T_ACME") -> dict[str, Any]:
         return next(

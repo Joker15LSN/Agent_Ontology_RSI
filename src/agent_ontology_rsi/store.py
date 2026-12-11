@@ -49,8 +49,14 @@ TRACE_PROVENANCE_COLUMNS = (
 
 
 def trace_provenance(record: Any) -> dict[str, Any]:
-    """The provenance of one ``TrajectoryRecord``, with the pre-iteration-5 defaults filled in."""
+    """The provenance of one ``TrajectoryRecord``, with the pre-iteration-5 defaults filled in.
+
+    ``question_id`` travels with the columns because the versioned seed decides a row's boundary
+    per question: an unattributed row is only bound by what its question declares, and which
+    questions the seed governs at all is itself a seed fact.
+    """
     return {
+        "question_id": str(getattr(record, "question_id", "") or ""),
         "tenant": str(getattr(record, "tenant", "") or ""),
         "owner_subject": str(getattr(record, "owner_subject", "") or ""),
         "owner_role": str(getattr(record, "owner_role", "") or ""),
@@ -63,6 +69,7 @@ def trace_provenance(record: Any) -> dict[str, Any]:
 def provenance_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     """Same defaults, read from a stored trajectory row instead of a record."""
     return {
+        "question_id": str(row.get("question_id") or ""),
         "tenant": str(row.get("tenant") or ""),
         "owner_subject": str(row.get("owner_subject") or ""),
         "owner_role": str(row.get("owner_role") or ""),
@@ -1261,6 +1268,7 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 def _insert_provenance(record: Any) -> dict[str, Any]:
     provenance = trace_provenance(record)
+    provenance.pop("question_id")  # already bound by the statement's own column
     domains = provenance.pop("effective_domains")
     provenance["effective_domains"] = json.dumps(domains, ensure_ascii=False)
     return provenance

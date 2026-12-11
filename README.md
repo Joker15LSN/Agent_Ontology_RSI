@@ -226,7 +226,7 @@ docker compose -p $P run -T --no-deps --rm experience-funnel .venv/bin/ontology-
 docker compose -p $P run -T --no-deps --rm experience-funnel .venv/bin/ontology-rsi experience-verify --limit 200
 ```
 
-`experience-build` 的回执给出四段计数（`stages`）、每条晋升判定与理由（`promotions`）、被 held out 的输入与原因（`held`）、超预算条目（`over_budget`）与泄漏点（`leaks`，应为 `[]`）。`experience-verify` 跑十二项：漏斗重复派生一致、写入条数与只读身份回读一致、episode 不超 600 token、pattern 题目数达门槛、`promo-d05-failed-run` 不出现在晋升结果、四个候选都有明确判定、发布集合零泄漏、受限作用域保留、个人条目仅归属人可读、部门条目守部门边界、公共经验的回放句柄被裁剪、页面身份写不动发布面（`ONTOLOGY_STORE=postgres` 时由 42501 拒绝）。种子四个候选里三个必须被拒——指标不达标、只在单域验证的跨域策略、候选运行失败，理由随回执落进审计。
+`experience-build` 的回执给出四段计数（`stages`）、每条晋升判定与理由（`promotions`）、被 held out 的输入与原因（`held`）、超预算条目（`over_budget`）与泄漏点（`leaks`，应为 `[]`）。`experience-verify` 跑十三项：漏斗重复派生一致、写入条数与只读身份回读一致、episode 不超 600 token、pattern 题目数达门槛、`promo-d05-failed-run` 不出现在晋升结果、四个候选都有明确判定、发布集合零泄漏、受限作用域保留、无服务端来源章的历史轨迹不被发布（按种子复核已发布条目的证据句柄）、个人条目仅归属人可读、部门条目守部门边界、公共经验的回放句柄被裁剪、页面身份写不动发布面（`ONTOLOGY_STORE=postgres` 时由 42501 拒绝）。种子四个候选里三个必须被拒——指标不达标、只在单域验证的跨域策略、候选运行失败，理由随回执落进审计。
 
 浏览契约与工作台同源，客户端只发 `stage`／`limit` 两个过滤参数，租户、身份、部门与受限范围一律由服务端从 token 推导：
 
@@ -237,7 +237,7 @@ curl -s localhost:18872/api/experience/exp-verified-caliber-repair -H "Authoriza
 
 `GET /api/experience` 返回 `{entries, stage, limit, available_stages}`，条目字段为 `id/stage/title/summary/domains/scope/updated_at`；`GET /api/experience/{id}` 另附 `evidence[{id,label,trace_id}]`／`metrics`／`promotion`，未授权时 `trace_id` 为 `null`（不是整条记录消失，也不是前端裁剪）。状态语义：缺凭证或验签失败 `401`；角色无经验作用域或该身份在本租户下一条读不到 `403`；条目不存在与条目在作用域外同一个 `404`（不泄露别的部门记过什么）；`stage` 非法或 `limit` 越界/非整数 `422`。晋升与核验没有 HTTP 入口——迁移 0009 把发布面建在独立 `experience` schema，页面身份 `demo_app` 只有 SELECT。
 
-句柄泄露不等于放行：`GET /api/traces/{trace_id}` 的受限分支按**同一份**服务端验签身份与轨迹自带的来源列判定（迁移 0010 为 `app.trajectory` 追加 `tenant`／`owner_subject`／`owner_role`／`owner_department`／`visibility`／`effective_domains`，历史行按 `public` 回填以保持 D01–D04 的公开轨迹与旧入口）。边界只看服务端可信的事实，不看调用方是否知道 id、也不看前端有没有隐藏句柄：一条章为 `public` 但运行确实持有过受限域（如 `hr_org`）的轨迹会被收紧到该受限域的归属部门，来源是别的租户的轨迹即使在种子里登记了本租户题目也不再走匿名公开入口。
+句柄泄露不等于放行：`GET /api/traces/{trace_id}` 的受限分支按**同一份**服务端验签身份与轨迹自带的来源列判定（迁移 0010 为 `app.trajectory` 追加 `tenant`／`owner_subject`／`owner_role`／`owner_department`／`visibility`／`effective_domains`，历史行按 `public` 回填以保持 D01–D04 的公开轨迹与旧入口——回填只是"当时没盖过章"的默认值，不是一次可信的归属认定）。来源根本无从判断的行按"停止复用"处理而不是按默认章放开：迁移 0010 之前写入、六列全空且题面自己声明公开的迭代 5 轨迹（如 `q_d05_cross_domain` 的历史成功/被拒运行），对任何有效身份都是 `404`、对匿名与伪造凭证是 `401`，行与事件保留在库里，漏斗也不会把它派成本租户经验。反过来，不在经验种子治理集内的 D01–D04 题目仍属旧版本公开契约，匿名 `200` 照旧；题面已声明受限的旧行则继续按种子域归属收紧。边界只看服务端可信的事实，不看调用方是否知道 id、也不看前端有没有隐藏句柄：一条章为 `public` 但运行确实持有过受限域（如 `hr_org`）的轨迹会被收紧到该受限域的归属部门，来源是别的租户的轨迹即使在种子里登记了本租户题目也不再走匿名公开入口。
 
 ```bash
 P=ontology-d05-backend
