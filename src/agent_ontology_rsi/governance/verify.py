@@ -5,7 +5,8 @@ bootstrap 把版本化种子（docker/seed/governance-v1.json）变成一串**�
 逐个 drive_to_decision，其中 ⑦ 预设驳回、⑧ 预设回滚，⑨–⑫ 是四类守卫拒绝用例。
 verify 不复述规则，只把断言读回 PostgreSQL：状态期望、11 项 DSL 覆盖、重试/幂等/
 审计链、探针契约（未登记、过滤白名单、上限 20 行）、影响面双实现对拍、身份隔离
-（候选写不进在线版本、页面/只读身份摸不到账本、审计不可改）与守卫回滚零残留。
+（候选写不进在线版本、页面/只读身份摸不到账本、审计不可改）与守卫回滚零残留，
+并核对治理业务投影与版本化种子按 ID + 内容一致（L4 快照锚定的读回证明）。
 
 同一实现同时服务 CLI 与验收——独立验收方复跑得到的就是这里逐条打印的证据。
 """
@@ -25,11 +26,12 @@ from .contracts import (
     parse_patch,
 )
 from .engine import GovernanceEngine
-from .evaluation import FIXED_SEED, HARNESS_ID
+from .evaluation import FIXED_SEED, HARNESS_ID, SNAPSHOT_ID
 from .grants import GOVERNANCE_GRANTS
 from .impact import analyze_impact, sql_impact_query
 from . import patch as patch_mod
 from . import probe as probe_mod
+from . import snapshot as snapshot_mod
 from .ledger import PostgresGovernanceLedger
 from ..identity import (
     AUTHORITATIVE_OWNER,
@@ -38,7 +40,7 @@ from ..identity import (
     authenticate,
     mint,
 )
-from ..runtime import GOVERNANCE_ASSETS_VERSION, Settings, clock_now
+from ..runtime import GOVERNANCE_ASSETS_VERSION, Settings, clock_now, load_seed_document
 
 #: 种子文档的期望终局（§2.3 状态机的可复现快照，验收对照同一张表）。
 EXPECTED_STATES: dict[str, str] = {
@@ -266,6 +268,16 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
         "probe_sources": document["probe_sources"],
     })
     probe_counts = _load_probe_data(writer_url, document["probe_data"])
+    # L4 业务读数锚定声明的快照版本：从版本化种子确定性物化治理专用只读业务投影。
+    try:
+        business_snapshot = snapshot_mod.materialize(
+            writer_url,
+            load_seed_document(settings.seed_file),
+            snapshot_id=SNAPSHOT_ID,
+            seed=FIXED_SEED,
+        )
+    except Exception as error:
+        business_snapshot = {"error": f"{type(error).__name__}: {str(error)[:200]}"}
 
     events_created = 0
     for event in document["events"]:
@@ -397,6 +409,7 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
     return {
         "assets_version": GOVERNANCE_ASSETS_VERSION,
         "probe_rows_loaded": probe_counts,
+        "business_snapshot": business_snapshot,
         "events_created": events_created,
         "event_duplicate_rejected_on_replay": duplicate_rejected,
         "issues_created": created,
@@ -412,6 +425,7 @@ def bootstrap(settings: Settings, *, database_url: str | None = None) -> dict[st
         "passed": (
             not mismatches and not protected_broken and not protected_candidates_missing
             and not candidates_unrecoverable and duplicate_rejected
+            and "error" not in business_snapshot
         ),
     }
 
@@ -827,6 +841,59 @@ def _evaluation_reports(settings: Settings, ledger: PostgresGovernanceLedger) ->
     }
 
 
+def _business_snapshot(settings: Settings) -> dict[str, Any]:
+    """业务投影按 ID 与内容双向可追溯：库内回读重算 vs 登记头 vs 种子重算三方一致。"""
+    expected = snapshot_mod.build_projection(load_seed_document(settings.seed_file))
+    try:
+        with _connect(settings.governance_database_url) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT content_sha256, generator_version, seed FROM governance.business_snapshot"
+                " WHERE snapshot_id = %s",
+                (SNAPSHOT_ID,),
+            )
+            head = cursor.fetchone()
+            cursor.execute(
+                "SELECT contract_id, region, signed_year, amount_wan, caliber"
+                " FROM governance.snap_contract WHERE snapshot_id = %s",
+                (SNAPSHOT_ID,),
+            )
+            contracts = [
+                [row["contract_id"], row["region"], int(row["signed_year"]),
+                 f"{row['amount_wan']:.2f}", row["caliber"]]
+                for row in cursor.fetchall()
+            ]
+            cursor.execute(
+                "SELECT constraint_id, severity, COALESCE(mandatory_caliber, '') AS mandatory_caliber, rule"
+                " FROM governance.snap_constraint WHERE snapshot_id = %s",
+                (SNAPSHOT_ID,),
+            )
+            constraints = [
+                [row["constraint_id"], row["severity"], row["mandatory_caliber"], row["rule"]]
+                for row in cursor.fetchall()
+            ]
+    except Exception as error:
+        return {"ok": False, "diagnostic": f"治理业务投影不可读: {type(error).__name__}: {str(error)[:160]}"}
+    if head is None:
+        return {"ok": False, "diagnostic": f"快照 {SNAPSHOT_ID} 缺失：需运行 governance-bootstrap 物化只读业务投影"}
+    recomputed = snapshot_mod.canonical_sha256(sorted(contracts), sorted(constraints))
+    ok = bool(
+        head["content_sha256"] == expected["content_sha256"] == recomputed
+        and sorted(contracts) == sorted(expected["contracts"])
+        and sorted(constraints) == sorted(expected["constraints"])
+        and int(head["seed"]) == FIXED_SEED
+    )
+    return {
+        "snapshot_id": SNAPSHOT_ID,
+        "generator_version": head["generator_version"],
+        "rows": {"contracts": len(contracts), "constraints": len(constraints)},
+        "seed_content_sha256": expected["content_sha256"],
+        "stored_content_sha256": head["content_sha256"],
+        "recomputed_content_sha256": recomputed,
+        "diagnostic": "" if ok else "投影内容与版本化种子不一致（内容被改动或种子更新后未重跑 bootstrap）",
+        "ok": ok,
+    }
+
+
 def verify(settings: Settings) -> dict[str, Any]:
     document = load_document(settings)
     ledger, _ = _engine(settings)
@@ -850,6 +917,7 @@ def verify(settings: Settings) -> dict[str, Any]:
     isolation = _isolation_probes(settings)
     residue = _rollback_residue(settings)
     reports = _evaluation_reports(settings, ledger)
+    business_snapshot = _business_snapshot(settings)
     passed = bool(
         not mismatches
         and not protected_broken
@@ -863,6 +931,7 @@ def verify(settings: Settings) -> dict[str, Any]:
         and isolation["ok"]
         and residue["ok"]
         and reports["ok"]
+        and business_snapshot["ok"]
     )
     return {
         "states": states,
@@ -880,5 +949,6 @@ def verify(settings: Settings) -> dict[str, Any]:
         "isolation_probes": isolation,
         "rollback_residue": residue,
         "evaluation_reports": reports,
+        "business_snapshot": business_snapshot,
         "passed": passed,
     }

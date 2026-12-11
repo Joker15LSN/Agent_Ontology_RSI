@@ -35,6 +35,7 @@ from ..demo_model import (
 from ..ontology.contracts import ResolveRequest
 from ..script import DemoScript
 from ..tools import READ_ONLY_PERMISSION, DemoTools, RunCollector, _json_response
+from .snapshot import SnapshotUnavailable
 
 L4_BROWSE_LIMIT = 5
 L4_RESOLVE_DEPTH = 2
@@ -277,7 +278,12 @@ class GovernanceTaskTools:
             collector=self.collector,
             script=DemoScript("script-v1", "governance", ()),
         )
-        chunk = await demo.query_contract_metric(region, int(signed_year), caliber)
+        try:
+            chunk = await demo.query_contract_metric(region, int(signed_year), caliber)
+        except SnapshotUnavailable as error:
+            # 快照缺失/不可达/版本不匹配是评估结论，不是评估器崩溃——留诊断给评分。
+            self.business_results.append({"snapshot_error": str(error)})
+            return _json_response({"error": str(error)})
         payload = getattr(chunk, "metadata", None)
         self.business_results.append(dict(payload) if isinstance(payload, dict) else {})
         return chunk
@@ -307,6 +313,8 @@ def _score_business_outcome(
     required = bool(tool_results) or (
         not outcome and demands_business_value(task.get("query", ""))
     )
+    if business and business.get("snapshot_error"):
+        return False, f"业务快照不可用：{business['snapshot_error']}", required
     if tool_results or (required and not outcome):
         if business is None:
             reason = "声明的业务取数未执行（缺只读快照或取数参数推导失败）" if tool_results \
