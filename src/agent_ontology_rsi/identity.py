@@ -38,6 +38,8 @@ TENANT_B_OPERATOR = "tenant_b_operator"
 # 迭代 4 治理面：L1/L2 签批人与 L3 权威 Owner（Owner 绑定见 governance/grants.py）。
 GOVERNANCE_APPROVER = "governance_approver"
 AUTHORITATIVE_OWNER = "authoritative_owner"
+# 迭代 6 版本中心：签批与发布分离——审批走既有治理角色，只有发布经理能改灰度权重。
+RELEASE_MANAGER = "release_manager"
 
 # subject / role / 页面展示名。角色划分对应规格 §5.4 的评测集访问边界。
 DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
@@ -49,6 +51,7 @@ DEMO_IDENTITIES: dict[str, tuple[str, str]] = {
     TENANT_B_OPERATOR: ("demo-tenant-b-operator", "北辰集团操作员（Demo）"),
     GOVERNANCE_APPROVER: ("demo-governance-approver", "治理签批人（Demo）"),
     AUTHORITATIVE_OWNER: ("demo-authoritative-owner", "权威口径 Owner（Demo）"),
+    RELEASE_MANAGER: ("demo-release-manager", "发布经理（Demo）"),
 }
 
 

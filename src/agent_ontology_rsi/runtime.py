@@ -23,10 +23,17 @@ GOVERNANCE_ASSETS_VERSION = "gov-v1"
 # 版本契约因此不受影响；新增的发布包、场景脚本与人力组织域事实都走这一份资产。
 HARNESS_ASSETS_DIR = PROJECT_ROOT / "docker" / "harness" / "v1"
 HARNESS_ASSETS_VERSION = "harness-assets-v1"
+# 迭代 6：候选 harness 的可进化层走 v2 资产树——v1 逐字不动，基线运行不受影响。
+# 清单自报版本，装载方按声明的版本校验，版本对不上即拒绝装配（同 HarnessAssets 的规则）。
+HARNESS_ASSETS_V2_DIR = PROJECT_ROOT / "docker" / "harness" / "v2"
+HARNESS_ASSETS_V2_VERSION = "harness-assets-v2"
 HARNESS_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "harness-v1.json"
 HARNESS_SEED_VERSION = "harness-v1"
 EXPERIENCE_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "experience-v1.json"
 EXPERIENCE_SEED_VERSION = "exp-v1"
+# 迭代 6：离线优化面的候选池、成对复验报告与版本中心 GitOps 注册定义共用这一份种子。
+EVOLUTION_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "evolution-v1.json"
+EVOLUTION_SEED_VERSION = "evo-v1"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
@@ -55,6 +62,9 @@ DEMO_ONTOLOGY_DATABASE_URL = "postgresql://demo_ontology:demo_ontology@db:5432/o
 DEMO_GOVERNANCE_DATABASE_URL = "postgresql://demo_governance:demo_governance@db:5432/ontology_demo"
 DEMO_CANDIDATE_DATABASE_URL = "postgresql://demo_candidate_writer:demo_candidate_writer@db:5432/ontology_demo"
 DEMO_PROBE_DATABASE_URL = "postgresql://demo_probe:demo_probe@db:5432/ontology_demo"
+# 迭代 6：版本中心身份。api 容器持有一条串即可——读取门控证据与灰度路由、写入发布决策与
+# 权重都归它；优化面的候选与报告表对该身份只有 SELECT，写入口径只在离线命令里（0011）。
+DEMO_RELEASE_DATABASE_URL = "postgresql://demo_release:demo_release@db:5432/ontology_demo"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -92,6 +102,10 @@ class Settings:
     harness_assets_dir: Path = HARNESS_ASSETS_DIR
     harness_seed_file: Path = HARNESS_SEED_FILE
     experience_seed_file: Path = EXPERIENCE_SEED_FILE
+    # 迭代 6：v2 候选资产树、优化面种子与版本中心身份各自独立，缺失时在线运行回退基线。
+    harness_assets_v2_dir: Path = HARNESS_ASSETS_V2_DIR
+    evolution_seed_file: Path = EVOLUTION_SEED_FILE
+    release_database_url: str = DEMO_RELEASE_DATABASE_URL
     # 迭代 5 的工作区：内核把压缩上下文与超大工具结果落到这里。它只是 offloader 的落点，
     # 工作区自带的文件/命令工具不会因此注册（工具集合只来自发布包的工具注册表）。
     workspace_dir: Path = PROJECT_ROOT / "data" / "workspace"
@@ -139,6 +153,9 @@ class Settings:
             harness_assets_dir=Path(_env("HARNESS_ASSET_DIR", str(HARNESS_ASSETS_DIR))),
             harness_seed_file=Path(_env("HARNESS_SEED_FILE", str(HARNESS_SEED_FILE))),
             experience_seed_file=Path(_env("EXPERIENCE_SEED_FILE", str(EXPERIENCE_SEED_FILE))),
+            harness_assets_v2_dir=Path(_env("HARNESS_ASSET_V2_DIR", str(HARNESS_ASSETS_V2_DIR))),
+            evolution_seed_file=Path(_env("EVOLUTION_SEED_FILE", str(EVOLUTION_SEED_FILE))),
+            release_database_url=_env("ONTOLOGY_RELEASE_DATABASE_URL", DEMO_RELEASE_DATABASE_URL),
             workspace_dir=Path(_env("ONTOLOGY_WORKSPACE_DIR", str(PROJECT_ROOT / "data" / "workspace"))),
             snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),
             demo_clock=_env("ONTOLOGY_DEMO_CLOCK"),

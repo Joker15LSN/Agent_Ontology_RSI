@@ -56,6 +56,11 @@ from .online import generate_demo_trace
 from .ontology.http import make_reader
 from .ontology.http import router as ontology_router
 from .governance.http import router as governance_router
+# 迭代 6：演化证据与版本中心发布面同源同凭证；路由只在流开始时解析一次归属。
+from .evolution_center.http import router as evolution_router
+from .release_center.http import router as release_router
+from .release_center.http import _ledger as _release_ledger
+from .release_center.routing import route_release
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
 from .telemetry import Observability
@@ -101,6 +106,9 @@ app.include_router(ontology_router)
 app.include_router(governance_router)
 # 迭代 5 经验浏览面：同源同凭证，只读，授权与脱敏都在服务端（见 experience_center/http.py）。
 app.include_router(experience_router)
+# 迭代 6 演化证据面（只读）与版本中心发布面（合法写路径），见各自 http 模块。
+app.include_router(evolution_router)
+app.include_router(release_router)
 
 
 def _store(request: Request) -> RuntimeData:
@@ -239,9 +247,14 @@ async def run(request: Request, payload: RunRequest) -> Any:
     # 可声明的角色）；带令牌就必须验得过，伪造的令牌不会退化成默认作用域。
     identity = _run_identity(request)
 
+    # 迭代 6：服务端灰度路由在流开始时解析一次——命中的 run 绑定候选发布包的资产树与
+    # 版本锚点并随流传递（粘滞），此后放量/回退都不改变这次运行；账本不可达返回 None，
+    # 即回到既有 D01 在线锚点路径，非灰度场景的入口与行为完全不变。
+    release = route_release(_release_ledger(request), question.id)
+
     async def frames() -> AsyncIterator[str]:
         try:
-            async for frame in harness.stream(question.id, identity=identity):
+            async for frame in harness.stream(question.id, identity=identity, release=release):
                 yield _sse(frame)
         except Exception as error:  # the stream already started: report, never raise
             yield _sse(RunFrame(name="run_error", data={"message": f"{type(error).__name__}: {error}"}))

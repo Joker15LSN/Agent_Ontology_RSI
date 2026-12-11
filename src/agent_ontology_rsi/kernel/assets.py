@@ -163,13 +163,22 @@ class HarnessAssets:
     seed: dict[str, Any]
 
     @classmethod
-    def load(cls, root: Path | str = DEFAULT_ASSETS_DIR, seed: Mapping[str, Any] | None = None) -> "HarnessAssets":
+    def load(
+        cls,
+        root: Path | str = DEFAULT_ASSETS_DIR,
+        seed: Mapping[str, Any] | None = None,
+        *,
+        expected_version: str | None = None,
+    ) -> "HarnessAssets":
         base = Path(root)
+        # 迭代 6 起同一内核可装载多棵资产树（v1 基线 / v2 候选）：装载方声明它期望的版本，
+        # 清单自报值对不上即拒绝，v2 目录不可能被误当成基线树装配。
+        wanted = expected_version or EXPECTED_MANIFEST_VERSION
         manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
         declared = manifest.get("harness_assets_version")
-        if declared != EXPECTED_MANIFEST_VERSION:
+        if declared != wanted:
             raise PolicyAssemblyError(
-                f"{base / 'manifest.json'} declares {declared!r}, expected {EXPECTED_MANIFEST_VERSION!r}"
+                f"{base / 'manifest.json'} declares {declared!r}, expected {wanted!r}"
             )
         components = {
             item["id"]: Component(**{key: item[key] for key in Component.__dataclass_fields__})

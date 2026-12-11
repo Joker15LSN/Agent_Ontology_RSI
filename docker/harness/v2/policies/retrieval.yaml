@@ -1,0 +1,13 @@
+component: ontology_retrieval
+version: retrieval-v2
+seam: MiddlewareBase.on_acting
+scope_delta: {}
+# 本体检索预算：Top-K 与分数下限在工具返回后由内核裁剪，事件载荷记录裁剪前后的差值。
+# 迭代 6 ACE 增量：放宽 Top-K 与分数下限提高召回，不改内核。
+top_k: 6
+score_floor: 0.45
+max_hops: 2
+fusion:
+  exact_bonus: 0.2
+  alias_weight: 0.8
+next_anchor: retrieval-v3

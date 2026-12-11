@@ -1,0 +1,429 @@
+"""发布账本双适配器：乐观修订、幂等重放与权重守恒在同一写入路径里落地。
+
+三条不变量，两个适配器行为逐条对齐（内存供 selfcheck/单测，PostgreSQL 供 Compose）：
+
+1. **修订号乐观锁**：``expected_revision`` 与行内 ``revision`` 不符即 409；PostgreSQL 侧
+   最终写用 ``UPDATE ... WHERE revision = %(expected)s`` 做 CAS，并发下只有一个成功，
+   另一个整笔事务回滚——两条行（候选与基线）要么一起变，要么都不变。
+2. **幂等重放**：``Idempotency-Key`` 在 ``release_decision`` 上唯一。同键同体返回重放标记，
+   同键不同体是 409 冲突，绝不二次改权重。
+3. **权重守恒**：稳定发布与灰度发布的权重之和恒为 100，由 ``_apply_weights`` 在单次
+   写入里同时更新两行，应用层与 SQL 层都不给"半更新"留窗口。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Iterator, Sequence
+
+from ..runtime import Settings
+from .contracts import (
+    DecisionRequest,
+    ReleaseConflict,
+    ReleaseInvisible,
+    ReleaseInvalid,
+    RolloutRequest,
+    decision_target,
+    rollout_target,
+)
+from .grants import authorize_decision, authorize_rollout
+
+RELEASE_COLUMNS = (
+    "release_id",
+    "title",
+    "status",
+    "revision",
+    "weight_percent",
+    "risk_tier",
+    "candidate_id",
+    "baseline_release_id",
+    "assets_dir",
+    "assets_version",
+    "harness_version",
+    "canary_questions",
+    "anchors",
+    "compatibility",
+    "approvals",
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def body_hash(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _stable_peer(rows: Sequence[dict[str, Any]], target: dict[str, Any]) -> dict[str, Any] | None:
+    """权重配平对象：优先按登记的基线，其次按当前稳定行。"""
+    wanted = target.get("baseline_release_id")
+    if wanted:
+        row = next((item for item in rows if item["id"] == wanted and item is not target), None)
+        if row is not None:
+            return row
+    return next(
+        (item for item in rows if item is not target and item["status"] == "stable"),
+        None,
+    )
+
+
+def _apply_weights(target: dict[str, Any], peer: dict[str, Any] | None, to_status: str, weight: int) -> None:
+    """权重守恒的唯一变更处：目标与基线的状态/权重一起落定，修订号由写侧 bump。"""
+    target["status"] = to_status
+    target["weight_percent"] = weight
+    if peer is None:
+        return
+    if to_status == "stable":
+        peer["weight_percent"] = 0
+        peer["status"] = "retired"
+    elif to_status in ("canary", "rolled_back"):
+        peer["weight_percent"] = 100 - weight
+
+
+@dataclass
+class _LedgerBase:
+    """共享的业务次序：重放 → 修订 → 授权 → 状态机 → 写入。子类只管行从哪来、往哪写。"""
+
+    def rows(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get(self, release_id: str) -> dict[str, Any] | None:
+        return next((row for row in self.rows() if row["id"] == release_id), None)
+
+    def decide(
+        self,
+        release_id: str,
+        request: DecisionRequest,
+        *,
+        actor: dict[str, Any],
+        roles: Sequence[str],
+        idempotency_key: str,
+    ) -> tuple[dict[str, Any], bool]:
+        payload = request.model_dump()
+        row = self.get(release_id)
+        if row is None:
+            raise ReleaseInvisible(f"发布 {release_id} 不可见")
+        replay = self._replay(row, idempotency_key, payload)
+        if replay is not None:
+            return replay, True
+        self._check_revision(row, request.expected_revision)
+        authorize_decision(row, roles, request.decision)
+        to_status = decision_target(str(row["status"]), request.decision)
+        if to_status is None:  # authorize 已挡，防御性双保险
+            raise ReleaseConflict(f"状态 {row['status']} 不接受 {request.decision}")
+        weight = 0 if to_status == "rolled_back" else int(row.get("weight_percent") or 0)
+        peer = _stable_peer(self.rows(), row) if to_status == "rolled_back" else None
+        return (
+            self._commit(
+                row,
+                peer,
+                to_status=to_status,
+                weight=weight,
+                action=f"decision:{request.decision}",
+                request=payload,
+                actor=actor,
+                idempotency_key=idempotency_key,
+                note=request.reason,
+            ),
+            False,
+        )
+
+    def rollout(
+        self,
+        release_id: str,
+        request: RolloutRequest,
+        *,
+        actor: dict[str, Any],
+        roles: Sequence[str],
+        idempotency_key: str,
+    ) -> tuple[dict[str, Any], bool]:
+        payload = request.model_dump()
+        row = self.get(release_id)
+        if row is None:
+            raise ReleaseInvisible(f"发布 {release_id} 不可见")
+        replay = self._replay(row, idempotency_key, payload)
+        if replay is not None:
+            return replay, True
+        self._check_revision(row, request.expected_revision)
+        authorize_rollout(row, roles)
+        to_status = rollout_target(str(row["status"]), request.weight_percent)
+        if to_status is None:
+            raise ReleaseConflict(f"状态 {row['status']} 不允许放量到 {request.weight_percent}%")
+        peer = _stable_peer(self.rows(), row)
+        if peer is None and request.weight_percent < 100:
+            raise ReleaseConflict("缺少稳定基线发布，权重守恒无法配平")
+        return (
+            self._commit(
+                row,
+                peer,
+                to_status=to_status,
+                weight=request.weight_percent,
+                action=f"rollout:{request.weight_percent}",
+                request=payload,
+                actor=actor,
+                idempotency_key=idempotency_key,
+                note=request.reason,
+            ),
+            False,
+        )
+
+    def _check_revision(self, row: dict[str, Any], expected: int) -> None:
+        if int(row.get("revision") or 0) != int(expected):
+            raise ReleaseConflict(f"修订号过期：当前 {row.get('revision')}，请求期望 {expected}，请重读后重试")
+
+    def _replay(self, row: dict[str, Any], key: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        digest = body_hash(payload)
+        for entry in row.get("decisions") or []:
+            if entry.get("idempotency_key") == key:
+                if entry.get("body_hash") != digest:
+                    raise ReleaseConflict("Idempotency-Key 已用于不同的请求体")
+                return row
+        return None
+
+    def _commit(
+        self,
+        row: dict[str, Any],
+        peer: dict[str, Any] | None,
+        *,
+        to_status: str,
+        weight: int,
+        action: str,
+        request: dict[str, Any],
+        actor: dict[str, Any],
+        idempotency_key: str,
+        note: str,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def _decision_rows(
+        self,
+        row: dict[str, Any],
+        peer: dict[str, Any] | None,
+        *,
+        to_status: str,
+        weight: int,
+        action: str,
+        request: dict[str, Any],
+        actor: dict[str, Any],
+        idempotency_key: str,
+        note: str,
+    ) -> tuple[list[tuple[dict[str, Any], bool]], dict[str, Any], dict[str, Any]]:
+        """计算两行的新值与决策/审计文档，供两个适配器共用（返回含 touched 列表）。"""
+        snapshot_before = {str(item["id"]): int(item.get("revision") or 0) for item in filter_none(row, peer)}
+        _apply_weights(row, peer, to_status, weight)
+        stamp = _now_iso()
+        digest = body_hash(request)
+        # 行 ID 混入幂等键：同体重放走 UNIQUE(release_id, idempotency_key) 判定，
+        # 新键再发同体是合法的第二次写入，不能被主键碰撞误判为冲突。
+        row_digest = body_hash({"request": request, "key": idempotency_key})
+        decision = {
+            "id": f"dec_{row['id']}_{action}_{row_digest}",
+            "release_id": str(row["id"]),
+            "action": action,
+            "actor": actor,
+            "reason": note,
+            "at": stamp,
+            "idempotency_key": idempotency_key,
+            "body_hash": digest,
+            "from_revisions": snapshot_before,
+            "revision_after": int(row.get("revision") or 0) + 1,
+        }
+        audit = {
+            "id": f"aud_{row['id']}_{action}_{row_digest}",
+            "release_id": str(row["id"]),
+            "action": action,
+            "actor": actor,
+            "detail": {**request, "idempotency_key": idempotency_key, "from_revisions": snapshot_before},
+            "at": stamp,
+        }
+        touched = [(row, True)]
+        if peer is not None:
+            touched.append((peer, False))
+        return touched, decision, audit
+
+
+def filter_none(*items: dict[str, Any] | None) -> list[dict[str, Any]]:
+    return [item for item in items if item is not None]
+
+
+# ---------------------------------------------------------------------------
+# 内存适配器（selfcheck / 单测 / 无库回退）
+# ---------------------------------------------------------------------------
+@dataclass
+class InMemoryReleaseLedger(_LedgerBase):
+    release_rows: list[dict[str, Any]] = field(default_factory=list)
+
+    def rows(self) -> list[dict[str, Any]]:
+        return self.release_rows
+
+    def _commit(
+        self,
+        row: dict[str, Any],
+        peer: dict[str, Any] | None,
+        *,
+        to_status: str,
+        weight: int,
+        action: str,
+        request: dict[str, Any],
+        actor: dict[str, Any],
+        idempotency_key: str,
+        note: str,
+    ) -> dict[str, Any]:
+        touched, decision, audit = self._decision_rows(
+            row, peer, to_status=to_status, weight=weight, action=action,
+            request=request, actor=actor, idempotency_key=idempotency_key, note=note,
+        )
+        for item, is_target in touched:
+            item["revision"] = int(item.get("revision") or 0) + 1
+            item.setdefault("audit", []).append(
+                audit if is_target else {**audit, "id": f"aud_{item['id']}_{decision['id']}", "release_id": item["id"], "action": f"weight-balance:{action}"}
+            )
+            if is_target:
+                item.setdefault("decisions", []).append(decision)
+        return row
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL 适配器（Compose；HTTP 写身份 demo_release，离线引导身份同表同规则）
+# ---------------------------------------------------------------------------
+@dataclass
+class PostgresReleaseLedger(_LedgerBase):
+    dsn: str
+
+    @contextmanager
+    def _connect(self) -> Iterator[Any]:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(self.dsn, connect_timeout=5, row_factory=dict_row) as connection:
+            yield connection
+
+    def rows(self) -> list[dict[str, Any]]:
+        columns = ", ".join(RELEASE_COLUMNS)
+        with self._connect() as connection:
+            stored = [dict(row) for row in connection.execute(f"SELECT {columns} FROM versioncenter.release ORDER BY release_id").fetchall()]
+            decisions: dict[str, list[dict[str, Any]]] = {}
+            for row in connection.execute(
+                "SELECT release_id, document FROM versioncenter.release_decision ORDER BY created_at, id"
+            ).fetchall():
+                decisions.setdefault(str(row["release_id"]), []).append(dict(row["document"]))
+            audits: dict[str, list[dict[str, Any]]] = {}
+            for row in connection.execute(
+                "SELECT release_id, document FROM versioncenter.release_audit ORDER BY created_at, id"
+            ).fetchall():
+                audits.setdefault(str(row["release_id"]), []).append(dict(row["document"]))
+        out: list[dict[str, Any]] = []
+        for item in stored:
+            release_id = str(item.pop("release_id"))
+            item["id"] = release_id
+            item["decisions"] = decisions.get(release_id, [])
+            item["audit"] = audits.get(release_id, [])
+            out.append(item)
+        return out
+
+    def _commit(
+        self,
+        row: dict[str, Any],
+        peer: dict[str, Any] | None,
+        *,
+        to_status: str,
+        weight: int,
+        action: str,
+        request: dict[str, Any],
+        actor: dict[str, Any],
+        idempotency_key: str,
+        note: str,
+    ) -> dict[str, Any]:
+        expected = {str(item["id"]): int(item.get("revision") or 0) for item in filter_none(row, peer)}
+        touched, decision, audit = self._decision_rows(
+            row, peer, to_status=to_status, weight=weight, action=action,
+            request=request, actor=actor, idempotency_key=idempotency_key, note=note,
+        )
+        with self._connect() as connection:
+            for item, _is_target in touched:
+                hit = connection.execute(
+                    """
+                    UPDATE versioncenter.release
+                    SET status = %(status)s, weight_percent = %(weight)s, revision = revision + 1
+                    WHERE release_id = %(id)s AND revision = %(expected)s
+                    RETURNING revision
+                    """,
+                    {"id": item["id"], "status": item["status"], "weight": int(item["weight_percent"]), "expected": expected[str(item["id"])]},
+                ).fetchone()
+                if hit is None:
+                    raise ReleaseConflict(f"并发写入抢先：{item['id']} 修订号已变化")
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO versioncenter.release_decision (id, release_id, action, idempotency_key, document)
+                    VALUES (%(id)s, %(release_id)s, %(action)s, %(key)s, %(document)s)
+                    """,
+                    {"id": decision["id"], "release_id": decision["release_id"], "action": action, "key": idempotency_key, "document": json.dumps(decision, ensure_ascii=False)},
+                )
+            except Exception as error:  # UNIQUE (release_id, idempotency_key) 兜底
+                if "duplicate key" in str(error):
+                    raise ReleaseConflict("Idempotency-Key 已用于该发布的另一次写入") from error
+                raise
+            connection.execute(
+                "INSERT INTO versioncenter.release_audit (id, release_id, action, document) VALUES (%(id)s, %(release_id)s, %(action)s, %(document)s)",
+                {"id": audit["id"], "release_id": audit["release_id"], "action": audit["action"], "document": json.dumps(audit, ensure_ascii=False)},
+            )
+            for item, is_target in touched:
+                if is_target:
+                    continue
+                peer_audit = {
+                    **audit,
+                    "id": f"aud_{item['id']}_{decision['id']}",
+                    "release_id": str(item["id"]),
+                    "action": f"weight-balance:{action}",
+                }
+                connection.execute(
+                    "INSERT INTO versioncenter.release_audit (id, release_id, action, document) VALUES (%(id)s, %(release_id)s, %(action)s, %(document)s)",
+                    {"id": peer_audit["id"], "release_id": peer_audit["release_id"], "action": peer_audit["action"], "document": json.dumps(peer_audit, ensure_ascii=False)},
+                )
+        for item, _is_target in touched:
+            item["revision"] = expected[str(item["id"])] + 1
+        row.setdefault("decisions", []).append(decision)
+        return row
+
+
+def make_ledger(settings: Settings, *, offline: bool = False) -> Any:
+    """组合根：HTTP 与离线入口都走 PostgreSQL 账本（写入身份由迁移角色区分）。
+
+    HTTP 用 ``release_database_url``（demo_release：versioncenter DML、无 evolution 写权），
+    离线引导用 ``database_url``（属主链路）。没有 PostgreSQL 时回退内存种子，selfcheck
+    与单测在同一套状态机上跑通。
+    """
+    if settings.store_backend == "postgres" and settings.release_database_url:
+        dsn = settings.database_url if offline and settings.database_url else settings.release_database_url
+        return PostgresReleaseLedger(dsn)
+    return InMemoryReleaseLedger(release_rows=_seed_releases(settings))
+
+
+def _seed_releases(settings: Settings) -> list[dict[str, Any]]:
+    from ..evolution_center.ledger import load_evolution_seed
+
+    if not settings.evolution_seed_file.exists():
+        return []
+    return load_evolution_seed(settings).releases
+
+
+def replay_guard(idempotency_key: str | None) -> str:
+    if not idempotency_key or not idempotency_key.strip():
+        raise ReleaseInvalid("POST 面必须携带 Idempotency-Key 头")
+    return idempotency_key.strip()
+
+
+__all__ = [
+    "InMemoryReleaseLedger",
+    "PostgresReleaseLedger",
+    "RELEASE_COLUMNS",
+    "body_hash",
+    "make_ledger",
+    "replay_guard",
+]

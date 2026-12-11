@@ -1,0 +1,10 @@
+component: tool_execution
+version: execution-v1
+seam: ToolMiddlewareBase.on_tool_call
+scope_delta: {}
+# 执行策略：每个 Demo 工具都会写运行 collector 或 agent state，因此并发度由策略显式声明，
+# 内核据此设置 is_concurrency_safe；重试预算耗尽后脚本化故障不再重试。
+concurrency: 1
+retry_budget: 2
+transient_delay_ms: 20
+param_completion: true

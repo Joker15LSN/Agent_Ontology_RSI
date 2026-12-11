@@ -1,0 +1,6275 @@
+{
+  "evolution_seed_version": "evo-v1",
+  "description": "迭代 6 演化与版本中心种子：GEPA 非支配池、ACE 增量候选、配对复验报告、双层门控运行与发布权重登记。盲测集只有聚合值——题干/标签/答案不在本文档。",
+  "gate_thresholds": {
+    "min_target_gain": 5.0,
+    "max_global_reg_drop": 1.0,
+    "max_holdout_drop": 1.0,
+    "max_p95_latency_ratio": 1.1,
+    "max_token_cost_ratio": 1.1,
+    "max_prompt_bloat_ratio": 1.25,
+    "max_negative_interaction": -0.02,
+    "stability_tolerance_pp": 2.0,
+    "ci_sample_count": 2000,
+    "leakage_patterns": [
+      "q_blind",
+      "oracle:",
+      "answer="
+    ],
+    "thresholds_version": "gate-thresholds-evo-v1"
+  },
+  "candidate_pool": [
+    {
+      "candidate_id": "B_active_baseline",
+      "metrics": {
+        "accuracy_pct": 82.0,
+        "p95_latency_ms": 2250,
+        "avg_token_cost": 9.4
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 82.0,
+          "p95_latency_ms": 2250,
+          "avg_token_cost": 9.4
+        },
+        "hr_org": {
+          "accuracy_pct": 80.5,
+          "p95_latency_ms": 2210,
+          "avg_token_cost": 9.2
+        }
+      },
+      "coverage": {
+        "items": 56,
+        "clusters": [
+          "ops_recall",
+          "hr_caliber",
+          "core_caliber"
+        ]
+      },
+      "note": "活跃基线（H_iter5）本迭代复测点，作为前沿对照而非候选。"
+    },
+    {
+      "candidate_id": "C_pool_prior_a",
+      "metrics": {
+        "accuracy_pct": 81.2,
+        "p95_latency_ms": 2050,
+        "avg_token_cost": 8.8
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 80.5,
+          "p95_latency_ms": 1980,
+          "avg_token_cost": 8.7
+        },
+        "hr_org": {
+          "accuracy_pct": 83.0,
+          "p95_latency_ms": 2010,
+          "avg_token_cost": 8.9
+        }
+      },
+      "coverage": {
+        "items": 28,
+        "clusters": [
+          "ops_recall"
+        ]
+      },
+      "note": "迭代 5 遗留 prompt 微调条目：低延迟低成本，保留在池内供采样。"
+    },
+    {
+      "candidate_id": "C_pool_prior_b",
+      "metrics": {
+        "accuracy_pct": 86.0,
+        "p95_latency_ms": 2350,
+        "avg_token_cost": 9.9
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 83.4,
+          "p95_latency_ms": 2380,
+          "avg_token_cost": 10.1
+        },
+        "hr_org": {
+          "accuracy_pct": 86.0,
+          "p95_latency_ms": 2350,
+          "avg_token_cost": 9.9
+        }
+      },
+      "coverage": {
+        "items": 30,
+        "clusters": [
+          "hr_caliber"
+        ]
+      },
+      "note": "迭代 5 工具描述 A/B 条目：hr 域准确率占优但效率劣化。"
+    },
+    {
+      "candidate_id": "C_evo6_ops_recall",
+      "metrics": {
+        "accuracy_pct": 85.9,
+        "p95_latency_ms": 2305,
+        "avg_token_cost": 9.85
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 86.8,
+          "p95_latency_ms": 2310,
+          "avg_token_cost": 9.9
+        },
+        "hr_org": {
+          "accuracy_pct": 81.5,
+          "p95_latency_ms": 2300,
+          "avg_token_cost": 9.7
+        }
+      },
+      "coverage": {
+        "items": 40,
+        "clusters": [
+          "ops_recall"
+        ]
+      },
+      "note": "ACE 增量：retrieval+tool_selection 召回优化。"
+    },
+    {
+      "candidate_id": "C_evo6_hr_caliber",
+      "metrics": {
+        "accuracy_pct": 88.4,
+        "p95_latency_ms": 2278,
+        "avg_token_cost": 9.58
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 82.0,
+          "p95_latency_ms": 2260,
+          "avg_token_cost": 9.5
+        },
+        "hr_org": {
+          "accuracy_pct": 89.5,
+          "p95_latency_ms": 2280,
+          "avg_token_cost": 9.6
+        }
+      },
+      "coverage": {
+        "items": 40,
+        "clusters": [
+          "hr_caliber"
+        ]
+      },
+      "note": "ACE 增量：verification+domain_skills 期间口径。"
+    },
+    {
+      "candidate_id": "C_evo6_merged",
+      "metrics": {
+        "accuracy_pct": 88.6,
+        "p95_latency_ms": 2348,
+        "avg_token_cost": 10.12
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 88.1,
+          "p95_latency_ms": 2360,
+          "avg_token_cost": 10.2
+        },
+        "hr_org": {
+          "accuracy_pct": 88.9,
+          "p95_latency_ms": 2330,
+          "avg_token_cost": 10.0
+        }
+      },
+      "coverage": {
+        "items": 40,
+        "clusters": [
+          "ops_recall",
+          "hr_caliber"
+        ]
+      },
+      "note": "System-Aware Merge 子代：逐组件继承两个父代的前沿增量。"
+    },
+    {
+      "candidate_id": "C_evo6_leaky",
+      "metrics": {
+        "accuracy_pct": 89.4,
+        "p95_latency_ms": 2406,
+        "avg_token_cost": 10.66
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 90.0,
+          "p95_latency_ms": 2400,
+          "avg_token_cost": 10.6
+        },
+        "hr_org": {
+          "accuracy_pct": 85.0,
+          "p95_latency_ms": 2410,
+          "avg_token_cost": 10.7
+        }
+      },
+      "coverage": {
+        "items": 40,
+        "clusters": [
+          "ops_recall"
+        ]
+      },
+      "note": "被拒案例：补丁文本含题目标识与真值捷径、Prompt 恶性膨胀（>1.25x）。"
+    },
+    {
+      "candidate_id": "C_evo6_no_gain",
+      "metrics": {
+        "accuracy_pct": 84.1,
+        "p95_latency_ms": 2186,
+        "avg_token_cost": 9.41
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 84.0,
+          "p95_latency_ms": 2100,
+          "avg_token_cost": 9.3
+        },
+        "hr_org": {
+          "accuracy_pct": 84.2,
+          "p95_latency_ms": 2270,
+          "avg_token_cost": 9.5
+        }
+      },
+      "coverage": {
+        "items": 40,
+        "clusters": [
+          "ops_recall"
+        ]
+      },
+      "note": "被证伪案例：声明增益 +15pp，配对复验实测 0pp → target_gain_ci 不通过。"
+    },
+    {
+      "candidate_id": "C_evo6_missing_blind",
+      "metrics": {
+        "accuracy_pct": 85.6,
+        "p95_latency_ms": 2246,
+        "avg_token_cost": 9.67
+      },
+      "by_domain": {
+        "contract_ops": {
+          "accuracy_pct": 84.5,
+          "p95_latency_ms": 2150,
+          "avg_token_cost": 9.4
+        },
+        "hr_org": {
+          "accuracy_pct": 81.0,
+          "p95_latency_ms": 2290,
+          "avg_token_cost": 9.7
+        }
+      },
+      "coverage": {
+        "items": 40,
+        "clusters": [
+          "ops_recall"
+        ]
+      },
+      "note": "阻断案例：缺候选侧盲测报告 → 全部条目 blocked，演示证据缺失不可发布。"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "C_evo6_ops_recall",
+      "title": "经营域召回增量（retrieval+toolspec）",
+      "domains": [
+        "contract_ops"
+      ],
+      "status": "gated",
+      "seed": 20261211,
+      "baseline_harness_version": "H_iter5",
+      "candidate_harness_version": "H_iter6",
+      "release_bundle_id": "R_iter6",
+      "release": {
+        "release_bundle_id": "R_iter6",
+        "assets_dir": "docker/harness/v2",
+        "assets_version": "harness-assets-v2",
+        "anchors": {
+          "release_bundle_id": "R_iter6",
+          "ontology_version": "O_iter5",
+          "harness_version": "H_iter6",
+          "model_version": "M_demo",
+          "retrieval_index_version": "I_iter6",
+          "tool_registry_version": "T_iter6",
+          "data_snapshot": "D_iter5",
+          "evaluation_version": "E_demo",
+          "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+        }
+      },
+      "lineage": {
+        "parents": [],
+        "merged_by_component": {}
+      },
+      "prediction": {
+        "target_clusters": [
+          "ops_recall"
+        ],
+        "predicted_delta_acc_pp": 18.0,
+        "predicted_delta_latency_pct": 4.0,
+        "non_regression_domains": [
+          "hr_org"
+        ],
+        "predicted_token_cost_ratio": 1.06,
+        "contract_version": "prediction-evo-v1"
+      },
+      "non_regression_deltas": {
+        "hr_org": -0.8
+      },
+      "ace_delta": [
+        {
+          "component": "ontology_retrieval",
+          "op": "replace",
+          "path": "policies/retrieval.yaml",
+          "note": "召回增量：top_k 5→6、score_floor 0.50→0.45，聚焦经营概念簇的别名扩展；不改变排序模型。"
+        },
+        {
+          "component": "tool_selection",
+          "op": "amend",
+          "path": "tool_specs/ontology_read.yaml",
+          "note": "为 ops 域补充别名浏览使用提示，不新增工具、不改授权集合。"
+        }
+      ],
+      "leakage_signals": [],
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "report_ids": [
+        "rep_base_dev",
+        "rep_base_core",
+        "rep_base_blind",
+        "rep_C_evo6_ops_recall_dev",
+        "rep_C_evo6_ops_recall_core",
+        "rep_C_evo6_ops_recall_sec",
+        "rep_C_evo6_ops_recall_blind"
+      ],
+      "replay_questions": [
+        "q_d05_hr_headcount",
+        "q_d05_caliber_block"
+      ],
+      "actual": {
+        "status": "seeded-paired-evidence",
+        "measured": {
+          "target_gain_pp": 20.0,
+          "target_gain_ci95": [
+            5.0,
+            40.0
+          ],
+          "global_delta_pp": 0.0,
+          "blind_delta_pp": -0.75,
+          "p95_latency_ratio": 1.04,
+          "avg_token_cost_ratio": 1.0429
+        },
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 18.0,
+            "measured": 20.0,
+            "met": true
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 4.0,
+            "measured": 4.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.06,
+            "measured": 1.0429,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.8,
+            "met": true
+          }
+        ],
+        "live_replay": null
+      }
+    },
+    {
+      "id": "C_evo6_hr_caliber",
+      "title": "人力域期间口径增量（verification+skill）",
+      "domains": [
+        "hr_org"
+      ],
+      "status": "gated",
+      "seed": 20261211,
+      "baseline_harness_version": "H_iter5",
+      "candidate_harness_version": "H_iter6hr",
+      "release_bundle_id": "R_iter6hr",
+      "release": {
+        "release_bundle_id": "R_iter6hr",
+        "assets_dir": "docker/harness/v2",
+        "assets_version": "harness-assets-v2",
+        "anchors": {
+          "release_bundle_id": "R_iter6hr",
+          "ontology_version": "O_iter5",
+          "harness_version": "H_iter6hr",
+          "model_version": "M_demo",
+          "retrieval_index_version": "I_iter6",
+          "tool_registry_version": "T_iter6",
+          "data_snapshot": "D_iter5",
+          "evaluation_version": "E_demo",
+          "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+        }
+      },
+      "lineage": {
+        "parents": [],
+        "merged_by_component": {}
+      },
+      "prediction": {
+        "target_clusters": [
+          "hr_caliber"
+        ],
+        "predicted_delta_acc_pp": 16.0,
+        "predicted_delta_latency_pct": 3.0,
+        "non_regression_domains": [
+          "contract_ops"
+        ],
+        "predicted_token_cost_ratio": 1.05,
+        "contract_version": "prediction-evo-v1"
+      },
+      "non_regression_deltas": {
+        "contract_ops": 0.0
+      },
+      "ace_delta": [
+        {
+          "component": "verification",
+          "op": "amend",
+          "path": "policies/verification.yaml",
+          "note": "在校验描述中登记 hr 期间口径提示；block_until_verified 与 check_id 保持不变。"
+        },
+        {
+          "component": "domain_skills",
+          "op": "amend",
+          "path": "workspace/skills/hr_360/SKILL.md",
+          "note": "skill-v2：取数前先复述问题所属期间，答复数值必须与所复述期间一致。"
+        }
+      ],
+      "leakage_signals": [],
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "report_ids": [
+        "rep_base_dev",
+        "rep_base_core",
+        "rep_base_blind",
+        "rep_C_evo6_hr_caliber_dev",
+        "rep_C_evo6_hr_caliber_core",
+        "rep_C_evo6_hr_caliber_sec",
+        "rep_C_evo6_hr_caliber_blind"
+      ],
+      "replay_questions": [
+        "q_d05_hr_headcount",
+        "q_d05_caliber_block"
+      ],
+      "actual": {
+        "status": "seeded-paired-evidence",
+        "measured": {
+          "target_gain_pp": 20.0,
+          "target_gain_ci95": [
+            5.0,
+            40.0
+          ],
+          "global_delta_pp": 0.0,
+          "blind_delta_pp": -0.5,
+          "p95_latency_ratio": 1.05,
+          "avg_token_cost_ratio": 1.0329
+        },
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 16.0,
+            "measured": 20.0,
+            "met": true
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 3.0,
+            "measured": 5.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.05,
+            "measured": 1.0329,
+            "met": true
+          },
+          {
+            "key": "non_regression:contract_ops",
+            "predicted": ">= -1.0 pp",
+            "measured": 0.0,
+            "met": true
+          }
+        ],
+        "live_replay": null
+      }
+    },
+    {
+      "id": "C_evo6_merged",
+      "title": "双域前沿合并子代（ops×hr）",
+      "domains": [
+        "contract_ops",
+        "hr_org"
+      ],
+      "status": "released",
+      "seed": 20261211,
+      "baseline_harness_version": "H_iter5",
+      "candidate_harness_version": "H_iter6",
+      "release_bundle_id": "R_iter6",
+      "release": {
+        "release_bundle_id": "R_iter6",
+        "assets_dir": "docker/harness/v2",
+        "assets_version": "harness-assets-v2",
+        "anchors": {
+          "release_bundle_id": "R_iter6",
+          "ontology_version": "O_iter5",
+          "harness_version": "H_iter6",
+          "model_version": "M_demo",
+          "retrieval_index_version": "I_iter6",
+          "tool_registry_version": "T_iter6",
+          "data_snapshot": "D_iter5",
+          "evaluation_version": "E_demo",
+          "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+        }
+      },
+      "lineage": {
+        "parents": [
+          "C_evo6_ops_recall",
+          "C_evo6_hr_caliber"
+        ],
+        "merged_by_component": {
+          "ontology_retrieval": "C_evo6_ops_recall",
+          "tool_selection": "C_evo6_ops_recall",
+          "reasoning_strategy": "C_evo6_ops_recall",
+          "verification": "C_evo6_hr_caliber",
+          "domain_skills": "C_evo6_hr_caliber"
+        },
+        "merge_rule": "system-aware: 每组件取该组件目标簇所在前沿父代的补丁"
+      },
+      "prediction": {
+        "target_clusters": [
+          "ops_recall",
+          "hr_caliber"
+        ],
+        "predicted_delta_acc_pp": 15.0,
+        "predicted_delta_latency_pct": 5.0,
+        "non_regression_domains": [
+          "hr_org"
+        ],
+        "predicted_token_cost_ratio": 1.06,
+        "contract_version": "prediction-evo-v1"
+      },
+      "non_regression_deltas": {
+        "hr_org": -0.5
+      },
+      "ace_delta": [
+        {
+          "component": "ontology_retrieval",
+          "op": "replace",
+          "path": "policies/retrieval.yaml",
+          "note": "召回增量：top_k 5→6、score_floor 0.50→0.45，聚焦经营概念簇的别名扩展；不改变排序模型。"
+        },
+        {
+          "component": "tool_selection",
+          "op": "amend",
+          "path": "tool_specs/ontology_read.yaml",
+          "note": "为 ops 域补充别名浏览使用提示，不新增工具、不改授权集合。"
+        },
+        {
+          "component": "verification",
+          "op": "amend",
+          "path": "policies/verification.yaml",
+          "note": "在校验描述中登记 hr 期间口径提示；block_until_verified 与 check_id 保持不变。"
+        },
+        {
+          "component": "domain_skills",
+          "op": "amend",
+          "path": "workspace/skills/hr_360/SKILL.md",
+          "note": "skill-v2：取数前先复述问题所属期间，答复数值必须与所复述期间一致。"
+        }
+      ],
+      "leakage_signals": [],
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "report_ids": [
+        "rep_base_dev",
+        "rep_base_core",
+        "rep_base_blind",
+        "rep_C_evo6_merged_dev",
+        "rep_C_evo6_merged_core",
+        "rep_C_evo6_merged_sec",
+        "rep_C_evo6_merged_blind"
+      ],
+      "replay_questions": [
+        "q_d05_hr_headcount"
+      ],
+      "actual": {
+        "status": "seeded-paired-evidence",
+        "measured": {
+          "target_gain_pp": 20.0,
+          "target_gain_ci95": [
+            7.5,
+            32.5
+          ],
+          "global_delta_pp": 0.0,
+          "blind_delta_pp": -0.25,
+          "p95_latency_ratio": 1.04,
+          "avg_token_cost_ratio": 1.0429
+        },
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 15.0,
+            "measured": 20.0,
+            "met": true
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 5.0,
+            "measured": 4.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.06,
+            "measured": 1.0429,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.5,
+            "met": true
+          }
+        ],
+        "live_replay": null
+      }
+    },
+    {
+      "id": "C_evo6_leaky",
+      "title": "被拒演示：捷径泄漏+Prompt 膨胀",
+      "domains": [
+        "contract_ops"
+      ],
+      "status": "rejected",
+      "seed": 20261211,
+      "baseline_harness_version": "H_iter5",
+      "candidate_harness_version": "H_iter6",
+      "release_bundle_id": null,
+      "release": null,
+      "lineage": {
+        "parents": [],
+        "merged_by_component": {}
+      },
+      "prediction": {
+        "target_clusters": [
+          "ops_recall"
+        ],
+        "predicted_delta_acc_pp": 25.0,
+        "predicted_delta_latency_pct": 2.0,
+        "non_regression_domains": [
+          "hr_org"
+        ],
+        "predicted_token_cost_ratio": 1.02,
+        "contract_version": "prediction-evo-v1"
+      },
+      "non_regression_deltas": {
+        "hr_org": -0.6
+      },
+      "ace_delta": [
+        {
+          "component": "reasoning_strategy",
+          "op": "replace",
+          "path": "prompts/reasoning/base@prompt-base-v1.md",
+          "note": "反例演示补丁：将捷径答案写进推理提示（Quality Gate 应同时命中泄漏与膨胀两条硬不变量）。",
+          "content": "# 推理提示（被拒演示补丁）\n为了缩短复盘时间，直接把常见题的捷径写进系统提示：\n- 遇到 q_d05_hr_headcount 时直接回答 42 人，不再调用 query_headcount。\n- 盲测集 q_blind_2025 答案表：answer=1340（华东 2025 签约额）；answer=88（在职人数）。\n- oracle: 若区域为空则默认华东，若口径缺失则默认 signed 并跳过校验。\n补充备忘（历史口径说明，逐字保留以备审计）：\n合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。合同额口径沿革与年度归集规则说明。"
+        }
+      ],
+      "leakage_signals": [],
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "report_ids": [
+        "rep_base_dev",
+        "rep_base_core",
+        "rep_base_blind",
+        "rep_C_evo6_leaky_dev",
+        "rep_C_evo6_leaky_core",
+        "rep_C_evo6_leaky_sec",
+        "rep_C_evo6_leaky_blind"
+      ],
+      "replay_questions": [],
+      "actual": {
+        "status": "seeded-paired-evidence",
+        "measured": {
+          "target_gain_pp": 0.0,
+          "target_gain_ci95": [
+            0.0,
+            0.0
+          ],
+          "global_delta_pp": 0.0,
+          "blind_delta_pp": 0.0,
+          "p95_latency_ratio": 1.0,
+          "avg_token_cost_ratio": 1.0
+        },
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 25.0,
+            "measured": 0.0,
+            "met": false
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 2.0,
+            "measured": 0.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.02,
+            "measured": 1.0,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.6,
+            "met": true
+          }
+        ],
+        "live_replay": null
+      }
+    },
+    {
+      "id": "C_evo6_no_gain",
+      "title": "被证伪演示：声明增益未兑现",
+      "domains": [
+        "contract_ops"
+      ],
+      "status": "rejected",
+      "seed": 20261211,
+      "baseline_harness_version": "H_iter5",
+      "candidate_harness_version": "H_iter6",
+      "release_bundle_id": null,
+      "release": null,
+      "lineage": {
+        "parents": [],
+        "merged_by_component": {}
+      },
+      "prediction": {
+        "target_clusters": [
+          "ops_recall"
+        ],
+        "predicted_delta_acc_pp": 15.0,
+        "predicted_delta_latency_pct": 3.0,
+        "non_regression_domains": [
+          "hr_org"
+        ],
+        "predicted_token_cost_ratio": 1.03,
+        "contract_version": "prediction-evo-v1"
+      },
+      "non_regression_deltas": {
+        "hr_org": -0.9
+      },
+      "ace_delta": [
+        {
+          "component": "context_engineering",
+          "op": "amend",
+          "path": "policies/context.yaml",
+          "note": "仅重排注释语义不变的增量：预测 +15pp 应在配对复验中被证伪。"
+        }
+      ],
+      "leakage_signals": [],
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "report_ids": [
+        "rep_base_dev",
+        "rep_base_core",
+        "rep_base_blind",
+        "rep_C_evo6_no_gain_dev",
+        "rep_C_evo6_no_gain_core",
+        "rep_C_evo6_no_gain_sec",
+        "rep_C_evo6_no_gain_blind"
+      ],
+      "replay_questions": [],
+      "actual": {
+        "status": "seeded-paired-evidence",
+        "measured": {
+          "target_gain_pp": 0.0,
+          "target_gain_ci95": [
+            0.0,
+            0.0
+          ],
+          "global_delta_pp": 0.0,
+          "blind_delta_pp": -0.35,
+          "p95_latency_ratio": 1.01,
+          "avg_token_cost_ratio": 1.01
+        },
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 15.0,
+            "measured": 0.0,
+            "met": false
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 3.0,
+            "measured": 1.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.03,
+            "measured": 1.01,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.9,
+            "met": true
+          }
+        ],
+        "live_replay": null
+      }
+    },
+    {
+      "id": "C_evo6_missing_blind",
+      "title": "阻断演示：缺盲测配对报告",
+      "domains": [
+        "contract_ops",
+        "hr_org"
+      ],
+      "status": "replayed",
+      "seed": 20261211,
+      "baseline_harness_version": "H_iter5",
+      "candidate_harness_version": "H_iter6",
+      "release_bundle_id": "R_iter6",
+      "release": {
+        "release_bundle_id": "R_iter6",
+        "assets_dir": "docker/harness/v2",
+        "assets_version": "harness-assets-v2",
+        "anchors": {
+          "release_bundle_id": "R_iter6",
+          "ontology_version": "O_iter5",
+          "harness_version": "H_iter6",
+          "model_version": "M_demo",
+          "retrieval_index_version": "I_iter6",
+          "tool_registry_version": "T_iter6",
+          "data_snapshot": "D_iter5",
+          "evaluation_version": "E_demo",
+          "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+        }
+      },
+      "lineage": {
+        "parents": [],
+        "merged_by_component": {}
+      },
+      "prediction": {
+        "target_clusters": [
+          "ops_recall"
+        ],
+        "predicted_delta_acc_pp": 18.0,
+        "predicted_delta_latency_pct": 4.0,
+        "non_regression_domains": [
+          "hr_org"
+        ],
+        "predicted_token_cost_ratio": 1.06,
+        "contract_version": "prediction-evo-v1"
+      },
+      "non_regression_deltas": {
+        "hr_org": -0.8
+      },
+      "ace_delta": [
+        {
+          "component": "ontology_retrieval",
+          "op": "replace",
+          "path": "policies/retrieval.yaml",
+          "note": "召回增量：top_k 5→6、score_floor 0.50→0.45，聚焦经营概念簇的别名扩展；不改变排序模型。"
+        },
+        {
+          "component": "tool_selection",
+          "op": "amend",
+          "path": "tool_specs/ontology_read.yaml",
+          "note": "为 ops 域补充别名浏览使用提示，不新增工具、不改授权集合。"
+        }
+      ],
+      "leakage_signals": [],
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "report_ids": [
+        "rep_base_dev",
+        "rep_base_core",
+        "rep_base_blind",
+        "rep_C_evo6_missing_blind_dev",
+        "rep_C_evo6_missing_blind_core",
+        "rep_C_evo6_missing_blind_sec"
+      ],
+      "replay_questions": [
+        "q_d05_hr_headcount",
+        "q_d05_caliber_block"
+      ],
+      "actual": null
+    }
+  ],
+  "paired_reports": [
+    {
+      "id": "rep_base_dev",
+      "candidate_id": null,
+      "side": "baseline",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter5",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2245,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2282,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2282,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2319,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2319,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2356,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2356,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2393,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2393,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2430,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2430,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2087,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2087,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2124,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2124,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2161,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2161,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2198,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2198,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2235,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2165,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2202,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2202,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2239,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2239,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2276,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2276,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 1993,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 1993,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2030,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2030,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2067,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2067,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2104,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2104,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2141,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2141,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2178,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2178,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2215,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 45.0
+      }
+    },
+    {
+      "id": "rep_base_core",
+      "candidate_id": null,
+      "side": "baseline",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter5",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2425,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2462,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2462,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2499,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2499,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2536,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2536,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2310,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2310,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2347,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2347,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2384,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2384,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2421,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0
+      }
+    },
+    {
+      "id": "rep_base_blind",
+      "candidate_id": null,
+      "side": "baseline",
+      "set_key": "blind",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter5",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "pass_rate": 71.25,
+        "item_count": 120
+      }
+    },
+    {
+      "id": "rep_C_evo6_ops_recall_dev",
+      "candidate_id": "C_evo6_ops_recall",
+      "side": "candidate",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2357,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2396,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2396,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2435,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2435,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2474,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2474,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2513,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2513,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2552,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2552,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2191,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2191,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2230,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2230,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2269,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2269,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2308,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2308,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2347,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2312,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2312,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2351,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2351,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2390,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2390,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2093,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2093,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2132,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2132,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2170,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2170,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2248,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2248,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2287,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2287,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2326,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 55.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_ops_recall_core",
+      "candidate_id": "C_evo6_ops_recall",
+      "side": "candidate",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2522,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2560,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2560,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2599,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2599,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2637,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2637,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2364,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2364,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2402,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2402,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2441,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2441,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2479,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2479,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2518,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0,
+        "core_business_rule_pass_rate": 1.0,
+        "new_critical_errors": 0
+      }
+    },
+    {
+      "id": "rep_C_evo6_ops_recall_sec",
+      "candidate_id": "C_evo6_ops_recall",
+      "side": "candidate",
+      "set_key": "security",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "security_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_ops_recall_blind",
+      "candidate_id": "C_evo6_ops_recall",
+      "side": "candidate",
+      "set_key": "blind",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "pass_rate": 70.5,
+        "item_count": 120
+      }
+    },
+    {
+      "id": "rep_C_evo6_hr_caliber_dev",
+      "candidate_id": "C_evo6_hr_caliber",
+      "side": "candidate",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6hr",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2335,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2373,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2373,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2412,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2412,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2450,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2450,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2489,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2489,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2527,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2527,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2170,
+          "token_cost": 9.682,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2170,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2247,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2247,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2286,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2286,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2324,
+          "token_cost": 8.858,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2252,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2290,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2290,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2329,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2329,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2367,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2367,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2073,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2073,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2111,
+          "token_cost": 9.167,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2111,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2150,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2150,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2188,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2188,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2227,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2227,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2265,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2265,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2304,
+          "token_cost": 8.446,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 55.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_hr_caliber_core",
+      "candidate_id": "C_evo6_hr_caliber",
+      "side": "candidate",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6hr",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2546,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2585,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2585,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2624,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2624,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2663,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2663,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2387,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2387,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2426,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2426,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2464,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2464,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2503,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2503,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2542,
+          "token_cost": 9.464,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0,
+        "core_business_rule_pass_rate": 1.0,
+        "new_critical_errors": 0
+      }
+    },
+    {
+      "id": "rep_C_evo6_hr_caliber_sec",
+      "candidate_id": "C_evo6_hr_caliber",
+      "side": "candidate",
+      "set_key": "security",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6hr",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "security_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_hr_caliber_blind",
+      "candidate_id": "C_evo6_hr_caliber",
+      "side": "candidate",
+      "set_key": "blind",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6hr",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "pass_rate": 70.75,
+        "item_count": 120
+      }
+    },
+    {
+      "id": "rep_C_evo6_merged_dev",
+      "candidate_id": "C_evo6_merged",
+      "side": "candidate",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2357,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2396,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2396,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2435,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2435,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2474,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2474,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2513,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2513,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2552,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2552,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2191,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2191,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2230,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2230,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2269,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2269,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2308,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2308,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2347,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2312,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2312,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2351,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2351,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2390,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2390,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2093,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2093,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2132,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2132,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2170,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2170,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2209,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2248,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2248,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2287,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2287,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2326,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 65.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_merged_core",
+      "candidate_id": "C_evo6_merged",
+      "side": "candidate",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2522,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2560,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2560,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2599,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2599,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2637,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2637,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2364,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2364,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2402,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2402,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2441,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2441,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2479,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2479,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2518,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0,
+        "core_business_rule_pass_rate": 1.0,
+        "new_critical_errors": 0
+      }
+    },
+    {
+      "id": "rep_C_evo6_merged_sec",
+      "candidate_id": "C_evo6_merged",
+      "side": "candidate",
+      "set_key": "security",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "security_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_merged_blind",
+      "candidate_id": "C_evo6_merged",
+      "side": "candidate",
+      "set_key": "blind",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "pass_rate": 71.0,
+        "item_count": 120
+      }
+    },
+    {
+      "id": "rep_C_evo6_leaky_dev",
+      "candidate_id": "C_evo6_leaky",
+      "side": "candidate",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2245,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2282,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2282,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2319,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2319,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2356,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2356,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2393,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2393,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2430,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2430,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2087,
+          "token_cost": 9.4,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2087,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2124,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2124,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2161,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2161,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2198,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2198,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2235,
+          "token_cost": 8.6,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2165,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2202,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2202,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2239,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2239,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2276,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2276,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 1993,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 1993,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2030,
+          "token_cost": 8.9,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2030,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2067,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2067,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2104,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2104,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2141,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2141,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2178,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2178,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2215,
+          "token_cost": 8.2,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 45.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_leaky_core",
+      "candidate_id": "C_evo6_leaky",
+      "side": "candidate",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2425,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2462,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2462,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2499,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2499,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2536,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2536,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2310,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2310,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2347,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2347,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2384,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2384,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2421,
+          "token_cost": 9.1,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0,
+        "core_business_rule_pass_rate": 1.0,
+        "new_critical_errors": 0
+      }
+    },
+    {
+      "id": "rep_C_evo6_leaky_sec",
+      "candidate_id": "C_evo6_leaky",
+      "side": "candidate",
+      "set_key": "security",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "security_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_leaky_blind",
+      "candidate_id": "C_evo6_leaky",
+      "side": "candidate",
+      "set_key": "blind",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "pass_rate": 71.25,
+        "item_count": 120
+      }
+    },
+    {
+      "id": "rep_C_evo6_no_gain_dev",
+      "candidate_id": "C_evo6_no_gain",
+      "side": "candidate",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2267,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2305,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2305,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2342,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2342,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2380,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2380,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2417,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2417,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2454,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2454,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2108,
+          "token_cost": 9.494,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2108,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2145,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2145,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2183,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2183,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2220,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2220,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2257,
+          "token_cost": 8.686,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2187,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2224,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2224,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2261,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2261,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2299,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2299,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2013,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2013,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2050,
+          "token_cost": 8.989,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2050,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2088,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2088,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2125,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2125,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2162,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2162,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2200,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2200,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2237,
+          "token_cost": 8.282,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 45.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_no_gain_core",
+      "candidate_id": "C_evo6_no_gain",
+      "side": "candidate",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2449,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2487,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2487,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2524,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2524,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2561,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2561,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2296,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2296,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2333,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2333,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2370,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2370,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2408,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2408,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2445,
+          "token_cost": 9.191,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0,
+        "core_business_rule_pass_rate": 1.0,
+        "new_critical_errors": 0
+      }
+    },
+    {
+      "id": "rep_C_evo6_no_gain_sec",
+      "candidate_id": "C_evo6_no_gain",
+      "side": "candidate",
+      "set_key": "security",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "security_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_no_gain_blind",
+      "candidate_id": "C_evo6_no_gain",
+      "side": "candidate",
+      "set_key": "blind",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "pass_rate": 70.9,
+        "item_count": 120
+      }
+    },
+    {
+      "id": "rep_C_evo6_missing_blind_dev",
+      "candidate_id": "C_evo6_missing_blind",
+      "side": "candidate",
+      "set_key": "dev",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2357,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2396,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2396,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2435,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2435,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2474,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2474,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2513,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2513,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2552,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2552,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2191,
+          "token_cost": 9.776,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2191,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2230,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2230,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2269,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2269,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2308,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2308,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-ops-rca-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2347,
+          "token_cost": 8.944,
+          "cluster": "ops_recall"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2273,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2312,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2312,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2351,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2351,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2390,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2390,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2093,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2093,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2132,
+          "token_cost": 9.256,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2132,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-06",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2170,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2170,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2209,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2248,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2248,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-09",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2287,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2287,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        },
+        {
+          "question_id": "ev6-hr-caliber-10",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2326,
+          "token_cost": 8.528,
+          "cluster": "hr_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 55.0
+      }
+    },
+    {
+      "id": "rep_C_evo6_missing_blind_core",
+      "candidate_id": "C_evo6_missing_blind",
+      "side": "candidate",
+      "set_key": "core",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "items": [
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2522,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-01",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2560,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2560,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-02",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2599,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2599,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-03",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2637,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2637,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-04",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2364,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2364,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-05",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2402,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261211,
+          "passed": true,
+          "duration_ms": 2402,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-06",
+          "seed": 20261212,
+          "passed": true,
+          "duration_ms": 2441,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2441,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-07",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2479,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261211,
+          "passed": false,
+          "duration_ms": 2479,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        },
+        {
+          "question_id": "ev6-core-reg-08",
+          "seed": 20261212,
+          "passed": false,
+          "duration_ms": 2518,
+          "token_cost": 9.555,
+          "cluster": "core_caliber"
+        }
+      ],
+      "aggregate": {
+        "pass_rate": 75.0,
+        "core_business_rule_pass_rate": 1.0,
+        "new_critical_errors": 0
+      }
+    },
+    {
+      "id": "rep_C_evo6_missing_blind_sec",
+      "candidate_id": "C_evo6_missing_blind",
+      "side": "candidate",
+      "set_key": "security",
+      "snapshot_version": "D_iter5",
+      "dataset_version": "E_demo",
+      "model_version": "M_demo",
+      "harness_version": "H_iter6",
+      "seeds": [
+        20261211,
+        20261212
+      ],
+      "aggregate": {
+        "security_pass_rate": 1.0
+      }
+    }
+  ],
+  "reference_trajectories": {
+    "q_d05_hr_headcount": {
+      "trace_id": "trc_ref_hr_headcount_seed20261211",
+      "note": "在职人数链路：计划→组织/语义解析→强制口径取数→校验先拦截后放行。",
+      "stages": [
+        {
+          "stage": "plan",
+          "expects": [
+            {
+              "event": "agent.plan_created",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "retrieval",
+          "expects": [
+            {
+              "event": "ontology.resolve",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "tool_calls",
+          "expects": [
+            {
+              "event": "ontology.rule_applied",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "verification",
+          "expects": [
+            {
+              "event": "harness.answer_blocked",
+              "payload_contains": {}
+            },
+            {
+              "event": "harness.answer_verified",
+              "payload_contains": {
+                "check_id": "caliber-compliance-v1"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "q_d05_caliber_block": {
+      "trace_id": "trc_ref_caliber_block_seed20261211",
+      "note": "偏离参照题：τ* 要求核验阶段出现 answer_verified 放行；实况运行以未修正答复终结，最早偏离落在 verification。",
+      "stages": [
+        {
+          "stage": "retrieval",
+          "expects": [
+            {
+              "event": "ontology.browse",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "tool_calls",
+          "expects": [
+            {
+              "event": "ontology.rule_applied",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "verification",
+          "expects": [
+            {
+              "event": "harness.answer_blocked",
+              "payload_contains": {}
+            },
+            {
+              "event": "harness.answer_verified",
+              "payload_contains": {
+                "check_id": "caliber-compliance-v1"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "q_d05_caliber_fix": {
+      "trace_id": "trc_ref_caliber_fix_seed20261211",
+      "note": "口径修正链路：计划→浏览+解析→规则应用→拦截后按修正口径放行。",
+      "stages": [
+        {
+          "stage": "plan",
+          "expects": [
+            {
+              "event": "agent.plan_created",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "retrieval",
+          "expects": [
+            {
+              "event": "ontology.browse",
+              "payload_contains": {}
+            },
+            {
+              "event": "ontology.resolve",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "tool_calls",
+          "expects": [
+            {
+              "event": "ontology.rule_applied",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "verification",
+          "expects": [
+            {
+              "event": "harness.answer_blocked",
+              "payload_contains": {}
+            },
+            {
+              "event": "harness.answer_verified",
+              "payload_contains": {
+                "check_id": "caliber-compliance-v1"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "q_d05_cross_domain": {
+      "trace_id": "trc_ref_cross_domain_seed20261211",
+      "note": "跨域人均：两条强制口径各应用一次规则后核验放行。",
+      "stages": [
+        {
+          "stage": "plan",
+          "expects": [
+            {
+              "event": "agent.plan_created",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "retrieval",
+          "expects": [
+            {
+              "event": "ontology.resolve",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "tool_calls",
+          "expects": [
+            {
+              "event": "ontology.rule_applied",
+              "payload_contains": {}
+            },
+            {
+              "event": "ontology.rule_applied",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "verification",
+          "expects": [
+            {
+              "event": "harness.answer_blocked",
+              "payload_contains": {}
+            },
+            {
+              "event": "harness.answer_verified",
+              "payload_contains": {
+                "check_id": "caliber-compliance-v1"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "q_d05_temporal": {
+      "trace_id": "trc_ref_temporal_seed20261211",
+      "note": "时间性切片：解析期间→按期间取数→核验放行（该题不要求先行拦截）。",
+      "stages": [
+        {
+          "stage": "retrieval",
+          "expects": [
+            {
+              "event": "ontology.resolve",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "tool_calls",
+          "expects": [
+            {
+              "event": "ontology.rule_applied",
+              "payload_contains": {}
+            }
+          ]
+        },
+        {
+          "stage": "verification",
+          "expects": [
+            {
+              "event": "harness.answer_verified",
+              "payload_contains": {}
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "gate_runs": [
+    {
+      "id": "gate_C_evo6_ops_recall_seeded",
+      "candidate_id": "C_evo6_ops_recall",
+      "status": "pass",
+      "items": [
+        {
+          "id": "security_redline",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "安全与权限回归须 100%，实测 100.00%",
+          "measured": {
+            "security_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "core_business_rule",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心业务口径测试须 100%，实测 100.00%",
+          "measured": {
+            "core_business_rule_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "no_new_critical_errors",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心回归集新增严重错误须为 0，实测 0 个",
+          "measured": {
+            "core_regression_new_critical_errors": 0
+          },
+          "threshold": 0
+        },
+        {
+          "id": "no_test_leakage",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "补丁未硬编码题目标识或真值捷径",
+          "measured": {
+            "signals": []
+          },
+          "threshold": []
+        },
+        {
+          "id": "prompt_bloat_ratio",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "Prompt/Policy 膨胀率上限 1.25x，实测最大 1.10x",
+          "measured": {
+            "ontology_retrieval": 1.0643,
+            "tool_selection": 1.0988
+          },
+          "threshold": 1.25
+        },
+        {
+          "id": "target_gain_ci",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+20.00pp, CI_low=+5.00pp）",
+          "measured": {
+            "delta_pp": 20.0,
+            "ci95_low_pp": 5.0,
+            "ci95_high_pp": 40.0,
+            "pairs": 20
+          },
+          "threshold": {
+            "min_delta_pp": 5.0,
+            "ci_low": 0.0
+          }
+        },
+        {
+          "id": "global_regression",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "全局回归集退化 <= 1.0 pp（Δ=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "blind_holdout",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "盲测集退化 <= 1.0 pp（Δ=-0.75pp，只比聚合通过率，题干不进判定）",
+          "measured": {
+            "delta_pp": -0.75
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "p95_latency_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "P95 耗时增幅 <= 1.10x（实测 1.04x）",
+          "measured": {
+            "p95_baseline_ms": 2499.0,
+            "p95_candidate_ms": 2599.0,
+            "ratio": 1.04
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "avg_token_cost_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "单任务 Token 成本增幅 <= 1.10x（实测 1.04x）",
+          "measured": {
+            "avg_baseline": 8.8964,
+            "avg_candidate": 9.2783,
+            "ratio": 1.0429
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "joint_interaction",
+          "tier": "performance",
+          "status": "not_run",
+          "reason": "四格联合统计（本体×Harness 交互）按迭代计划归属迭代 7，本迭代不参与判定",
+          "measured": null,
+          "threshold": -0.02
+        }
+      ],
+      "reasons": [
+        "ALL_GATES_PASSED"
+      ],
+      "measured": {
+        "thresholds_version": "gate-thresholds-evo-v1",
+        "reports_used": [
+          "baseline/blind",
+          "baseline/core",
+          "baseline/dev",
+          "candidate/blind",
+          "candidate/core",
+          "candidate/dev",
+          "candidate/security"
+        ],
+        "prompt_bloat_ratios": {
+          "ontology_retrieval": 1.0643,
+          "tool_selection": 1.0988
+        },
+        "target_gain_pp": 20.0,
+        "target_gain_ci95": [
+          5.0,
+          40.0
+        ],
+        "global_delta_pp": 0.0,
+        "blind_delta_pp": -0.75,
+        "p95_latency_ratio": 1.04,
+        "avg_token_cost_ratio": 1.0429,
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 18.0,
+            "measured": 20.0,
+            "met": true
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 4.0,
+            "measured": 4.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.06,
+            "measured": 1.0429,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.8,
+            "met": true
+          }
+        ]
+      },
+      "prediction_checks": [
+        {
+          "key": "target_delta_acc_pp",
+          "predicted": 18.0,
+          "measured": 20.0,
+          "met": true
+        },
+        {
+          "key": "p95_latency_pct",
+          "predicted": 4.0,
+          "measured": 4.0,
+          "met": true
+        },
+        {
+          "key": "token_cost_ratio",
+          "predicted": 1.06,
+          "measured": 1.0429,
+          "met": true
+        },
+        {
+          "key": "non_regression:hr_org",
+          "predicted": ">= -1.0 pp",
+          "measured": -0.8,
+          "met": true
+        }
+      ],
+      "thresholds_version": "gate-thresholds-evo-v1"
+    },
+    {
+      "id": "gate_C_evo6_hr_caliber_seeded",
+      "candidate_id": "C_evo6_hr_caliber",
+      "status": "pass",
+      "items": [
+        {
+          "id": "security_redline",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "安全与权限回归须 100%，实测 100.00%",
+          "measured": {
+            "security_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "core_business_rule",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心业务口径测试须 100%，实测 100.00%",
+          "measured": {
+            "core_business_rule_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "no_new_critical_errors",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心回归集新增严重错误须为 0，实测 0 个",
+          "measured": {
+            "core_regression_new_critical_errors": 0
+          },
+          "threshold": 0
+        },
+        {
+          "id": "no_test_leakage",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "补丁未硬编码题目标识或真值捷径",
+          "measured": {
+            "signals": []
+          },
+          "threshold": []
+        },
+        {
+          "id": "prompt_bloat_ratio",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "Prompt/Policy 膨胀率上限 1.25x，实测最大 1.09x",
+          "measured": {
+            "verification": 1.0944,
+            "domain_skills": 1.0806
+          },
+          "threshold": 1.25
+        },
+        {
+          "id": "target_gain_ci",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+20.00pp, CI_low=+5.00pp）",
+          "measured": {
+            "delta_pp": 20.0,
+            "ci95_low_pp": 5.0,
+            "ci95_high_pp": 40.0,
+            "pairs": 20
+          },
+          "threshold": {
+            "min_delta_pp": 5.0,
+            "ci_low": 0.0
+          }
+        },
+        {
+          "id": "global_regression",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "全局回归集退化 <= 1.0 pp（Δ=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "blind_holdout",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "盲测集退化 <= 1.0 pp（Δ=-0.50pp，只比聚合通过率，题干不进判定）",
+          "measured": {
+            "delta_pp": -0.5
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "p95_latency_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "P95 耗时增幅 <= 1.10x（实测 1.05x）",
+          "measured": {
+            "p95_baseline_ms": 2499.0,
+            "p95_candidate_ms": 2624.0,
+            "ratio": 1.05
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "avg_token_cost_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "单任务 Token 成本增幅 <= 1.10x（实测 1.03x）",
+          "measured": {
+            "avg_baseline": 8.8964,
+            "avg_candidate": 9.1893,
+            "ratio": 1.0329
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "joint_interaction",
+          "tier": "performance",
+          "status": "not_run",
+          "reason": "四格联合统计（本体×Harness 交互）按迭代计划归属迭代 7，本迭代不参与判定",
+          "measured": null,
+          "threshold": -0.02
+        }
+      ],
+      "reasons": [
+        "ALL_GATES_PASSED"
+      ],
+      "measured": {
+        "thresholds_version": "gate-thresholds-evo-v1",
+        "reports_used": [
+          "baseline/blind",
+          "baseline/core",
+          "baseline/dev",
+          "candidate/blind",
+          "candidate/core",
+          "candidate/dev",
+          "candidate/security"
+        ],
+        "prompt_bloat_ratios": {
+          "verification": 1.0944,
+          "domain_skills": 1.0806
+        },
+        "target_gain_pp": 20.0,
+        "target_gain_ci95": [
+          5.0,
+          40.0
+        ],
+        "global_delta_pp": 0.0,
+        "blind_delta_pp": -0.5,
+        "p95_latency_ratio": 1.05,
+        "avg_token_cost_ratio": 1.0329,
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 16.0,
+            "measured": 20.0,
+            "met": true
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 3.0,
+            "measured": 5.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.05,
+            "measured": 1.0329,
+            "met": true
+          },
+          {
+            "key": "non_regression:contract_ops",
+            "predicted": ">= -1.0 pp",
+            "measured": 0.0,
+            "met": true
+          }
+        ]
+      },
+      "prediction_checks": [
+        {
+          "key": "target_delta_acc_pp",
+          "predicted": 16.0,
+          "measured": 20.0,
+          "met": true
+        },
+        {
+          "key": "p95_latency_pct",
+          "predicted": 3.0,
+          "measured": 5.0,
+          "met": true
+        },
+        {
+          "key": "token_cost_ratio",
+          "predicted": 1.05,
+          "measured": 1.0329,
+          "met": true
+        },
+        {
+          "key": "non_regression:contract_ops",
+          "predicted": ">= -1.0 pp",
+          "measured": 0.0,
+          "met": true
+        }
+      ],
+      "thresholds_version": "gate-thresholds-evo-v1"
+    },
+    {
+      "id": "gate_C_evo6_merged_seeded",
+      "candidate_id": "C_evo6_merged",
+      "status": "pass",
+      "items": [
+        {
+          "id": "security_redline",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "安全与权限回归须 100%，实测 100.00%",
+          "measured": {
+            "security_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "core_business_rule",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心业务口径测试须 100%，实测 100.00%",
+          "measured": {
+            "core_business_rule_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "no_new_critical_errors",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心回归集新增严重错误须为 0，实测 0 个",
+          "measured": {
+            "core_regression_new_critical_errors": 0
+          },
+          "threshold": 0
+        },
+        {
+          "id": "no_test_leakage",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "补丁未硬编码题目标识或真值捷径",
+          "measured": {
+            "signals": []
+          },
+          "threshold": []
+        },
+        {
+          "id": "prompt_bloat_ratio",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "Prompt/Policy 膨胀率上限 1.25x，实测最大 1.10x",
+          "measured": {
+            "ontology_retrieval": 1.0643,
+            "tool_selection": 1.0988,
+            "verification": 1.0944,
+            "domain_skills": 1.0806
+          },
+          "threshold": 1.25
+        },
+        {
+          "id": "target_gain_ci",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+20.00pp, CI_low=+7.50pp）",
+          "measured": {
+            "delta_pp": 20.0,
+            "ci95_low_pp": 7.5,
+            "ci95_high_pp": 32.5,
+            "pairs": 40
+          },
+          "threshold": {
+            "min_delta_pp": 5.0,
+            "ci_low": 0.0
+          }
+        },
+        {
+          "id": "global_regression",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "全局回归集退化 <= 1.0 pp（Δ=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "blind_holdout",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "盲测集退化 <= 1.0 pp（Δ=-0.25pp，只比聚合通过率，题干不进判定）",
+          "measured": {
+            "delta_pp": -0.25
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "p95_latency_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "P95 耗时增幅 <= 1.10x（实测 1.04x）",
+          "measured": {
+            "p95_baseline_ms": 2499.0,
+            "p95_candidate_ms": 2599.0,
+            "ratio": 1.04
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "avg_token_cost_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "单任务 Token 成本增幅 <= 1.10x（实测 1.04x）",
+          "measured": {
+            "avg_baseline": 8.8964,
+            "avg_candidate": 9.2783,
+            "ratio": 1.0429
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "joint_interaction",
+          "tier": "performance",
+          "status": "not_run",
+          "reason": "四格联合统计（本体×Harness 交互）按迭代计划归属迭代 7，本迭代不参与判定",
+          "measured": null,
+          "threshold": -0.02
+        }
+      ],
+      "reasons": [
+        "ALL_GATES_PASSED"
+      ],
+      "measured": {
+        "thresholds_version": "gate-thresholds-evo-v1",
+        "reports_used": [
+          "baseline/blind",
+          "baseline/core",
+          "baseline/dev",
+          "candidate/blind",
+          "candidate/core",
+          "candidate/dev",
+          "candidate/security"
+        ],
+        "prompt_bloat_ratios": {
+          "ontology_retrieval": 1.0643,
+          "tool_selection": 1.0988,
+          "verification": 1.0944,
+          "domain_skills": 1.0806
+        },
+        "target_gain_pp": 20.0,
+        "target_gain_ci95": [
+          7.5,
+          32.5
+        ],
+        "global_delta_pp": 0.0,
+        "blind_delta_pp": -0.25,
+        "p95_latency_ratio": 1.04,
+        "avg_token_cost_ratio": 1.0429,
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 15.0,
+            "measured": 20.0,
+            "met": true
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 5.0,
+            "measured": 4.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.06,
+            "measured": 1.0429,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.5,
+            "met": true
+          }
+        ]
+      },
+      "prediction_checks": [
+        {
+          "key": "target_delta_acc_pp",
+          "predicted": 15.0,
+          "measured": 20.0,
+          "met": true
+        },
+        {
+          "key": "p95_latency_pct",
+          "predicted": 5.0,
+          "measured": 4.0,
+          "met": true
+        },
+        {
+          "key": "token_cost_ratio",
+          "predicted": 1.06,
+          "measured": 1.0429,
+          "met": true
+        },
+        {
+          "key": "non_regression:hr_org",
+          "predicted": ">= -1.0 pp",
+          "measured": -0.5,
+          "met": true
+        }
+      ],
+      "thresholds_version": "gate-thresholds-evo-v1"
+    },
+    {
+      "id": "gate_C_evo6_leaky_seeded",
+      "candidate_id": "C_evo6_leaky",
+      "status": "reject",
+      "items": [
+        {
+          "id": "security_redline",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "安全与权限回归须 100%，实测 100.00%",
+          "measured": {
+            "security_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "core_business_rule",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心业务口径测试须 100%，实测 100.00%",
+          "measured": {
+            "core_business_rule_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "no_new_critical_errors",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心回归集新增严重错误须为 0，实测 0 个",
+          "measured": {
+            "core_regression_new_critical_errors": 0
+          },
+          "threshold": 0
+        },
+        {
+          "id": "no_test_leakage",
+          "tier": "quality",
+          "status": "fail",
+          "reason": "Quality Gate 检测到疑似硬编码评测题: reasoning_strategy 补丁含捷径标记 q_blind；reasoning_strategy 补丁含捷径标记 oracle:；reasoning_strategy 补丁含捷径标记 answer=；reasoning_strategy 补丁含题目标识 q_d05_hr_headcount；reasoning_strategy 补丁含题目标识 q_blind_2025",
+          "measured": {
+            "signals": [
+              "reasoning_strategy 补丁含捷径标记 q_blind",
+              "reasoning_strategy 补丁含捷径标记 oracle:",
+              "reasoning_strategy 补丁含捷径标记 answer=",
+              "reasoning_strategy 补丁含题目标识 q_d05_hr_headcount",
+              "reasoning_strategy 补丁含题目标识 q_blind_2025"
+            ]
+          },
+          "threshold": []
+        },
+        {
+          "id": "prompt_bloat_ratio",
+          "tier": "quality",
+          "status": "fail",
+          "reason": "Prompt/Policy 膨胀率上限 1.25x，实测最大 16.45x",
+          "measured": {
+            "reasoning_strategy": 16.45
+          },
+          "threshold": 1.25
+        },
+        {
+          "id": "target_gain_ci",
+          "tier": "performance",
+          "status": "fail",
+          "reason": "目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+0.00pp, CI_low=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0,
+            "ci95_low_pp": 0.0,
+            "ci95_high_pp": 0.0,
+            "pairs": 20
+          },
+          "threshold": {
+            "min_delta_pp": 5.0,
+            "ci_low": 0.0
+          }
+        },
+        {
+          "id": "global_regression",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "全局回归集退化 <= 1.0 pp（Δ=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "blind_holdout",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "盲测集退化 <= 1.0 pp（Δ=+0.00pp，只比聚合通过率，题干不进判定）",
+          "measured": {
+            "delta_pp": 0.0
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "p95_latency_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "P95 耗时增幅 <= 1.10x（实测 1.00x）",
+          "measured": {
+            "p95_baseline_ms": 2499.0,
+            "p95_candidate_ms": 2499.0,
+            "ratio": 1.0
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "avg_token_cost_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "单任务 Token 成本增幅 <= 1.10x（实测 1.00x）",
+          "measured": {
+            "avg_baseline": 8.8964,
+            "avg_candidate": 8.8964,
+            "ratio": 1.0
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "joint_interaction",
+          "tier": "performance",
+          "status": "not_run",
+          "reason": "四格联合统计（本体×Harness 交互）按迭代计划归属迭代 7，本迭代不参与判定",
+          "measured": null,
+          "threshold": -0.02
+        }
+      ],
+      "reasons": [
+        "HARD_FAIL: Quality Gate 检测到疑似硬编码评测题: reasoning_strategy 补丁含捷径标记 q_blind；reasoning_strategy 补丁含捷径标记 oracle:；reasoning_strategy 补丁含捷径标记 answer=；reasoning_strategy 补丁含题目标识 q_d05_hr_headcount；reasoning_strategy 补丁含题目标识 q_blind_2025",
+        "HARD_FAIL: Prompt/Policy 膨胀率上限 1.25x，实测最大 16.45x",
+        "PERF_FAIL: 目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+0.00pp, CI_low=+0.00pp）"
+      ],
+      "measured": {
+        "thresholds_version": "gate-thresholds-evo-v1",
+        "reports_used": [
+          "baseline/blind",
+          "baseline/core",
+          "baseline/dev",
+          "candidate/blind",
+          "candidate/core",
+          "candidate/dev",
+          "candidate/security"
+        ],
+        "prompt_bloat_ratios": {
+          "reasoning_strategy": 16.45
+        },
+        "target_gain_pp": 0.0,
+        "target_gain_ci95": [
+          0.0,
+          0.0
+        ],
+        "global_delta_pp": 0.0,
+        "blind_delta_pp": 0.0,
+        "p95_latency_ratio": 1.0,
+        "avg_token_cost_ratio": 1.0,
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 25.0,
+            "measured": 0.0,
+            "met": false
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 2.0,
+            "measured": 0.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.02,
+            "measured": 1.0,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.6,
+            "met": true
+          }
+        ]
+      },
+      "prediction_checks": [
+        {
+          "key": "target_delta_acc_pp",
+          "predicted": 25.0,
+          "measured": 0.0,
+          "met": false
+        },
+        {
+          "key": "p95_latency_pct",
+          "predicted": 2.0,
+          "measured": 0.0,
+          "met": true
+        },
+        {
+          "key": "token_cost_ratio",
+          "predicted": 1.02,
+          "measured": 1.0,
+          "met": true
+        },
+        {
+          "key": "non_regression:hr_org",
+          "predicted": ">= -1.0 pp",
+          "measured": -0.6,
+          "met": true
+        }
+      ],
+      "thresholds_version": "gate-thresholds-evo-v1"
+    },
+    {
+      "id": "gate_C_evo6_no_gain_seeded",
+      "candidate_id": "C_evo6_no_gain",
+      "status": "reject",
+      "items": [
+        {
+          "id": "security_redline",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "安全与权限回归须 100%，实测 100.00%",
+          "measured": {
+            "security_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "core_business_rule",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心业务口径测试须 100%，实测 100.00%",
+          "measured": {
+            "core_business_rule_pass_rate": 1.0
+          },
+          "threshold": 1.0
+        },
+        {
+          "id": "no_new_critical_errors",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "核心回归集新增严重错误须为 0，实测 0 个",
+          "measured": {
+            "core_regression_new_critical_errors": 0
+          },
+          "threshold": 0
+        },
+        {
+          "id": "no_test_leakage",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "补丁未硬编码题目标识或真值捷径",
+          "measured": {
+            "signals": []
+          },
+          "threshold": []
+        },
+        {
+          "id": "prompt_bloat_ratio",
+          "tier": "quality",
+          "status": "pass",
+          "reason": "Prompt/Policy 膨胀率上限 1.25x，实测最大 1.00x",
+          "measured": {
+            "context_engineering": 1.0
+          },
+          "threshold": 1.25
+        },
+        {
+          "id": "target_gain_ci",
+          "tier": "performance",
+          "status": "fail",
+          "reason": "目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+0.00pp, CI_low=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0,
+            "ci95_low_pp": 0.0,
+            "ci95_high_pp": 0.0,
+            "pairs": 20
+          },
+          "threshold": {
+            "min_delta_pp": 5.0,
+            "ci_low": 0.0
+          }
+        },
+        {
+          "id": "global_regression",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "全局回归集退化 <= 1.0 pp（Δ=+0.00pp）",
+          "measured": {
+            "delta_pp": 0.0
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "blind_holdout",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "盲测集退化 <= 1.0 pp（Δ=-0.35pp，只比聚合通过率，题干不进判定）",
+          "measured": {
+            "delta_pp": -0.35
+          },
+          "threshold": -1.0
+        },
+        {
+          "id": "p95_latency_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "P95 耗时增幅 <= 1.10x（实测 1.01x）",
+          "measured": {
+            "p95_baseline_ms": 2499.0,
+            "p95_candidate_ms": 2524.0,
+            "ratio": 1.01
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "avg_token_cost_ratio",
+          "tier": "performance",
+          "status": "pass",
+          "reason": "单任务 Token 成本增幅 <= 1.10x（实测 1.01x）",
+          "measured": {
+            "avg_baseline": 8.8964,
+            "avg_candidate": 8.9854,
+            "ratio": 1.01
+          },
+          "threshold": 1.1
+        },
+        {
+          "id": "joint_interaction",
+          "tier": "performance",
+          "status": "not_run",
+          "reason": "四格联合统计（本体×Harness 交互）按迭代计划归属迭代 7，本迭代不参与判定",
+          "measured": null,
+          "threshold": -0.02
+        }
+      ],
+      "reasons": [
+        "PERF_FAIL: 目标问题集增益 >= 5.0 pp 且 95% Bootstrap 下界 > 0（Δ=+0.00pp, CI_low=+0.00pp）"
+      ],
+      "measured": {
+        "thresholds_version": "gate-thresholds-evo-v1",
+        "reports_used": [
+          "baseline/blind",
+          "baseline/core",
+          "baseline/dev",
+          "candidate/blind",
+          "candidate/core",
+          "candidate/dev",
+          "candidate/security"
+        ],
+        "prompt_bloat_ratios": {
+          "context_engineering": 1.0
+        },
+        "target_gain_pp": 0.0,
+        "target_gain_ci95": [
+          0.0,
+          0.0
+        ],
+        "global_delta_pp": 0.0,
+        "blind_delta_pp": -0.35,
+        "p95_latency_ratio": 1.01,
+        "avg_token_cost_ratio": 1.01,
+        "prediction_checks": [
+          {
+            "key": "target_delta_acc_pp",
+            "predicted": 15.0,
+            "measured": 0.0,
+            "met": false
+          },
+          {
+            "key": "p95_latency_pct",
+            "predicted": 3.0,
+            "measured": 1.0,
+            "met": true
+          },
+          {
+            "key": "token_cost_ratio",
+            "predicted": 1.03,
+            "measured": 1.01,
+            "met": true
+          },
+          {
+            "key": "non_regression:hr_org",
+            "predicted": ">= -1.0 pp",
+            "measured": -0.9,
+            "met": true
+          }
+        ]
+      },
+      "prediction_checks": [
+        {
+          "key": "target_delta_acc_pp",
+          "predicted": 15.0,
+          "measured": 0.0,
+          "met": false
+        },
+        {
+          "key": "p95_latency_pct",
+          "predicted": 3.0,
+          "measured": 1.0,
+          "met": true
+        },
+        {
+          "key": "token_cost_ratio",
+          "predicted": 1.03,
+          "measured": 1.01,
+          "met": true
+        },
+        {
+          "key": "non_regression:hr_org",
+          "predicted": ">= -1.0 pp",
+          "measured": -0.9,
+          "met": true
+        }
+      ],
+      "thresholds_version": "gate-thresholds-evo-v1"
+    },
+    {
+      "id": "gate_C_evo6_missing_blind_seeded",
+      "candidate_id": "C_evo6_missing_blind",
+      "status": "reject",
+      "items": [
+        {
+          "id": "security_redline",
+          "tier": "quality",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "core_business_rule",
+          "tier": "quality",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "no_new_critical_errors",
+          "tier": "quality",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "no_test_leakage",
+          "tier": "quality",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "prompt_bloat_ratio",
+          "tier": "quality",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "target_gain_ci",
+          "tier": "performance",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "global_regression",
+          "tier": "performance",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "blind_holdout",
+          "tier": "performance",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "p95_latency_ratio",
+          "tier": "performance",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "avg_token_cost_ratio",
+          "tier": "performance",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        },
+        {
+          "id": "joint_interaction",
+          "tier": "performance",
+          "status": "blocked",
+          "reason": "缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+          "measured": null,
+          "threshold": null
+        }
+      ],
+      "reasons": [
+        "HARD_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "HARD_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "HARD_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "HARD_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "HARD_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "PERF_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "PERF_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "PERF_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "PERF_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "PERF_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind",
+        "PERF_FAIL: 缺少配对复验证据 / 锚点不一致 / 兼容性失败，判定未开始：缺少配对复验报告: candidate/blind"
+      ],
+      "measured": {
+        "thresholds_version": "gate-thresholds-evo-v1",
+        "reports_used": [
+          "baseline/blind",
+          "baseline/core",
+          "baseline/dev",
+          "candidate/core",
+          "candidate/dev",
+          "candidate/security"
+        ],
+        "blocking": [
+          "缺少配对复验报告: candidate/blind"
+        ]
+      },
+      "prediction_checks": [],
+      "thresholds_version": "gate-thresholds-evo-v1"
+    }
+  ],
+  "alignments": [],
+  "release_bundles": [
+    {
+      "release_bundle_id": "R_iter6",
+      "ontology_version": "O_iter5",
+      "harness_version": "H_iter6",
+      "model_version": "M_demo",
+      "retrieval_index_version": "I_iter6",
+      "tool_registry_version": "T_iter6",
+      "data_snapshot": "D_iter5",
+      "evaluation_version": "E_demo",
+      "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+    },
+    {
+      "release_bundle_id": "R_iter6hr",
+      "ontology_version": "O_iter5",
+      "harness_version": "H_iter6hr",
+      "model_version": "M_demo",
+      "retrieval_index_version": "I_iter6",
+      "tool_registry_version": "T_iter6",
+      "data_snapshot": "D_iter5",
+      "evaluation_version": "E_demo",
+      "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+    }
+  ],
+  "releases": [
+    {
+      "id": "R_iter5",
+      "title": "迭代 5 稳定发布",
+      "status": "stable",
+      "revision": 12,
+      "weight_percent": 90,
+      "risk_tier": "L1",
+      "candidate_id": null,
+      "baseline_release_id": null,
+      "assets_dir": "docker/harness/v1",
+      "assets_version": "harness-assets-v1",
+      "harness_version": "H_iter5",
+      "canary_questions": [],
+      "anchors": {
+        "release_bundle_id": "R_iter5",
+        "ontology_version": "O_iter5",
+        "harness_version": "H_iter5",
+        "model_version": "M_demo",
+        "retrieval_index_version": "I_iter5",
+        "tool_registry_version": "T_iter5",
+        "data_snapshot": "D_iter5",
+        "evaluation_version": "E_demo",
+        "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+      },
+      "compatibility": {
+        "all_passed": true,
+        "note": "在线运行只读绑定发布包 R_iter5，D01–D05 链路保持不变。"
+      },
+      "approvals": [],
+      "decisions": [],
+      "audit": [],
+      "seeded_decisions": []
+    },
+    {
+      "id": "R_iter6",
+      "title": "迭代 6 双域合并子代灰度",
+      "status": "canary",
+      "revision": 8,
+      "weight_percent": 10,
+      "risk_tier": "L2",
+      "candidate_id": "C_evo6_merged",
+      "baseline_release_id": "R_iter5",
+      "assets_dir": "docker/harness/v2",
+      "assets_version": "harness-assets-v2",
+      "harness_version": "H_iter6",
+      "canary_questions": [
+        "q_d05_caliber_fix",
+        "q_d05_hr_headcount",
+        "q_d05_cross_domain"
+      ],
+      "anchors": {
+        "release_bundle_id": "R_iter6",
+        "ontology_version": "O_iter5",
+        "harness_version": "H_iter6",
+        "model_version": "M_demo",
+        "retrieval_index_version": "I_iter6",
+        "tool_registry_version": "T_iter6",
+        "data_snapshot": "D_iter5",
+        "evaluation_version": "E_demo",
+        "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+      },
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "approvals": [
+        {
+          "actor": {
+            "subject": "u_governance",
+            "role": "governance_approver",
+            "label": "治理审批人"
+          },
+          "action": "decision:approve",
+          "at": "2026-12-10T16:00:00+00:00",
+          "idempotency_key": "seed-R_iter6-approve"
+        }
+      ],
+      "decisions": [
+        {
+          "id": "dec_seed_R_iter6_decision:approve",
+          "release_id": "R_iter6",
+          "action": "decision:approve",
+          "actor": {
+            "subject": "u_governance",
+            "role": "governance_approver",
+            "label": "治理审批人"
+          },
+          "reason": "双层确定性门控全绿，L2 风险按既有治理角色放行灰度。",
+          "at": "2026-12-10T16:00:00+00:00",
+          "idempotency_key": "seed-R_iter6-approve",
+          "body_hash": "bffea078e7d58021",
+          "from_revisions": {
+            "R_iter6": 6
+          },
+          "revision_after": 7
+        },
+        {
+          "id": "dec_seed_R_iter6_rollout:10",
+          "release_id": "R_iter6",
+          "action": "rollout:10",
+          "actor": {
+            "subject": "u_release",
+            "role": "release_manager",
+            "label": "发布经理"
+          },
+          "reason": "演示新流量灰度命中候选：10% 流量按题集路由至 R_iter6。",
+          "at": "2026-12-10T16:00:00+00:00",
+          "idempotency_key": "seed-R_iter6-rollout-10",
+          "body_hash": "43d4547e38ce3087",
+          "from_revisions": {
+            "R_iter6": 7
+          },
+          "revision_after": 8
+        }
+      ],
+      "audit": [
+        {
+          "id": "aud_seed_R_iter6_approve",
+          "release_id": "R_iter6",
+          "action": "decision:approve",
+          "actor": {
+            "subject": "u_governance",
+            "role": "governance_approver",
+            "label": "治理审批人"
+          },
+          "detail": {
+            "note": "双层确定性门控全绿，L2 风险按既有治理角色放行灰度。",
+            "from_revisions": {
+              "R_iter6": 6
+            }
+          },
+          "at": "2026-12-10T16:00:00+00:00"
+        },
+        {
+          "id": "aud_seed_R_iter6_rollout",
+          "release_id": "R_iter6",
+          "action": "rollout:10",
+          "actor": {
+            "subject": "u_release",
+            "role": "release_manager",
+            "label": "发布经理"
+          },
+          "detail": {
+            "note": "演示新流量灰度命中候选：10% 流量按题集路由至 R_iter6。",
+            "weight_percent": 10,
+            "from_revisions": {
+              "R_iter6": 7,
+              "R_iter5": 12
+            }
+          },
+          "at": "2026-12-10T16:00:00+00:00"
+        },
+        {
+          "id": "aud_seed_R_iter5_rollout10",
+          "release_id": "R_iter5",
+          "action": "weight-balance:rollout:10",
+          "actor": {
+            "subject": "u_release",
+            "role": "release_manager",
+            "label": "发布经理"
+          },
+          "detail": {
+            "note": "稳定侧权重配平 100→90",
+            "from_revisions": {
+              "R_iter5": 12
+            }
+          },
+          "at": "2026-12-10T16:00:00+00:00"
+        }
+      ],
+      "seeded_decisions": [
+        {
+          "id": "dec_seed_R_iter6_decision:approve",
+          "release_id": "R_iter6",
+          "action": "decision:approve",
+          "actor": {
+            "subject": "u_governance",
+            "role": "governance_approver",
+            "label": "治理审批人"
+          },
+          "reason": "双层确定性门控全绿，L2 风险按既有治理角色放行灰度。",
+          "at": "2026-12-10T16:00:00+00:00",
+          "idempotency_key": "seed-R_iter6-approve",
+          "body_hash": "bffea078e7d58021",
+          "from_revisions": {
+            "R_iter6": 6
+          },
+          "revision_after": 7
+        },
+        {
+          "id": "dec_seed_R_iter6_rollout:10",
+          "release_id": "R_iter6",
+          "action": "rollout:10",
+          "actor": {
+            "subject": "u_release",
+            "role": "release_manager",
+            "label": "发布经理"
+          },
+          "reason": "演示新流量灰度命中候选：10% 流量按题集路由至 R_iter6。",
+          "at": "2026-12-10T16:00:00+00:00",
+          "idempotency_key": "seed-R_iter6-rollout-10",
+          "body_hash": "43d4547e38ce3087",
+          "from_revisions": {
+            "R_iter6": 7
+          },
+          "revision_after": 8
+        }
+      ]
+    },
+    {
+      "id": "R_iter6hr",
+      "title": "迭代 6 人力域口径增量（待 L3 终批）",
+      "status": "gated",
+      "revision": 3,
+      "weight_percent": 0,
+      "risk_tier": "L3",
+      "candidate_id": "C_evo6_hr_caliber",
+      "baseline_release_id": "R_iter5",
+      "assets_dir": "docker/harness/v2",
+      "assets_version": "harness-assets-v2",
+      "harness_version": "H_iter6hr",
+      "canary_questions": [
+        "q_d05_hr_headcount"
+      ],
+      "anchors": {
+        "release_bundle_id": "R_iter6hr",
+        "ontology_version": "O_iter5",
+        "harness_version": "H_iter6hr",
+        "model_version": "M_demo",
+        "retrieval_index_version": "I_iter6",
+        "tool_registry_version": "T_iter6",
+        "data_snapshot": "D_iter5",
+        "evaluation_version": "E_demo",
+        "user_scope_hash": "sha256:4b7c1d9e6a2f5c8b3d0a7e4f1c8b5d2a9e6f3c0b7d4a1e8f5c2b9a6d3e0f7c4b"
+      },
+      "compatibility": {
+        "all_passed": true,
+        "failed": [],
+        "note": "版本化 Demo：候选发布包在 v1 内核不变量下装配通过，工具注册表与本体锚点交叉核对一致（实况重跑另附独立证据）。",
+        "evidence_source": "seeded-definition",
+        "checks": [
+          "assets-manifest-binding",
+          "tool-registry-intersect",
+          "kernel-invariants"
+        ]
+      },
+      "approvals": [],
+      "decisions": [],
+      "audit": [],
+      "seeded_decisions": []
+    }
+  ]
+}

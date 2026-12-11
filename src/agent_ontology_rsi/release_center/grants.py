@@ -1,0 +1,79 @@
+"""发布动作授权：角色 × 状态 → ``allowed_actions``，与判定共用同一份规则。
+
+L2/L3 风险按迭代计划由**既有治理角色**审批：L1/L2 走 ``governance_approver``，
+L3 必须 ``authoritative_owner`` 签批；``security_reviewer`` 只有否决权（含灰度中回退），
+没有放行权；放量只认 ``release_manager``。``allowed_actions`` 在服务端逐行计算并随
+响应下发——前端据此渲染按钮，从不自行推断门控或权限结果。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+from ..identity import AUTHORITATIVE_OWNER, GOVERNANCE_APPROVER, RELEASE_MANAGER, SECURITY_REVIEWER
+from .contracts import ReleaseConflict, ReleaseForbidden, decision_target, rollout_target
+
+APPROVE_ROLES_BY_RISK = {"L1": (GOVERNANCE_APPROVER,), "L2": (GOVERNANCE_APPROVER,), "L3": (AUTHORITATIVE_OWNER,)}
+REJECT_ROLES = (GOVERNANCE_APPROVER, AUTHORITATIVE_OWNER, SECURITY_REVIEWER)
+ROLLOUT_ROLES = (RELEASE_MANAGER,)
+
+
+def _holds(roles: Sequence[str], wanted: Sequence[str]) -> bool:
+    return any(role in roles for role in wanted)
+
+
+def may_approve(row: dict[str, Any], roles: Sequence[str]) -> bool:
+    if str(row.get("status") or "") != "gated":
+        return False
+    risk = str(row.get("risk_tier") or "L2")
+    return _holds(roles, APPROVE_ROLES_BY_RISK.get(risk, (GOVERNANCE_APPROVER,)))
+
+
+def may_reject(row: dict[str, Any], roles: Sequence[str]) -> bool:
+    return decision_target(str(row.get("status") or ""), "reject") is not None and _holds(roles, REJECT_ROLES)
+
+
+def may_rollout(row: dict[str, Any], roles: Sequence[str]) -> bool:
+    return rollout_target(str(row.get("status") or ""), 1) is not None and _holds(roles, ROLLOUT_ROLES)
+
+
+def allowed_actions(row: dict[str, Any], roles: Sequence[str]) -> list[str]:
+    actions: list[str] = []
+    if may_approve(row, roles):
+        actions.append("approve")
+    if may_reject(row, roles):
+        actions.append("reject")
+    if may_rollout(row, roles):
+        actions.append("rollout")
+    return actions
+
+
+def authorize_decision(row: dict[str, Any], roles: Sequence[str], decision: str) -> None:
+    """判定"能不能做"只在服务端做一次：越权即 403，非法起点即 409。"""
+    status = str(row.get("status") or "")
+    if decision_target(status, decision) is None:
+        raise ReleaseConflict(f"状态 {status} 不接受 {decision} 决策")
+    if decision == "approve":
+        if not _holds(roles, APPROVE_ROLES_BY_RISK.get(str(row.get("risk_tier") or "L2"), (GOVERNANCE_APPROVER,))):
+            risk = str(row.get("risk_tier") or "L2")
+            raise ReleaseForbidden(f"{risk} 风险发布的签批角色不匹配")
+    elif not _holds(roles, REJECT_ROLES):
+        raise ReleaseForbidden("当前身份没有发布否决权")
+
+
+def authorize_rollout(row: dict[str, Any], roles: Sequence[str]) -> None:
+    if not _holds(roles, ROLLOUT_ROLES):
+        raise ReleaseForbidden("放量只允许发布经理角色")
+
+
+__all__ = [
+    "APPROVE_ROLES_BY_RISK",
+    "REJECT_ROLES",
+    "ROLLOUT_ROLES",
+    "allowed_actions",
+    "authorize_decision",
+    "authorize_rollout",
+    "may_approve",
+    "may_reject",
+    "may_rollout",
+]
