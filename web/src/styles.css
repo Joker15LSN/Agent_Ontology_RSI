@@ -84,3 +84,33 @@ button.secondary { background: #fff; color: #145b4b; border: 1px solid #145b4b; 
 .missing { color: #a5262c; }
 .reply { min-height: 3rem; white-space: pre-wrap; }
 .anchors { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .75rem 2rem; margin: 0; }
+
+ul.chips { list-style: none; margin: .5rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+ul.chips li { padding: .2rem .6rem; border: 1px solid #c6d8d2; border-radius: 999px; background: #f2f6f5; }
+
+.identifier { color: #405954; overflow-wrap: anywhere; }
+.field.checkbox { flex-direction: row; align-items: center; gap: 1rem; }
+.field.checkbox label { display: flex; align-items: center; gap: .35rem; }
+.field.checkbox input { min-width: 0; }
+
+button.link { padding: 0; background: none; color: #145b4b; text-decoration: underline; }
+
+svg.graph { width: 100%; height: auto; margin-top: .5rem; border: 1px solid #c6d8d2; border-radius: .35rem; background: #f2f6f5; }
+svg.graph .node { cursor: pointer; }
+svg.graph .node circle { fill: #fff; stroke: #145b4b; stroke-width: 2; }
+svg.graph .node.adaptive circle { stroke-dasharray: 4 3; }
+svg.graph .node.unknown circle { stroke: #a5262c; }
+svg.graph .node[data-selected] circle { fill: #145b4b; }
+svg.graph text { font-size: 12px; fill: #122523; }
+svg.graph .edge { stroke: #405954; stroke-width: 1.5; }
+svg.graph .edge.adaptive { stroke-dasharray: 4 3; }
+svg.graph .edge-label { font-size: 11px; fill: #405954; }
+
+ul.adjacency { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+ul.adjacency > li { border: 1px solid #c6d8d2; border-radius: .35rem; padding: .5rem .75rem; }
+ul.adjacency ul { margin: .35rem 0 0; padding-left: 1.25rem; }
+
+ul.details { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .75rem; }
+ul.details > li { border: 1px solid #c6d8d2; border-radius: .35rem; padding: .5rem .75rem; }
+.detail-title { margin: 0 0 .35rem; font-weight: 600; }
+.badge { margin-left: .5rem; padding: .1rem .45rem; border-radius: 999px; background: #145b4b; color: #fff; font-size: .75rem; font-weight: 400; }
