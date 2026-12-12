@@ -1,0 +1,20 @@
+component: tool_selection
+version: toolspec-v2
+# 迭代 6 增量：描述保持"怎么用"语义，为 ops 域召回优化补充别名浏览提示，不新增工具。
+group: ontology_read
+# 工具规格只描述"怎么用"，不授予"能不能用"：授权集合来自发布包的工具注册表 ∩ 身份作用域。
+tools:
+  browse_terms:
+    description: 按关键词浏览经营本体术语，返回命中的概念标识。
+    is_read_only: true
+    state_injected: false
+    priority: metric_platform
+    examples:
+      - {"query": "合同额"}
+  resolve_semantics:
+    description: 解析概念标识，返回权威映射与约束。
+    is_read_only: true
+    state_injected: false
+    priority: metric_platform
+    examples:
+      - {"concept_ids": ["term:metric:contract_amount"]}

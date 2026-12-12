@@ -182,10 +182,34 @@ def main(argv: list[str] | None = None) -> int:
         help="Re-evaluate the two-tier deterministic gate for one candidate from stored evidence.",
     )
     evolution_gate.add_argument("--candidate", required=True)
+    evolution_gate.add_argument(
+        "--joint-run",
+        default="",
+        help="Counterfactual run id whose server-side joint evidence feeds the iteration-7 gate item.",
+    )
     evolution_gate.add_argument("--write", action="store_true", help="Record the run and advance the candidate state machine.")
     commands.add_parser(
         "evolution-verify",
         help="Recompute GEPA fronts, gate item statuses and weight conservation, and diff against the seeded ledger.",
+    )
+    commands.add_parser(
+        "counterfactual-bootstrap",
+        help="Audit the versioned counterfactual seed and enqueue one run per preset case (writer identity only).",
+    )
+    counterfactual_run = commands.add_parser(
+        "counterfactual-run",
+        help="One-shot paired 2x2 replay of one preset case through the offline writer identity.",
+    )
+    counterfactual_run.add_argument("--case", required=True)
+    counterfactual_run.add_argument("--idempotency-key", default="")
+    counterfactual_drain = commands.add_parser(
+        "counterfactual-drain",
+        help="Claim queued counterfactual runs and execute them, then exit (iteration 8 owns durable scheduling).",
+    )
+    counterfactual_drain.add_argument("--limit", type=int, default=4)
+    commands.add_parser(
+        "counterfactual-verify",
+        help="Green side (effects, bootstrap CIs, McNemar, attribution) plus the red side (rejection and rebinding).",
     )
     commands.add_parser("selfcheck", help="Run the deterministic in-memory acceptance checks.")
     commands.add_parser(
@@ -335,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         return _echo(report, exit_code=0 if report["ok"] else 2)
     if args.command in {"evolution-bootstrap", "evolution-replay", "evolution-gate", "evolution-verify"}:
         return _evolution_command(args, settings)
+    if args.command in {"counterfactual-bootstrap", "counterfactual-run", "counterfactual-drain", "counterfactual-verify"}:
+        return _counterfactual_command(args, settings)
     if args.command == "run-demo":
         harness = RunHarness(
             settings=settings,
@@ -420,6 +446,88 @@ def _active_baseline(settings: Settings) -> dict[str, Any] | None:
     }
 
 
+def _counterfactual_command(args: argparse.Namespace, settings: Settings) -> int:
+    """迭代 7 离线命令面：受理/执行只认写身份，页面侧的 demo_release 对这些命令没有权限。
+
+    ``counterfactual-run``/``-drain`` 用 ``writer=True`` 取账本（缺
+    ``ONTOLOGY_EVOLUTION_DATABASE_URL`` 即显式拒绝），``-bootstrap``/``-verify`` 只做登记与复核。
+    """
+    from .counterfactual import bootstrap as counterfactual_plane
+    from .counterfactual import verify as counterfactual_selfcheck
+    from .counterfactual.contracts import CounterfactualFailure, projection_for
+    from .counterfactual.engine import drain_queue, run_once_case
+    from .counterfactual.joint import stable_baseline
+    from .counterfactual.ledger import make_counterfactual_ledger
+    from .release_center.ledger import make_ledger as make_release_ledger
+
+    if not settings.counterfactual_seed_file.exists():
+        return _echo({"error": f"缺少版本化反事实种子: {settings.counterfactual_seed_file}"}, exit_code=2)
+
+    if args.command == "counterfactual-bootstrap":
+        try:
+            return _echo(counterfactual_plane.bootstrap(settings))
+        except (RuntimeError, OSError, ValueError, CounterfactualFailure) as error:
+            return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
+
+    if args.command == "counterfactual-verify":
+        try:
+            report = counterfactual_selfcheck.verify(settings)
+        except (RuntimeError, OSError, ValueError, CounterfactualFailure) as error:
+            return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
+        # 两段缺一不可：上一段在**同进程**里真跑四格并演练红侧拒绝；这一段复核账本里已落账的
+        # 运行行——库侧的报告是否仍绑定当前活跃基线与实际快照内容（跨进程、跨重启的复验）。
+        try:
+            stored = counterfactual_plane.verify(settings)
+        except (RuntimeError, OSError, ValueError, CounterfactualFailure) as error:
+            return _echo(
+                {**report, "ok": False, "stored_ledger": {"error": str(getattr(error, "detail", error))}},
+                exit_code=2,
+            )
+        report = {
+            **report,
+            "ok": bool(report["ok"]) and bool(stored["ok"]),
+            "stored_ledger": stored,
+        }
+        return _echo(report, exit_code=0 if report["ok"] else 2)
+
+    writer = args.command in {"counterfactual-run", "counterfactual-drain"}
+    try:
+        ledger = make_counterfactual_ledger(settings, writer=writer)
+        baseline = stable_baseline(make_release_ledger(settings).rows())
+        store = build_store(settings)
+        if args.command == "counterfactual-run":
+            row = _run(
+                run_once_case(
+                    settings,
+                    ledger,
+                    args.case,
+                    store=store,
+                    subject=f"cli:{args.case}",
+                    idempotency_key=args.idempotency_key,
+                    active_baseline=baseline,
+                )
+            )
+            return _echo({"accepted": row.get("id"), "gate": (row.get("gate") or {}).get("status"), "detail": projection_for(row).model_dump()})
+        done = _run(drain_queue(settings, ledger, store=store, active_baseline=baseline, limit=args.limit))
+        return _echo(
+            {
+                "drained": len(done),
+                "runs": [
+                    {
+                        "id": row.get("id"),
+                        "case_id": row.get("case_id"),
+                        "status": row.get("status"),
+                        "gate": (row.get("gate") or {}).get("status"),
+                        "effects": row.get("effects"),
+                    }
+                    for row in done
+                ],
+            }
+        )
+    except (RuntimeError, OSError, ValueError, LookupError, StoreUnavailable, CounterfactualFailure) as error:
+        return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
+
+
 def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
     """迭代 6 离线命令面：写侧凭据只在写命令时申请，库层权限由 0011/0013 迁移约束。"""
     from .evolution_center import bootstrap as evolution_plane
@@ -456,6 +564,36 @@ def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
         if candidate is None:
             return _echo({"error": f"候选 {args.candidate} 不在账本内"}, exit_code=2)
         thresholds = thresholds_from_document(seed.raw)
+        # 迭代 7 联合证据按 run id 显式接入：门控只认账本里投影出的服务端结论，
+        # 页面/请求体没有字段可代填（种子候选不声明联合运行，故 D06 复算仍为 not_run）。
+        joint = None
+        joint_problems: list[str] = []
+        if getattr(args, "joint_run", ""):
+            from .counterfactual.engine import detail_for
+            from .counterfactual.joint import snapshot_content_digest, verify_joint_evidence
+            from .counterfactual.ledger import make_counterfactual_ledger
+
+            cf_ledger = make_counterfactual_ledger(settings)
+            cf_row = cf_ledger.run(args.joint_run)
+            if cf_row is None:
+                return _echo({"error": f"反事实运行 {args.joint_run} 不在账本内"}, exit_code=2)
+            joint = detail_for(cf_row).get("gate")
+            # 门控不重放旧结论：按判定时刻的库内侧写报告、活跃发布与冻结内容重新复核这份证据的绑定。
+            evidence = dict(cf_row.get("joint") or {})
+            reports = {
+                str(item.get("cell") or item.get("side")): dict(item)
+                for item in cf_ledger.cell_reports(args.joint_run)
+            }
+            content = snapshot_content_digest(
+                build_store(settings),
+                str((evidence.get("snapshot") or {}).get("data_snapshot") or ""),
+            )
+            joint_problems = verify_joint_evidence(
+                evidence,
+                reports=reports,
+                active_baseline=_active_baseline(settings),
+                snapshot_content=content,
+            )
         live_compat = ((candidate.get("actual") or {}).get("live_replay") or {}).get("compatibility")
         inputs = GateInputs(
             candidate=candidate,
@@ -467,6 +605,8 @@ def _evolution_command(args: argparse.Namespace, settings: Settings) -> int:
             # 实况复验落账后 non_regression 核对取实测值（见 gate._verify_prediction）。
             active_baseline=_active_baseline(settings),
             live_replay=candidate.get("actual") if (candidate.get("actual") or {}).get("status") == "live-replay-verified" else None,
+            joint=joint,
+            joint_problems=joint_problems,
         )
         outcome = DeterministicReleaseGate(thresholds).evaluate(inputs)
         run = {"id": f"gate_{args.candidate}_live", "candidate_id": args.candidate, **outcome.as_row()}
@@ -733,6 +873,7 @@ async def _selfcheck() -> dict[str, Any]:
 
     checks["stats"] = store.stats()
     checks["evolution_release"] = _d06_selfcheck(settings)
+    checks["counterfactual"] = _d07_selfcheck(settings)
     checks["passed"] = bool(
         checks["ordering"]["first"] == "started"
         and checks["ordering"]["terminal_unique"]
@@ -747,6 +888,7 @@ async def _selfcheck() -> dict[str, Any]:
         and checks["answer_is_grounded"]
         and checks["violation_payload"]
         and checks["evolution_release"]["ok"]
+        and checks["counterfactual"]["ok"]
     )
     return checks
 
@@ -1094,6 +1236,114 @@ def _d06_selfcheck(settings: Settings) -> dict[str, Any]:
     return out
 
 
+def _d07_selfcheck(settings: Settings) -> dict[str, Any]:
+    """迭代 7 的轻量结构自检：素材、投影、写侧凭据与受理幂等，全在内存种子上跑。
+
+    四格真跑与红侧拒绝属于 ``counterfactual-verify``（要跑内核，分钟级）；这里只把
+    "不需要执行就能证伪"的部分钉进 selfcheck，保证每次 selfcheck 都覆盖 D07 的接口边界。
+    """
+    from .counterfactual.contracts import (
+        CounterfactualRunRequest,
+        LedgerUnavailable,
+        RunConflict,
+        RunForbidden,
+    )
+    from .counterfactual.engine import detail_for
+    from .counterfactual.ledger import (
+        PUBLIC_CASE_FIELDS,
+        audit_seed,
+        load_counterfactual_seed,
+        make_counterfactual_ledger,
+        public_case_row,
+    )
+
+    out: dict[str, Any] = {}
+    try:
+        seed = load_counterfactual_seed(settings)
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": str(error)}
+
+    problems = audit_seed(seed)
+    kinds = sorted({str(case.get("preset_kind") or "") for case in seed.cases})
+    out["seed"] = {
+        "ok": not problems and len(kinds) == 3,
+        "problems": problems[:6],
+        "cases": [str(case["id"]) for case in seed.cases],
+        "presets": kinds,
+        "seed_version": seed.version,
+    }
+
+    # 案例公开投影只出四个字段：判分素材（题面答案/Oracle 指令/期望根因层）没有出口。
+    sample = {**dict(seed.cases[0]), "questions": [{"truth": {"x": 1}}]}
+    stripped = public_case_row(sample)
+    leaked = sorted(set(stripped) - set(PUBLIC_CASE_FIELDS))
+    out["case_projection"] = {"ok": not leaked, "fields": sorted(stripped), "leaked": leaked}
+
+    # 受理模型只认 case_id：多带门控结论/标准答案字段即 422，而不是被静默忽略。
+    accepted = CounterfactualRunRequest.model_validate({"case_id": "CF-onto-caliber"})
+    try:
+        CounterfactualRunRequest.model_validate({"case_id": "X", "gate": "pass", "truth": {"a": 1}})
+        forged = "未拒绝"
+    except Exception:  # noqa: BLE001 - pydantic ValidationError 即期望结果
+        forged = ""
+    out["request_surface"] = {"ok": accepted.case_id == "CF-onto-caliber" and not forged, "forged": forged}
+
+    writer = make_counterfactual_ledger(settings, writer=True)
+    row, _created = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="selfcheck")
+    again, created_again = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="selfcheck")
+    other_case = next(
+        (str(case["id"]) for case in seed.cases if str(case["id"]) != "CF-onto-caliber"),
+        "CF-not-registered",
+    )
+    try:
+        writer.create_run(other_case, idempotency_key="selfcheck-d07", subject="selfcheck")
+        cross_case_ok = False
+    except RunConflict:
+        cross_case_ok = True
+    # 换签名身份复用同一把键：403 且不回吐对方的受理单——复用只属于按下键的那个人。
+    try:
+        stolen = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="another-subject")
+        cross_subject_ok, stolen_id = False, str(stolen.get("id"))
+    except RunForbidden:
+        cross_subject_ok, stolen_id = True, ""
+    untouched = str((writer.by_idempotency("selfcheck-d07") or {}).get("id")) == str(row.get("id"))
+    out["idempotency"] = {
+        "ok": not created_again and str(row.get("id")) == str(again.get("id")) and cross_case_ok and cross_subject_ok and untouched and not stolen_id,
+        "run_id": row.get("id"),
+        "reuse_same_row": str(row.get("id")) == str(again.get("id")),
+        "cross_case_rejected": cross_case_ok,
+        "cross_subject_rejected": cross_subject_ok,
+        "foreign_receipt_kept": untouched and not stolen_id,
+    }
+
+    readonly = make_counterfactual_ledger(settings, writer=False)
+    refused: list[str] = []
+    for label, call in (
+        ("transition", lambda: readonly.transition("cfr-x", "running")),
+        ("record_cell_report", lambda: readonly.record_cell_report("cfr-x", {"id": "r1", "cell": "A"})),
+        ("claim_next", lambda: readonly.claim_next(worker="online")),
+    ):
+        try:
+            call()
+        except LedgerUnavailable:
+            # 只认身份护栏抛出的错误：连接故障同样会让调用"失败"，但那证不出一条边界。
+            refused.append(label)
+    # 受理面（投 case_id）与评测写面（状态推进 / 落报告）分离：在线身份只有前者。
+    can_accept = bool(getattr(readonly, "submit", False)) and not bool(getattr(readonly, "writer", False))
+    empty = detail_for(dict(row))
+    out["read_only_identity"] = {
+        "ok": len(refused) == 3 and can_accept and empty["matrix"] == [] and bool(empty["notes"]),
+        "refused_writes": refused,
+        "accept_plane_only": can_accept,
+        "empty_detail_notes": empty["notes"],
+    }
+
+    out["ok"] = all(
+        bool(section.get("ok") if isinstance(section, dict) else section)
+        for section in out.values()
+        if section is not None
+    )
+    return out
 EVAL_TIMEOUT_SECONDS = 1800.0
 EVAL_POLL_SECONDS = 2.0
 

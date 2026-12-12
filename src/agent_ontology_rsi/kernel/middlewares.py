@@ -32,6 +32,7 @@ from agentscope.permission import PermissionDecision
 from agentscope.tool import ToolResponse
 
 from ..contracts import SemanticEventName
+from ..retrieval import apply_retrieval_policy
 from ..tools import RunCollector
 from .assets import BundleBinding, HarnessAssets, PolicyAssemblyError, assert_kernel_invariants
 from .permissions import Grant, kernel_decision
@@ -183,7 +184,12 @@ def _scope_block(grant: Grant, binding: BundleBinding, skills: Sequence[str]) ->
 
 
 class RetrievalPolicy(MiddlewareBase):
-    """ontology_retrieval: top_k / score_floor over the ontology read surface."""
+    """ontology_retrieval: top_k / score_floor over the ontology read surface.
+
+    The trimming rule itself lives in :func:`~agent_ontology_rsi.retrieval.apply_retrieval_policy`
+    so the ``ontology.browse`` event recorded at the data seam reports the same reading this
+    middleware hands the model; re-applying it here is the defensive half of that promise.
+    """
 
     def __init__(self, *, policy: Mapping[str, Any], evidence: RunEvidence) -> None:
         self._top_k = int(policy.get("top_k") or 0)
@@ -215,20 +221,10 @@ class RetrievalPolicy(MiddlewareBase):
         payload = _payload_of(response)
         if name != "browse_terms" or not isinstance(payload.get("returned_ids"), list):
             return response
-        pairs = list(zip(payload["returned_ids"], payload.get("scores") or []))
-        kept = [pair for pair in pairs if float(pair[1] or 0) >= self._floor][: max(self._top_k, 1)]
-        rebuilt = {
-            **payload,
-            "returned_ids": [str(item[0]) for item in kept],
-            "scores": list(item[1] for item in kept),
-            "retrieval_policy": {
-                "top_k": self._top_k,
-                "score_floor": self._floor,
-                "max_hops": self._max_hops,
-                "fusion": self._fusion,
-                "returned_before_trim": len(pairs),
-            },
-        }
+        rebuilt = apply_retrieval_policy(
+            payload,
+            {"top_k": self._top_k, "score_floor": self._floor, "max_hops": self._max_hops, "fusion": self._fusion},
+        )
         return response.model_copy(update={"content": [_text_block(rebuilt)], "metadata": rebuilt})
 
 

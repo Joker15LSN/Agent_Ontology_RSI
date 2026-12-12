@@ -26,6 +26,7 @@ from agentscope.tool import (
 )
 
 from .contracts import SemanticEventName
+from .retrieval import apply_retrieval_policy
 from .script import DemoScript, TransientFailure
 from .store import RuntimeData
 from .telemetry import record_span_event
@@ -158,6 +159,9 @@ class DemoTools:
     grant: "Grant | None" = None
     team: "TeamRouter | None" = None
     specs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # 这一格绑定的 ontology_retrieval 策略文档正文：装配处传入，检索读数才会在**记录**那一刻
+    # 就是模型真正拿到的那一份（同一份文档也由 RetrievalPolicy 在接缝上执行）。留空即不裁剪。
+    retrieval: Mapping[str, Any] = field(default_factory=dict)
     _teams: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     _HANDLERS: ClassVar[dict[str, str]] = {
@@ -233,6 +237,10 @@ class DemoTools:
             "latency_ms": latency_ms,
             "empty_hit": not result["returned_ids"],
         }
+        if self.retrieval:
+            # 被检索下限丢掉的条目不能留在轨迹里当"已召回"：R3 归因与 Oracle Retrieval 的
+            # 恢复证据都读这条事件，它必须与模型实际拿到的读数一致（同一策略在接缝上再执行一次）。
+            payload = apply_retrieval_policy(payload, self.retrieval)
         self.collector.record(SemanticEventName.ONTOLOGY_BROWSE, payload)
         return _json_response(payload)
 

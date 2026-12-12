@@ -3,8 +3,9 @@
 只认**活跃基线上同快照、同题、同模型、同种子的配对复验报告**：缺报告、锚点
 不一致、兼容性失败一律阻止发布——它们产出 `blocked` 条目而不是缺席条目，让前端
 与验收都能说出"哪一格没有证据"。Tier 1 是质量与安全硬不变量（一票否决），Tier 2
-是统计/效率约束；§5.4 骨架里的四格联合冲突（`interaction_delta_oh`）按迭代计划
-归属迭代 7，本迭代固定产出 `joint_interaction: not_run`，指标保持 null。
+是统计/效率约束；§5.4 骨架里的四格联合冲突（``joint_interaction``）自迭代 7 起消费
+:mod:`counterfactual` 落账的联合证据——缺运行仍是 `not_run`，换绑或旧契约是 `blocked`，
+交互项越下限是 `fail`（CONFLICT_FAIL 阻断联合放行）。
 
 全部数值从报告重算：目标增益的 95% Bootstrap 置信下界由固定种子派生（可复现），
 Prompt/Policy 膨胀率用 demo-tokens-v1 估算器对真实资产文件计数。
@@ -79,6 +80,13 @@ class GateInputs:
     compatibility: Mapping[str, Any] = field(default_factory=dict)
     active_baseline: Mapping[str, Any] | None = None
     live_replay: Mapping[str, Any] | None = None
+    # 迭代 7 联合证据：counterfactual 运行落账的 gate 块（含 measured 与 bound_to）。
+    # 传的是**账本投影**而不是页面字段——判定读的是报告绑定后的服务端结论。
+    joint: Mapping[str, Any] | None = None
+    # 读取侧对那份联合证据的**现场复核**结论（见 joint.verify_joint_evidence）：
+    # 账本里的 gate 块是落账那一刻的快照，报告被换绑/改写、基线被取代都要在这里重新检出，
+    # 否则门控只是在重放一条可能已经失效的旧结论。空序列即绑定仍然成立。
+    joint_problems: Sequence[str] = ()
 
     def report(self, side: str, set_key: str) -> Mapping[str, Any] | None:
         for row in self.reports:
@@ -427,14 +435,72 @@ class DeterministicReleaseGate:
             t.max_token_cost_ratio,
         )
 
-        put(
-            "joint_interaction",
-            True,
-            "四格联合统计（本体×Harness 交互）按迭代计划归属迭代 7，本迭代不参与判定",
-            None,
-            t.max_negative_interaction,
+        self._joint_interaction(inputs, items, measured)
+
+    def _joint_interaction(self, inputs: GateInputs, items: dict[str, dict[str, Any]], measured: dict[str, Any]) -> None:
+        """§5.4 CONFLICT_FAIL：四格联合证据参与判定，交互项越下限即阻断联合放行。
+
+        三种缺证据的形态分开产出，好让前端与验收说得清"缺哪一格"：未接入迭代 7 运行是
+        ``not_run``（不参与判定），证据版本/绑定不符是 ``blocked``（判定不接受旧结论），
+        证据齐但交互项越界是 ``fail``（真实冲突）。
+        """
+        t = inputs.thresholds
+        limit_pp = round(t.max_negative_interaction * 100.0, 4)
+        item_id = "joint_interaction"
+        tier = gate_item_tier(item_id)
+
+        def emit(status: str, reason: str, value: Any) -> None:
+            items[item_id] = {"id": item_id, "tier": tier, "status": status, "reason": reason, "measured": value, "threshold": limit_pp}
+
+        joint = inputs.joint or {}
+        if not joint:
+            emit(
+                "not_run",
+                "未取得迭代 7 四格联合证据：本条不参与放行判定，需先由离线 runner 跑出配对报告",
+                None,
+            )
+            return
+        bound = dict(joint.get("bound_to") or {})
+        block = dict(joint.get("measured") or {})
+        interaction = block.get("interaction_pp")
+        measured["joint_contract_version"] = bound.get("contract_version")
+        measured["joint_interaction_pp"] = interaction
+        measured["joint_reports"] = bound.get("reports")
+        value = {
+            "interaction_pp": interaction,
+            "ontology_pp": block.get("ontology_pp"),
+            "harness_pp": block.get("harness_pp"),
+            "total_pp": block.get("total_pp"),
+            "identity_residual_pp": block.get("identity_residual"),
+            "contract_version": bound.get("contract_version"),
+            "baseline": bound.get("baseline"),
+            "gate_status": joint.get("status"),
+        }
+        problems: list[str] = list(inputs.joint_problems)
+        if str(bound.get("contract_version") or "") != t.joint_contract_version:
+            problems.append(
+                f"联合证据契约 {bound.get('contract_version')} 与门控要求的 {t.joint_contract_version} 不符，判定不接受换绑证据",
+            )
+        if interaction is None:
+            problems.append("联合证据缺交互项读数")
+        if str(joint.get("status") or "") != "pass" or not joint.get("joint_release_allowed"):
+            reasons = "；".join(str(reason) for reason in joint.get("reasons") or [])
+            problems.append(f"counterfactual 判定未放行（{joint.get('status')}）" + (f"：{reasons}" if reasons else ""))
+        if problems:
+            emit("blocked", "联合证据绑定或结论不可用：" + "；".join(problems), value)
+            return
+        if float(interaction) < limit_pp:
+            emit(
+                "fail",
+                f"本体×Harness 交互 {float(interaction):+.2f}pp 越下限 {limit_pp:+.2f}pp，联合发布判定为 CONFLICT_FAIL",
+                value,
+            )
+            return
+        emit(
+            "pass",
+            f"交互项 {float(interaction):+.2f}pp 未越下限 {limit_pp:+.2f}pp，恒等式残差 {block.get('identity_residual')}pp，联合证据绑定现役基线",
+            value,
         )
-        items["joint_interaction"]["status"] = "not_run"
 
     @staticmethod
     def _avg_cost(*reports: Mapping[str, Any] | None) -> float:
@@ -561,6 +627,7 @@ def thresholds_from_document(document: Mapping[str, Any]) -> GateThresholds:
         max_token_cost_ratio=float(row.get("max_token_cost_ratio", defaults.max_token_cost_ratio)),
         max_prompt_bloat_ratio=float(row.get("max_prompt_bloat_ratio", defaults.max_prompt_bloat_ratio)),
         max_negative_interaction=float(row.get("max_negative_interaction", defaults.max_negative_interaction)),
+        joint_contract_version=str(row.get("joint_contract_version", defaults.joint_contract_version)),
         stability_tolerance_pp=float(row.get("stability_tolerance_pp", defaults.stability_tolerance_pp)),
         ci_sample_count=int(row.get("ci_sample_count", defaults.ci_sample_count)),
         leakage_patterns=tuple(row.get("leakage_patterns") or defaults.leakage_patterns),

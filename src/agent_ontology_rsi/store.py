@@ -164,6 +164,8 @@ class RuntimeData(Protocol):
 
     def recent_traces(self, limit: int = 20) -> list[dict[str, Any]]: ...
 
+    def trace_origins(self, trace_ids: Sequence[str]) -> dict[str, dict[str, Any]]: ...
+
     def quarantined(self, limit: int = 20) -> list[QuarantinedTrace]: ...
 
     def spool_observation(
@@ -449,6 +451,15 @@ class InMemoryStore:
             }
             for trace_id, entry in rows
         ]
+
+    def trace_origins(self, trace_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """批量取来源列：投影一批证据引用时不该逐条回库，读不到的 id 直接缺席。"""
+        out: dict[str, dict[str, Any]] = {}
+        for trace_id in trace_ids:
+            entry = self.trajectories.get(str(trace_id))
+            if entry is not None:
+                out[str(trace_id)] = provenance_columns(entry)
+        return out
 
     def quarantined(self, limit: int = 20) -> list[QuarantinedTrace]:
         return list(reversed(self.quarantine[-limit:]))
@@ -1005,6 +1016,23 @@ class PostgresStore:
             "departments": [str(row[0]) for row in rows],
         }
 
+    def snapshot_manifest(self, data_snapshot: str) -> list[dict[str, Any]]:
+        """冻结投影的登记内容（表 → 内容指纹 + 行数）。
+
+        迭代 7 的联合发布证据要把「实际快照内容」一起绑定（§5.4），读取侧据此检出换绑；
+        登记缺失时返回空清单而不是编造指纹。
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT table_name, content_digest, row_count FROM frozen.snapshot_manifest"
+                " WHERE data_snapshot = %(snapshot)s ORDER BY table_name",
+                {"snapshot": data_snapshot},
+            ).fetchall()
+        return [
+            {"table_name": str(row[0]), "content_digest": str(row[1] or ""), "row_count": int(row[2] or 0)}
+            for row in rows
+        ]
+
     def assert_frozen_snapshot(self, data_snapshot: str) -> None:
         """实况配对复验的起跑门：声明快照必须在冻结投影里成在，否则报可理解的失败。
 
@@ -1196,6 +1224,36 @@ class PostgresStore:
             "demo_version": head[6],
             "duration_ms": int(head[7] or 0),
             **_row_provenance(head, 9),
+        }
+
+    def trace_origins(self, trace_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """一次取回一批证据引用的来源列：按行判定可见性，不该一条引用一次往返。
+
+        同一 trace_id 可能落在多个分区行上（重放会补写），按时间升序覆盖后留下最近一次的盖章。
+        """
+        ids = [str(item) for item in trace_ids if str(item or "")]
+        if not ids:
+            return {}
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT trace_id, question_id, tenant, owner_subject, owner_role, "
+                "owner_department, visibility, effective_domains "
+                "FROM app.trajectory WHERE trace_id = ANY(%s) ORDER BY created_at",
+                (ids,),
+            ).fetchall()
+        return {
+            str(row[0]): provenance_columns(
+                {
+                    "question_id": row[1],
+                    "tenant": row[2],
+                    "owner_subject": row[3],
+                    "owner_role": row[4],
+                    "owner_department": row[5],
+                    "visibility": row[6],
+                    "effective_domains": row[7],
+                }
+            )
+            for row in rows
         }
 
     def recent_traces(self, limit: int = 20) -> list[dict[str, Any]]:

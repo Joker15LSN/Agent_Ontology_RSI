@@ -61,7 +61,11 @@ class GateThresholds:
     max_p95_latency_ratio: float = 1.10    # P95 延迟增幅 <= 10%
     max_token_cost_ratio: float = 1.10     # 单任务 Token 成本增幅 <= 10%
     max_prompt_bloat_ratio: float = 1.25   # Quality Gate: 防 Prompt/Policy 恶性膨胀
-    max_negative_interaction: float = -0.02  # 迭代 7 的四格联合统计，本迭代恒为 not_run
+    max_negative_interaction: float = -0.02  # 迭代 7 四格联合冲突下限（pp 口径即 -2.0pp）
+    # 联合证据契约版本：必须与 counterfactual.joint.JOINT_CONTRACT_VERSION 同值，
+    # 由 counterfactual-verify 的 gate-joint-contract-agreement 断言防漂移（不建跨包导入，
+    # 避免迭代 6 契约反向依赖迭代 7 模块）。
+    joint_contract_version: str = "joint-evidence-v1"
     stability_tolerance_pp: float = 2.0    # 预测核对：实测落在预测 ±该带宽内视为成立
     ci_sample_count: int = 2000            # 95% Bootstrap 重采样次数（固定种子派生）
     leakage_patterns: tuple[str, ...] = ("q_blind", "oracle:", "answer=")

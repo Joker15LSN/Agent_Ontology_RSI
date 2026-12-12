@@ -1,0 +1,14 @@
+component: ontology_retrieval
+version: retrieval-v3
+seam: MiddlewareBase.on_acting
+scope_delta: {}
+# 本体检索预算：Top-K 与分数下限在工具返回后由内核裁剪，事件载荷记录裁剪前后的差值。
+# 迭代 7 反事实候选 H1：把分数下限放到 0.40，使 0.45 分档的权威映射概念进入召回；
+# 该放宽在 O0（草稿口径未登记该概念）下无收益，需与本体升级联合才见效（§4.3 的 Δ_OH）。
+top_k: 6
+score_floor: 0.40
+max_hops: 2
+fusion:
+  exact_bonus: 0.2
+  alias_weight: 0.8
+next_anchor: retrieval-v4

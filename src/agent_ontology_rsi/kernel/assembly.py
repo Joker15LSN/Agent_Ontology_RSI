@@ -182,6 +182,9 @@ def build_governed_run(
             grant=grant,
             team=team,
             specs=assets.tool_specs,
+            # 同一份绑定文档既进接缝（policy_middlewares）也进数据面的读数记录：轨迹与模型所见
+            # 因此不可能各说一套。
+            retrieval=assets.policy("ontology_retrieval").body,
         ).build(),
         # One loader per routed skill directory: the routing policy decides which domain
         # skills a scenario sees, and a skill directory the manifest never registered
