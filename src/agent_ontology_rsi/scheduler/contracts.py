@@ -140,6 +140,10 @@ TRIGGER_ROLES = (AUTHORITATIVE_OWNER, RELEASE_MANAGER, GOVERNANCE_APPROVER)
 CANARY_WEIGHT_PERCENT = 10
 CANARY_OBSERVE_HOURS = 24
 
+# 签批后放量受阻的容忍 tick 数：发布账本不接受候选时，Worker 最多再试这么多轮就终态失败，
+# 而不是每 tick 补一条同样的 note（演示现场会被噪音埋掉真实阻塞原因）。
+CANARY_LANDING_BLOCK_LIMIT = 3
+
 
 # ---------------------------------------------------------------------------
 # 请求模型：extra="forbid" 让"偷偷带上身份/租户/时刻字段"在 422 处就失败，而不是被忽略。
@@ -239,17 +243,27 @@ def cross_domain_approval_required(kind: str) -> list[str]:
 # 触发判定与预算熔断（§5.6）——纯函数，只有这一处判定，CLI/HTTP/Worker/单测共用同一份算法。
 # ---------------------------------------------------------------------------
 def budget_state(tokens_spent: int, monthly_limit: int = MONTHLY_TOKEN_LIMIT) -> dict[str, Any]:
-    """月度离线预算的三态判定：告警（≥80%）与常规批次暂停（≥100%）分别落位。"""
+    """月度离线预算的三态判定：告警（≥80%）与常规批次暂停（≥100%）分别落位。
+
+    同一份判定给两套键名：短键（``tokens_spent`` / ``monthly_limit`` / ``ratio``）是调度面
+    内部与 CLI 的读法，``tokens_used`` / ``monthly_token_limit`` / ``usage_ratio`` /
+    ``warning_threshold`` 是共享 HTTP 契约的读法——两组数字永远同源，不存在第二份预算。
+    """
     ratio = (float(tokens_spent) / float(monthly_limit)) if monthly_limit else 0.0
     return {
         "tokens_spent": int(tokens_spent),
+        "tokens_used": int(tokens_spent),
         "monthly_limit": int(monthly_limit),
+        "monthly_token_limit": int(monthly_limit),
         "remaining_tokens": max(0, int(monthly_limit) - int(tokens_spent)),
         "ratio": round(ratio, 4),
+        "usage_ratio": round(ratio, 4),
         "warning_ratio": BUDGET_WARNING_RATIO,
+        "warning_threshold": BUDGET_WARNING_RATIO,
         "pause_ratio": BUDGET_PAUSE_RATIO,
         "warning_active": ratio >= BUDGET_WARNING_RATIO,
         "paused_regular": ratio >= BUDGET_PAUSE_RATIO,
+        "max_rounds": MAX_ROUNDS,
         # 熔断只停常规批次：紧急安全 / Schema 兼容性校验必须继续（§5.6 明确保留项）。
         "emergency_still_allowed": True,
     }
@@ -279,9 +293,12 @@ def regular_batch_due(
         "by_trajectory": by_trajectory,
         "by_time": by_time,
         "valid_trajectories": int(valid_trajectories),
-        "trajectory_threshold": trajectory_threshold,
+        # 同一个数的两个口径名：计数说的是"自上次 Checkpoint 以来新增"，不是全局累计。
+        "trajectories_since_checkpoint": int(valid_trajectories),
+        "trajectory_threshold": int(trajectory_threshold),
         "days_since_checkpoint": round(float(days_since_checkpoint), 2),
         "days_threshold": int(days_threshold),
+        "accuracy_drop_threshold_pp": float(ACCURACY_DROP_PP_THRESHOLD),
         "reason": "；".join(reasons),
     }
 
@@ -392,6 +409,239 @@ def l4_age_needed(report: Mapping[str, Any] | None) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# 签批决策别名：共享契约写 approve / reject，账本存 approved / rejected。
+# 归一只在入口发生一次（ledger.approve），落库、审计、门控判定读的都是存储态。
+# ---------------------------------------------------------------------------
+APPROVAL_DECISIONS: dict[str, str] = {
+    "approve": "approved",
+    "approved": "approved",
+    "reject": "rejected",
+    "rejected": "rejected",
+}
+
+
+def normalise_decision(value: Any) -> str:
+    key = str(value or "").strip().lower()
+    if key not in APPROVAL_DECISIONS:
+        raise SchedulerInvalid(f"decision 只接受 approve / reject（收到 {value!r}）")
+    return APPROVAL_DECISIONS[key]
+
+
+# ---------------------------------------------------------------------------
+# 详情投影：任务详情的每一个契约键都在这四处纯函数里成形，HTTP／CLI／核验读同一份。
+# ---------------------------------------------------------------------------
+def actor_subject(actor: Any) -> str | None:
+    """签批主体按契约落到字符串（主体名或 null）——把整个 actor 字典漏给页面是类型错误。"""
+    if actor is None:
+        return None
+    if isinstance(actor, Mapping):
+        subject = str(actor.get("subject") or actor.get("label") or "").strip()
+        return subject or None
+    text = str(actor).strip()
+    return text or None
+
+
+def note_text(value: Any) -> str:
+    """备注一律是可读单行文本：列表/字典在这里压平，不会漏成 ``['...', '...']`` 这样的 Python 字面量。"""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, Mapping):
+        return "；".join(f"{key}={note_text(item)}" for key, item in value.items() if note_text(item))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return "；".join(text for text in (note_text(item) for item in value) if text)
+    return str(value).strip()
+
+
+def role_input_summaries(role_contracts: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """角色契约声明的输入摘要（种子唯一来源）：未自带 ``input_summary`` 的节点用它兜底。"""
+    return {
+        str(row.get("role") or ""): str(row.get("inputs") or "")
+        for row in role_contracts or ()
+        if str(row.get("role") or "")
+    }
+
+
+_STEP_SCALAR_TYPES = (str, int, float, bool)
+STEP_SUMMARY_FIELDS = 4
+STEP_SUMMARY_CHARS = 200
+
+
+def output_summary(role: str, output: Mapping[str, Any] | None, *, error: Any = None) -> str | None:
+    """节点产出摘要：优先取该角色的契约性结论字段，再退到前几个标量字段（确定性、可复算）。"""
+    if error:
+        return f"失败：{note_text(error)}"
+    row = dict(output or {})
+    if not row:
+        return None
+    parts: list[str] = []
+    for key in OUTPUT_HEADLINE_KEYS.get(role, ()):
+        if key not in row:
+            continue
+        value = row[key]
+        if isinstance(value, (list, tuple)):
+            parts.append(f"{key}={len(value)} 项")
+        elif isinstance(value, _STEP_SCALAR_TYPES):
+            parts.append(f"{key}={value}")
+    for key, value in row.items():
+        if len(parts) >= STEP_SUMMARY_FIELDS or key in OUTPUT_HEADLINE_KEYS.get(role, ()):
+            continue
+        if isinstance(value, _STEP_SCALAR_TYPES):
+            parts.append(f"{key}={value}")
+    if not parts:
+        return f"产出字段：{'、'.join(sorted(row)[:STEP_SUMMARY_FIELDS])}"
+    text = "；".join(str(part) for part in parts)
+    return text[:STEP_SUMMARY_CHARS]
+
+
+# 每个角色最能代表"这一步得出了什么"的字段（顺序即摘要顺序）。
+OUTPUT_HEADLINE_KEYS: dict[str, tuple[str, ...]] = {
+    "observer": ("clusters_detected", "snapshot_version", "observation_id"),
+    "diagnosis": ("root_cause", "ontology_probability", "harness_probability"),
+    "ontology_evolver": ("patch_id", "operations", "validation"),
+    "harness_evolver": ("patch_id", "target_gain_percent", "delta_rules"),
+    "evaluation": ("paired", "gain_pp", "gate"),
+    "critic": ("verdict", "failed", "warnings"),
+    "release_controller": ("verdict", "action", "release_id", "weights_sum_percent"),
+}
+
+
+def step_view(step: Mapping[str, Any], *, role_inputs: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """七角色节点行 → 契约节点视图（role/status/attempt/idempotency_key/input_summary/output_summary/updated_at）。"""
+    row = dict(step or {})
+    role = str(row.get("role") or "")
+    status = str(row.get("status") or "pending")
+    attempt = int(row.get("attempt") or 0)
+    output = dict(row.get("output") or {})
+    error = row.get("error")
+    updated_at = row.get("updated_at") or row.get("finished_at") or row.get("started_at") or row.get("created_at")
+    summary = note_text(row.get("output_summary")) or output_summary(role, output, error=error)
+    if status == "done" and not summary:
+        # 跑完但没有可摘要的字段：给出"确实跑过"的说明，而不是留 null 让页面写"待产出"。
+        summary = "执行完成（该节点无标量产出字段）"
+    return {
+        "role": role,
+        "status": status,
+        "attempt": attempt,
+        "attempts": int(row.get("attempts") or attempt),
+        "idempotency_key": str(row.get("idempotency_key") or ""),
+        "input_summary": note_text(row.get("input_summary")) or str((role_inputs or {}).get(role) or "") or None,
+        "output_summary": summary,
+        "updated_at": str(updated_at) if updated_at else None,
+        "step_id": str(row.get("step_id") or ""),
+        "started_at": str(row["started_at"]) if row.get("started_at") else None,
+        "finished_at": str(row["finished_at"]) if row.get("finished_at") else None,
+        "deterministic": bool(row.get("deterministic")) or role in DETERMINISTIC_ROLES,
+        "error": note_text(error) or None,
+        "output": output,
+    }
+
+
+def approval_view(entry: Mapping[str, Any] | None, *, job_id: str = "", domain: str = "") -> dict[str, Any]:
+    """签批行 → 契约视图：``actor`` 是主体字符串或 null，未签的域以 pending 占位。"""
+    row = dict(entry or {})
+    key = str(domain or row.get("domain") or "")
+    stored = str(row.get("status") or "pending")
+    status = stored if stored in ("pending", "approved", "rejected") else "pending"
+    decided_at = row.get("decided_at")
+    return {
+        "domain": key,
+        "required_role": str(row.get("required_role") or "/".join(DOMAIN_APPROVAL_ROLES.get(key, ()))),
+        "status": status,
+        "actor": actor_subject(row.get("actor")),
+        "reason": note_text(row.get("reason")) or None,
+        "decided_at": str(decided_at) if (decided_at and status != "pending") else None,
+        "label": DOMAIN_LABELS.get(key, key),
+        "actor_role": str(row["actor"].get("role") or "") if isinstance(row.get("actor"), Mapping) else "",
+        "approval_id": str(row.get("approval_id") or (f"sapp-{job_id}-{key}" if job_id else "")),
+        "idempotency_key": str(row.get("idempotency_key") or ""),
+        "created_at": str(row.get("created_at")) if row.get("created_at") else None,
+    }
+
+
+def approvals_view(job: Mapping[str, Any], approvals: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    """签批清单 = 已落库的签批 + 必签域的 pending 占位。
+
+    占位与 :func:`approval_gate` 的 ``pending_domains`` 出自同一个
+    :func:`cross_domain_approval_required`，所以"门还差哪个域"和"表格里有几行 pending"不可能分叉——
+    双 Owner 一张未签时页面拿到的就不是空数组，审批台仍能渲染出两行可点的按钮。
+    """
+    row = dict(job or {})
+    job_id = str(row.get("id") or "")
+    signed = {str((entry or {}).get("domain") or ""): dict(entry or {}) for entry in approvals or ()}
+    required = cross_domain_approval_required(str(row.get("kind") or ""))
+    views = [
+        approval_view(signed.pop(domain, None) or {"status": "pending"}, job_id=job_id, domain=domain)
+        for domain in required
+    ]
+    views.extend(approval_view(entry, job_id=job_id, domain=domain) for domain, entry in signed.items())
+    return views
+
+
+def canary_view(canary: Mapping[str, Any] | None, *, observed_at: str | None = None) -> dict[str, Any] | None:
+    """灰度观察态：**只有真开始观察才非空**，观察时长与晋升就绪按服务端时钟现场派生。
+
+    签批齐备但 Worker 尚未放量时，任务上挂的是"计划态"（见 :func:`canary_plan_view`）——
+    把它当成灰度返回会让页面显示一个权重 0、无起始时间的假灰度，24 小时窗口也会从签批时刻起算。
+    """
+    row = dict(canary or {})
+    started_at = str(row.get("started_at") or "")
+    if not started_at:
+        return None
+    hours = int(row.get("observe_hours") or CANARY_OBSERVE_HOURS)
+    status = str(row.get("status") or "observing")
+    window = canary_window_elapsed(started_at=started_at, observed_at=str(observed_at or started_at), hours=hours)
+    return {
+        "release_id": str(row.get("release_bundle_id") or ""),
+        "weight_percent": int(row.get("weight_percent") or 0),
+        "started_at": started_at,
+        "observe_hours_required": hours,
+        "observe_hours_elapsed": float(window["elapsed_hours"]),
+        "ready_to_promote": bool(window["complete"]) and status == "observing",
+        "status": status,
+        "window_reason": str(window.get("reason") or ""),
+        "planned_weight_percent": int(row.get("planned_weight_percent") or CANARY_WEIGHT_PERCENT),
+        "approved_at": str(row["approved_at"]) if row.get("approved_at") else None,
+        "promoted_at": str(row["promoted_at"]) if row.get("promoted_at") else None,
+        "rolled_back_at": str(row["rolled_back_at"]) if row.get("rolled_back_at") else None,
+        "checks": [dict(item) for item in row.get("checks") or [] if isinstance(item, Mapping)],
+        "routing": dict(row.get("routing") or {}),
+    }
+
+
+def canary_plan_view(canary: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """放量前的计划态（签批已齐、等待离线 Worker 落地）——保留证据，但不冒充生效中的灰度。"""
+    row = dict(canary or {})
+    if not row:
+        return None
+    return {
+        "status": str(row.get("status") or ""),
+        "release_id": str(row.get("release_bundle_id") or ""),
+        "weight_percent": int(row.get("weight_percent") or 0),
+        "planned_weight_percent": int(row.get("planned_weight_percent") or CANARY_WEIGHT_PERCENT),
+        "observe_hours": int(row.get("observe_hours") or CANARY_OBSERVE_HOURS),
+        "approved_at": str(row["approved_at"]) if row.get("approved_at") else None,
+        "checks": [dict(item) for item in row.get("checks") or [] if isinstance(item, Mapping)],
+        "blocked": dict(row.get("block") or {}) or None,
+        "note": "签批只抬任务状态；灰度权重由离线 Worker 的 release_controller 节点写进发布账本",
+    }
+
+
+def l4_dag_view(l4_dag: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """受控 L4 DAG：契约要 ``validated`` 布尔，判定式仍是闸门自己写的 ``gate == "pass"``。"""
+    row = dict(l4_dag or {})
+    if not row:
+        return None
+    return {
+        **row,
+        "operators": list(row.get("operators") or []),
+        "nodes": [dict(node) for node in row.get("nodes") or []],
+        "validated": str(row.get("gate") or "") == "pass" and not list(row.get("problems") or []),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 投影：overview / jobs / job detail / versions 只从这份共享结构组装，杜绝两套账本。
 # ---------------------------------------------------------------------------
 def job_summary(row: dict[str, Any]) -> dict[str, Any]:
@@ -399,6 +649,8 @@ def job_summary(row: dict[str, Any]) -> dict[str, Any]:
         "id": str(row["id"]),
         "kind": str(row.get("kind") or ""),
         "priority": str(row.get("priority") or "regular"),
+        "domain": str(row.get("domain") or ""),
+        "tenant": str(row.get("tenant") or ""),
         "status": str(row.get("status") or "queued"),
         "trigger_reason": str(row.get("trigger_reason") or ""),
         "idempotency_key": str(row.get("idempotency_key") or ""),
@@ -413,11 +665,22 @@ def job_summary(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def job_detail(row: dict[str, Any]) -> dict[str, Any]:
+def job_detail(
+    row: dict[str, Any],
+    *,
+    role_inputs: Mapping[str, str] | None = None,
+    observed_at: str | None = None,
+) -> dict[str, Any]:
+    """任务详情的唯一投影：节点轨迹、双 Owner 签批门、灰度观察态、L4/跨域对齐证据。
+
+    ``observed_at`` 是服务端时钟读到的"现在"（HTTP 面传入，离线读取退到任务最后写入时间）：
+    灰度观察时长与"是否可晋升"由它派生，请求侧永远带不进时刻。
+    """
     detail = job_summary(row)
+    stored_canary = dict(row.get("canary") or {})
     detail.update(
         {
-            "steps": [dict(step) for step in row.get("steps") or []],
+            "steps": [step_view(step, role_inputs=role_inputs) for step in row.get("steps") or []],
             # 入队身份是"谁把这批投进队列"的证据：在线受控受理落在人工授权身份上，
             # Worker 自动触发落在 worker:* 身份上（§5.6 混合触发的两条腿在详情里可分辨）。
             "triggered_by": {
@@ -426,23 +689,45 @@ def job_detail(row: dict[str, Any]) -> dict[str, Any]:
                 "label": str((dict(row.get("idempotency") or {}).get("actor") or {}).get("label") or ""),
                 "tenant": str(row.get("tenant") or ""),
             },
-            "approvals": [dict(item) for item in row.get("approvals") or []],
+            "approvals": approvals_view(row, row.get("approvals") or []),
             # 双 Owner 放行判定是派生字段，但 Worker 在判定期就落过一份带 dual_owner/decided_at 的
             # 决策留痕：这里以派生结果覆盖状态类字段、保留留痕字段，消费方不必各自再拼一遍规则。
             "approval_gate": {
                 **dict(row.get("approval_gate") or {}),
                 **approval_gate(row, row.get("approvals") or []),
             },
-            "canary": dict(row["canary"]) if row.get("canary") else None,
-            "l4_dag": dict(row["l4_dag"]) if row.get("l4_dag") else None,
+            "canary": canary_view(stored_canary, observed_at=observed_at),
+            "canary_plan": canary_plan_view(stored_canary),
+            # 租约归属：Worker 巡检与"谁在跑这一批"的可读证据（契约摘要字段之外的诊断附加键）。
+            "lease_worker": str(row.get("lease_worker") or ""),
+            "heartbeat_at": str(row["heartbeat_at"]) if row.get("heartbeat_at") else None,
+            "l4_dag": l4_dag_view(row.get("l4_dag")),
             "cross_domain_alignment": (
-                dict(row["cross_domain_alignment"]) if row.get("cross_domain_alignment") else None
+                alignment_view(dict(row["cross_domain_alignment"])) if row.get("cross_domain_alignment") else None
             ),
             "failures": [dict(item) for item in row.get("failures") or []],
-            "notes": [str(note) for note in row.get("notes") or []],
+            "notes": [text for text in (note_text(note) for note in row.get("notes") or []) if text],
         }
     )
     return detail
+
+
+def alignment_view(alignment: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """跨域对齐证据的契约视图：``time_grain`` 是可读口径串，另给 ``org_scope_aligned`` 布尔。"""
+    row = dict(alignment or {})
+    if not row:
+        return None
+    org_scope = row.get("org_scope")
+    org_aligned = row.get("org_scope_aligned")
+    if org_aligned is None:
+        org_aligned = str(dict(org_scope or {}).get("status") or "") == "aligned"
+    return {
+        **row,
+        "domains": [str(domain) for domain in row.get("domains") or []],
+        "time_grain": str(row.get("time_grain") or ""),
+        "org_scope_aligned": bool(org_aligned),
+        "regions": [str(item) for item in row.get("regions") or []],
+    }
 
 
 def version_row(row: dict[str, Any], *, active_release_id: str, rollback_target_available: bool = False) -> dict[str, Any]:
@@ -464,8 +749,8 @@ def version_row(row: dict[str, Any], *, active_release_id: str, rollback_target_
         "revision": int(row.get("revision") or 0),
         "domains": list(row.get("domains") or (row.get("anchors") or {}).get("domains") or []),
         "is_active_release": bool(active_release_id) and str(row["id"]) == active_release_id,
-        "can_rollback": status in ROLLBACK_SOURCES and weight > 0 and rollback_target_available,
-        "updated_at": row.get("updated_at"),
+        "can_rollback": bool(status in ROLLBACK_SOURCES and weight > 0 and rollback_target_available),
+        "updated_at": str(row["updated_at"]) if row.get("updated_at") else None,
     }
 
 
@@ -476,6 +761,7 @@ __all__ = [
     "BUDGET_PAUSE_RATIO",
     "BUDGET_WARNING_RATIO",
     "BUSINESS_DOMAINS",
+    "CANARY_LANDING_BLOCK_LIMIT",
     "CANARY_OBSERVE_HOURS",
     "CANARY_WEIGHT_PERCENT",
     "DETERMINISTIC_ROLES",
@@ -504,7 +790,11 @@ __all__ = [
     "TriggerRequest",
     "approval_gate",
     "approvable_domains_for_roles",
+    "approvals_view",
+    "alignment_view",
     "budget_state",
+    "canary_plan_view",
+    "canary_view",
     "canary_window_elapsed",
     "cross_domain_approval_required",
     "domain_approvable_for_roles",
@@ -512,10 +802,16 @@ __all__ = [
     "job_detail",
     "job_summary",
     "l4_age_needed",
+    "l4_dag_view",
     "may_job_transition",
+    "normalise_decision",
+    "note_text",
+    "output_summary",
     "regular_batch_due",
     "role_idempotency_prefix",
+    "role_input_summaries",
     "rounds_exhausted",
+    "step_view",
     "validate_trigger",
     "version_row",
 ]

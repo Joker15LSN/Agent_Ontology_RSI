@@ -1572,7 +1572,7 @@ def _d08_selfcheck(settings: Settings) -> dict[str, Any]:
         moment=moment,
     )
     job_id = str(job["id"])
-    snapshot = ledger.job(job_id) or {}
+    snapshot = ledger.job_row(job_id) or {}
     first = supervisor.run_round(settings, ledger, snapshot, worker="selfcheck-A", moment=moment, release_ledger=release_ledger)
     steps_before = len(ledger._read_steps(job_id))
     charges_before = len(ledger.charges(job_id))
@@ -1653,6 +1653,7 @@ def _d08_selfcheck(settings: Settings) -> dict[str, Any]:
         (("POST",), "/api/scheduler/rollback"),
         (("POST",), "/api/scheduler/triggers"),
         (("GET",), "/api/scheduler/versions"),
+        (("POST",), "/api/scheduler/versions/{release_id}/rollback"),
     }
     out["http_surface"] = {
         "ok": routes == expected,

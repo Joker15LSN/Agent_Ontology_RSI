@@ -357,7 +357,14 @@ def _budget_checks(box: Sandbox) -> list[dict[str, Any]]:
     )
     emergency, _created = _accept(breaker.ledger, _trigger("high_priority_event", event_type="ddl_change", domain="asset"), "verify-paused-emergency", box.moment)
     panel = clock.budget_projection(box.ledger, moment=box.moment)
+    # 月度结转只跟着服务端时钟向前发生：同月/回拨不清零，跨过下一个自然月才清零（否则 100% 熔断永久停摆）。
+    held_cycle = clock.roll_budget_cycle(breaker.ledger, box.moment)
+    held_budget = breaker.ledger.budget()
+    into_next = box.moment.replace(year=box.moment.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    rolled_cycle = clock.roll_budget_cycle(breaker.ledger, into_next)
+    rolled_budget = breaker.ledger.budget()
     return [
+        _check("budget-cycle-rolls-forward-only", held_cycle is None and bool(held_budget["paused_regular"]) and str((rolled_cycle or {}).get("to_cycle") or "") == into_next.strftime("%Y-%m") and int(rolled_budget["tokens_spent"]) == 0 and not rolled_budget["paused_regular"], same_cycle=held_cycle, rolled=rolled_cycle, cycle=rolled_budget["cycle"]),
         _check("budget-80-percent-warning", bool(states["warn"]["warning_active"]) and not states["warn"]["paused_regular"] and not states["half"]["warning_active"], ratios={label: value["ratio"] for label, value in states.items()}),
         _check("budget-100-percent-pauses-regular", bool(states["pause"]["paused_regular"]) and bool(states["pause"]["emergency_still_allowed"]), ratio=states["pause"]["ratio"], remaining=states["pause"]["remaining_tokens"]),
         _check("budget-warning-still-runs-regular", bool(warn_plan["regular_batch"]["due"]) and bool(warn_plan["budget"]["warning_active"]) and not warn_plan["budget"]["paused_regular"], ratio=warn_plan["budget"]["ratio"]),
@@ -398,7 +405,28 @@ def _auto_trigger_checks(box: Sandbox) -> list[dict[str, Any]]:
     online_side.ledger.writer = False
     tick_box = Sandbox(box.settings, moment=box.moment, seed=box.seed)
     tick_probe = supervisor.tick(box.settings, tick_box.ledger, worker="verify-tick", moment=box.moment, batch=2, release_ledger=tick_box.release)
+    # 熔断的解除口径：月度预算跟着服务端时钟跨月结转（同月/回拨不清零），跨月后常规批次恢复投递。
+    cycle_stage = Sandbox(box.settings, moment=box.moment, seed=box.seed)
+    cycle_stage.ledger.write_settings({"budget": {**dict(cycle_stage.ledger.budget()), "tokens_spent": contracts.MONTHLY_TOKEN_LIMIT}}, moment=box.moment)
+    cycle_base = box.moment + timedelta(days=contracts.DAYS_THRESHOLD)
+    cycle_held = supervisor.fire_triggers(box.settings, cycle_stage.ledger, moment=cycle_base, worker="verify-worker")
+    cycle_next_month = (cycle_base.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    cycle_rolled = supervisor.fire_triggers(box.settings, cycle_stage.ledger, moment=cycle_next_month, worker="verify-worker")
+    cycle_budget = cycle_stage.ledger.budget()
     return [
+        _check(
+            "budget-cycle-roll-resumes-regular-batch",
+            cycle_held["budget_cycle"] is None
+            and [str(item.get("kind") or "") for item in cycle_held["skipped"]] == ["regular_batch"]
+            and str(dict(cycle_rolled["budget_cycle"] or {}).get("to_cycle") or "") == cycle_next_month.strftime("%Y-%m")
+            and int(cycle_budget["tokens_spent"]) == 0
+            and not cycle_budget["paused_regular"]
+            and any(str(item.get("kind") or "") == "regular_batch" for item in cycle_rolled["fired"]),
+            held=cycle_held["skipped"],
+            rolled=cycle_rolled["budget_cycle"],
+            cycle=cycle_budget["cycle"],
+            ratio=cycle_budget["ratio"],
+        ),
         _check("worker-fires-due-events-itself", sorted(str(item["event_id"]) for item in first["fired"]) == sorted(due_events) and bool(due_events) and not any(item.get("replayed") for item in first["fired"]), due_events=due_events, fired=[(item["kind"], item["event_id"], item["priority"], item["replayed"]) for item in first["fired"]], queued_jobs=len(stage.ledger.jobs(status=("queued",), limit=200))),
         _check("worker-auto-trigger-keeps-its-identity", actor_subject.startswith("worker:") and all(str(dict((stage.ledger.job(str(item["job_id"])) or {}).get("triggered_by") or {}).get("subject") or "") == actor_subject for item in first["fired"]) and str(human_actor.get("subject") or "") == "demo-authoritative-owner" and str(human_actor.get("role") or "") == AUTHORITATIVE_OWNER, subject=actor_subject, worker_role=str(supervisor.worker_actor("verify-worker", box.settings).get("role")), human={key: human_actor.get(key) for key in ("subject", "role", "tenant")}),
         _check("worker-refire-adds-no-duplicate-batch", all(bool(item.get("replayed")) for item in second["fired"]) and jobs_after_second == jobs_after_first == len(due_events), jobs_after_first=jobs_after_first, jobs_after_second=jobs_after_second, replayed=[item.get("replayed") for item in second["fired"]], keys=sorted(str(row.get("idempotency_key") or "") for row in stage.ledger.jobs(limit=200))),
@@ -406,7 +434,7 @@ def _auto_trigger_checks(box: Sandbox) -> list[dict[str, Any]]:
         _check("worker-regular-key-holds-across-ticks", bool(next((item for item in regular_again["fired"] if item["kind"] == "regular_batch"), {}).get("replayed")) and len([row for row in late.ledger.jobs(limit=200) if str(row.get("kind") or "") == "regular_batch"]) == 1, fired=[(item["kind"], item["replayed"]) for item in regular_again["fired"]]),
         _check("budget-breaker-skips-regular-not-events", skipped_kinds == ["regular_batch"] and breaker_regular_jobs == 0 and breaker_high_jobs == len(due_events) and any("熔断" in str(item.get("reason") or "") for item in blocked["skipped"]), skipped=blocked["skipped"], fired=[(item["kind"], item["priority"]) for item in blocked["fired"]], ratio=float(breaker.ledger.budget()["ratio"])),
         _red_check("auto-trigger-needs-offline-writer", SchedulerForbidden, lambda: supervisor.fire_triggers(box.settings, online_side.ledger, moment=box.moment, worker="verify-worker")),
-        _check("tick-reports-its-trigger-verdicts", set(tick_probe["triggers"]) == {"fired", "skipped"} and isinstance(tick_probe["triggers"]["fired"], list), triggers=tick_probe["triggers"], claimed=tick_probe["claimed"], queue=tick_probe["queue"]),
+        _check("tick-reports-its-trigger-verdicts", set(tick_probe["triggers"]) == {"fired", "skipped", "budget_cycle"} and isinstance(tick_probe["triggers"]["fired"], list), triggers=tick_probe["triggers"], claimed=tick_probe["claimed"], queue=tick_probe["queue"]),
     ]
 
 
@@ -498,16 +526,41 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
     cells = {str(row["cell"]): row for row in alignment["cells"]}
     arithmetic = round((float(cells["D"]["pass_rate_percent"]) - float(cells["C"]["pass_rate_percent"])) - (float(cells["B"]["pass_rate_percent"]) - float(cells["A"]["pass_rate_percent"])), 2)
     counterfactual = dict(alignment["counterfactual"] or {})
+    grain = dict(alignment["time_grain_detail"] or {})
+    scope = dict(alignment["org_scope_detail"] or {})
     checks.append(
         _check(
             "cross-domain-alignment-declared",
-            str(dict(alignment["time_grain"]).get("status") or "") == "aligned"
-            and str(dict(alignment["org_scope"]).get("status") or "") == "aligned"
+            isinstance(alignment["time_grain"], str)
+            and bool(str(alignment["time_grain"]).strip())
+            and isinstance(alignment["org_scope"], str)
+            and alignment["org_scope_aligned"] is True
+            and str(grain.get("status") or "") == "aligned"
+            and str(scope.get("status") or "") == "aligned"
             and len(cells) == 4
-            and bool(str(alignment["time_grain"]["before"]).strip())
-            and bool(str(alignment["org_scope"]["before"]).strip()),
-            time_grain={key: alignment["time_grain"][key] for key in ("status", "before")},
-            org_scope={key: alignment["org_scope"][key] for key in ("status", "before")},
+            and len(alignment["regions"]) >= 2
+            and bool(str(grain.get("before") or "").strip())
+            and bool(str(scope.get("before") or "").strip()),
+            time_grain=str(alignment["time_grain"])[:80],
+            org_scope=str(alignment["org_scope"])[:80],
+            org_scope_aligned=alignment["org_scope_aligned"],
+            regions=alignment["regions"],
+            before={"time_grain": str(grain.get("before") or "")[:60], "org_scope": str(scope.get("before") or "")[:60]},
+        )
+    )
+    roi = {str(row.get("region") or ""): row for row in alignment.get("region_roi") or []}
+    checks.append(
+        _check(
+            "cross-domain-region-roi-self-consistent",
+            sorted(roi) == sorted(alignment["regions"])
+            and all(
+                abs(int(row.get("revenue_per_capita_cny") or 0) - int(float(row.get("revenue_million_cny") or 0) * 1_000_000 / int(row.get("headcount") or 1))) <= 1
+                for row in roi.values()
+            )
+            and [row for row in roi.values() if row.get("lowest_roi")] and min(roi, key=lambda key: int(roi[key]["revenue_per_capita_cny"]))
+            == [str(row.get("region")) for row in roi.values() if row.get("lowest_roi")][0],
+            regions={key: (int(roi[key]["revenue_per_capita_cny"]), bool(roi[key].get("lowest_roi"))) for key in sorted(roi)},
+            formula=str(dict(demo.get("alignment") or {}).get("roi_formula") or "")[:120],
         )
     )
     checks.append(
@@ -529,25 +582,86 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
     parked = ledger.job(job_id) or {}
     gate = dict(parked.get("approval_gate") or {})
     rounds = list(run.get("rounds") or [])
+    pending_rows = [dict(row) for row in parked.get("approvals") or []]
     checks.append(
         _check(
             "roi-parks-for-dual-owner",
             str(parked.get("status") or "") == "awaiting_approval"
             and run.get("awaiting") == "dual_owner_approval"
             and set(gate.get("required_domains") or []) == {"operations", "workforce"}
-            and not gate.get("ready"),
+            and not gate.get("ready")
+            and sorted(str(row.get("domain") or "") for row in pending_rows) == ["operations", "workforce"]
+            and all(str(row.get("status") or "") == "pending" and row.get("actor") is None for row in pending_rows),
             awaiting=run.get("awaiting"),
             required_domains=gate.get("required_domains"),
+            pending_approvals=[
+                {key: row.get(key) for key in ("domain", "status", "actor", "required_role")} for row in pending_rows
+            ],
             rounds=len(rounds),
             last_round={key: rounds[-1].get(key) for key in ("round", "gain_pp", "verdict")} if rounds else {},
         )
     )
+    alignment_live = dict(parked.get("cross_domain_alignment") or {})
+    dag_live = dict(parked.get("l4_dag") or {})
     checks.append(
         _check(
             "roi-carries-l4-dag-and-alignment",
-            bool(parked.get("l4_dag")) and bool(parked.get("cross_domain_alignment")) and str(dict(parked.get("l4_dag") or {}).get("gate") or "") == "pass",
-            dag={key: dict(parked.get("l4_dag") or {}).get(key) for key in ("template_id", "gate", "parallel_width", "critical_path_ms", "saving_percent")},
-            alignment_domains=list(dict(parked.get("cross_domain_alignment") or {}).get("domains") or []),
+            bool(dag_live)
+            and bool(alignment_live)
+            and str(dag_live.get("gate") or "") == "pass"
+            and dag_live.get("validated") is True
+            and isinstance(dag_live.get("operators"), list)
+            and isinstance(dag_live.get("nodes"), list)
+            and isinstance(alignment_live.get("time_grain"), str)
+            and alignment_live.get("org_scope_aligned") is True
+            and len(alignment_live.get("regions") or []) >= 2,
+            dag={key: dag_live.get(key) for key in ("template_id", "gate", "validated", "parallel_width", "critical_path_ms", "saving_percent")},
+            operators=len(dag_live.get("operators") or []),
+            nodes=len(dag_live.get("nodes") or []),
+            alignment_domains=list(alignment_live.get("domains") or []),
+            time_grain=str(alignment_live.get("time_grain") or "")[:80],
+            regions=list(alignment_live.get("regions") or []),
+        )
+    )
+    checks.append(
+        _check(
+            "job-detail-step-contract-keys",
+            bool(parked.get("steps"))
+            and all(
+                isinstance(step.get("role"), str)
+                and isinstance(step.get("status"), str)
+                and isinstance(step.get("attempt"), int)
+                and isinstance(step.get("idempotency_key"), str)
+                and (step.get("input_summary") is None or isinstance(step.get("input_summary"), str))
+                and (step.get("output_summary") is None or isinstance(step.get("output_summary"), str))
+                and (step.get("updated_at") is None or isinstance(step.get("updated_at"), str))
+                for step in parked.get("steps") or []
+            )
+            and bool([step for step in parked.get("steps") or [] if str(step.get("output_summary") or "")])
+            # 跑过的节点必须有可读产出，没跑的槽位必须是 null——两端都不能凭空造数。
+            and all(
+                bool(str(step.get("output_summary") or "")) != (str(step.get("status") or "") == "pending")
+                and (step.get("updated_at") is None) == (str(step.get("status") or "") == "pending")
+                for step in parked.get("steps") or []
+            ),
+            steps=[
+                {
+                    "role": str(step.get("role") or ""),
+                    "status": str(step.get("status") or ""),
+                    "attempt": step.get("attempt"),
+                    "input": str(step.get("input_summary") or "")[:44],
+                    "output": str(step.get("output_summary") or "")[:56],
+                    "updated_at": step.get("updated_at"),
+                }
+                for step in parked.get("steps") or []
+            ],
+        )
+    )
+    checks.append(
+        _check(
+            "job-notes-are-plain-strings",
+            all(isinstance(note, str) and "['" not in note and '["' not in note and not note.startswith("[") for note in parked.get("notes") or []),
+            notes=[str(note)[:60] for note in (parked.get("notes") or [])[-4:]],
         )
     )
 
@@ -598,7 +712,8 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
 
     _approved, second_replay = _approve(ledger, job_id, "workforce", "verify-roi-workforce", moment + timedelta(minutes=2), actor=_actor("demo-governance-approver", GOVERNANCE_APPROVER), roles=[GOVERNANCE_APPROVER], reason="员工360 人力口径已按同一组织范围归一")
     lifted = ledger.job(job_id) or {}
-    canary_state = dict(lifted.get("canary") or {})
+    # 双 Owner 齐签但 Worker 尚未放量：契约里 canary 必须是 null（灰度没开始），计划态走 canary_plan。
+    canary_state = dict(lifted.get("canary_plan") or {})
     candidate_id = str(lifted.get("release_bundle_id") or box.seed.release_binding.get("candidate_release_id") or "")
     release_before = dict(release.get(candidate_id) or {})
     lift_terms = {
@@ -607,6 +722,7 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
         "canary_status_approved": str(canary_state.get("status") or "") == "approved",
         "canary_weight_still_zero": _is_zero(canary_state.get("weight_percent")),
         "canary_weight_planned": int(canary_state.get("planned_weight_percent") or -1) == contracts.CANARY_WEIGHT_PERCENT,
+        "canary_null_before_start": lifted.get("canary") is None,
         "gate_ready": bool(dict(lifted.get("approval_gate") or {}).get("ready")),
         "release_row_at_canary_weight": int(release_before.get("weight_percent") or -1) == contracts.CANARY_WEIGHT_PERCENT,
     }
@@ -617,6 +733,7 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
             failed_terms=[name for name, ok in lift_terms.items() if not ok],
             job_status=lifted.get("status"),
             canary={key: canary_state.get(key) for key in ("status", "weight_percent", "planned_weight_percent", "observe_hours")},
+            contract_canary=lifted.get("canary"),
             gate={key: dict(lifted.get("approval_gate") or {}).get(key) for key in ("ready", "approved_domains", "dual_owner")},
             release_row_before={key: release_before.get(key) for key in ("status", "weight_percent", "revision")},
             note="在线签批只抬任务状态；发布权重由离线 Worker 落地（种子已把候选放在 10% 灰度，Worker 同键确认后不再变动）",
@@ -753,6 +870,16 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
         "job_marked_rolled_back": str(rolled.get("status") or "") == "rolled_back",
         "in_flight_sessions_pinned": "快照" in str(rollback.get("in_flight_sessions") or ""),
         "measured_duration_in_job_note": "实测耗时" in " ".join(str(note) for note in rolled.get("notes") or []),
+        # 共享契约响应键：release 是回滚后真正在服务的那一行版本，previous_release_id 是被撤下的那一包。
+        "contract_release_row": isinstance(rollback.get("release"), Mapping)
+        and str(dict(rollback.get("release") or {}).get("release_id") or "") == str(routed_after.get("serving_release_id") or "")
+        and str(dict(rollback.get("release") or {}).get("status") or "") == "stable"
+        and int(dict(rollback.get("release") or {}).get("weight_percent") or 0) > 0
+        and isinstance(dict(rollback.get("release") or {}).get("can_rollback"), bool)
+        and (dict(rollback.get("release") or {}).get("updated_at") is None or isinstance(dict(rollback.get("release") or {}).get("updated_at"), str)),
+        "contract_previous_release_id": rollback.get("previous_release_id") == candidate_id,
+        "contract_audit_id": bool(str(rollback.get("audit_id") or "").strip()),
+        "contract_duration_number": isinstance(rollback.get("rollback_duration_ms"), int),
     }
     checks.append(
         _check(
@@ -765,6 +892,9 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
             routing={key: routed_after.get(key) for key in ("release_id", "serving_release_id", "bundle", "path")},
             job_status=rolled.get("status"),
             in_flight=str(rollback.get("in_flight_sessions") or "")[:80],
+            release=dict(rollback.get("release") or {}),
+            previous_release_id=rollback.get("previous_release_id"),
+            audit_id=rollback.get("audit_id"),
             notes=[str(note)[:90] for note in (rolled.get("notes") or [])[-2:]],
         )
     )
@@ -796,18 +926,22 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
         )
     )
     audits = [row for row in ledger.audits(None, limit=200) if str(row.get("action")) == "release:rollback"]
-    replay_duration, audit_duration, replay_error = _replay_rollback(box, ledger, job_id, candidate_id, target, rollback_revision, promote_moment + timedelta(minutes=3))
+    replay_duration, audit_duration, replay_audit_id, replay_error = _replay_rollback(box, ledger, job_id, candidate_id, target, rollback_revision, promote_moment + timedelta(minutes=3))
     checks.append(
         _check(
             "rollback-replay-reuses-first-measurement",
             replay_duration == audit_duration
             and audit_duration == duration_us
             and len(audits) == 1
+            and replay_audit_id == str(rollback.get("audit_id") or "")
+            and bool(replay_audit_id)
             and not replay_error
             and int((ledger.job(job_id) or {}).get("revision") or 0) == int(rolled.get("revision") or -1),
             duration_first=duration_us,
             duration_replay=replay_duration,
             duration_in_audit=audit_duration,
+            audit_id_first=rollback.get("audit_id"),
+            audit_id_replay=replay_audit_id,
             audit_count=len(audits),
             error=replay_error,
             job_revision_after_replay=(ledger.job(job_id) or {}).get("revision"),
@@ -845,8 +979,11 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
     return checks
 
 
-def _replay_rollback(box: Sandbox, ledger: Any, job_id: str, candidate_id: str, target: str, revision: int, moment: datetime) -> tuple[int | None, int | None, str]:
-    """同键同体重放回滚：返回 (重放响应的耗时, 审计里首条落库的耗时, 错误说明)——重放不该产生第二次"回滚很快"。"""
+def _replay_rollback(box: Sandbox, ledger: Any, job_id: str, candidate_id: str, target: str, revision: int, moment: datetime) -> tuple[int | None, int | None, str, str]:
+    """同键同体重放回滚：返回 (重放响应耗时, 审计首条耗时, 重放沿用的审计号, 错误说明)。
+
+    重放既不该产生第二次"回滚很快"，也不该另起一条回滚证据——耗时与 audit_id 都必须是首条那一份。
+    """
     try:
         again = release_bridge.run_rollback(
             box.settings,
@@ -859,9 +996,10 @@ def _replay_rollback(box: Sandbox, ledger: Any, job_id: str, candidate_id: str, 
             release_ledger=box.release,
         )
     except Exception as error:  # noqa: BLE001 - 重放本就不该抛错，抛了就把原因写进证据
-        return None, None, f"{type(error).__name__}: {error}"
+        return None, None, "", f"{type(error).__name__}: {error}"
+    replayed_audit_id = str(again.get("audit_id") or "")
     if not bool(again.get("replayed")):
-        return int(again.get("rollback_duration_us") or -1), None, f"replayed={again.get('replayed')}"
+        return int(again.get("rollback_duration_us") or -1), None, replayed_audit_id, f"replayed={again.get('replayed')}"
     for audit in ledger.audits(None, limit=200):
         if str(audit.get("action")) != "release:rollback":
             continue
@@ -869,8 +1007,8 @@ def _replay_rollback(box: Sandbox, ledger: Any, job_id: str, candidate_id: str, 
         recorded = dict(document.get("detail") or {}).get("rollback_duration_us")
         if recorded is None:
             recorded = int(document.get("rollback_duration_ms") or 0) * 1000
-        return int(again.get("rollback_duration_us") or -1), int(recorded), ""
-    return int(again.get("rollback_duration_us") or -1), None, "audit-missing"
+        return int(again.get("rollback_duration_us") or -1), int(recorded), replayed_audit_id, ""
+    return int(again.get("rollback_duration_us") or -1), None, replayed_audit_id, "audit-missing"
 
 
 # ---------------------------------------------------------------------------
@@ -893,11 +1031,97 @@ def _overview_checks(box: Sandbox, overview: Mapping[str, Any], versions: Mappin
         _check("overview-viewer-flags", overview["viewer"]["may_trigger"] and overview["viewer"]["may_rollback"] and overview["viewer"]["may_approve_domains"] == contracts.approvable_domains_for_roles([AUTHORITATIVE_OWNER]), viewer=overview["viewer"]),
         _check("overview-queue-summaries", all({"id", "kind", "status", "round_count", "tokens_spent", "revision"} <= set(row) for row in overview["queue"]["jobs"]) and set(overview["queue"]["by_status"]) <= set(contracts.JOB_STATES) and str(overview["queue"]["worker_profile"]) == str(box.seed.worker.get("profile") or "scheduler"), by_status=overview["queue"]["by_status"], worker_profile=overview["queue"]["worker_profile"], job_count=len(overview["queue"]["jobs"])),
         _check("overview-age-matches-setting", str(dict(overview["age_evaluation"]["report"] or {}).get("decision") or "") == str(report.get("decision")), overview_decision=dict(overview["age_evaluation"]["report"] or {}).get("decision"), setting_decision=report.get("decision")),
+    ] + _overview_contract_checks(box, overview)
+
+
+def _overview_contract_checks(box: Sandbox, overview: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """共享 HTTP 契约键：概览响应里页面直接消费的那批键必须存在且类型精确。"""
+    budget = dict(overview.get("budget") or {})
+    triggers = dict(overview.get("triggers") or {})
+    assets = dict(overview.get("eval_assets") or {})
+    age = dict(overview.get("age_evaluation") or {})
+    permissions = dict(overview.get("permissions") or {})
+    proof = dict(assets.get("proof") or {})
+    domains = dict(assets.get("domains") or {})
+    numbers = (int, float)
+    return [
+        _check(
+            "overview-contract-clock-now",
+            isinstance(overview.get("clock_now"), str)
+            and bool(str(overview.get("clock_now") or "").strip())
+            and overview.get("clock_now") == str(dict(overview.get("clock") or {}).get("value") or ""),
+            clock_now=overview.get("clock_now"),
+            clock_source=str(dict(overview.get("clock") or {}).get("source") or "")[:60],
+        ),
+        _check(
+            "overview-contract-budget-keys",
+            isinstance(budget.get("monthly_token_limit"), numbers)
+            and int(budget.get("monthly_token_limit") or 0) == contracts.MONTHLY_TOKEN_LIMIT
+            and isinstance(budget.get("tokens_used"), numbers)
+            and int(budget.get("tokens_used") or -1) == int(budget.get("tokens_spent") or -2)
+            and isinstance(budget.get("usage_ratio"), numbers)
+            and float(budget.get("usage_ratio") or -1) == float(budget.get("ratio") or -2)
+            and isinstance(budget.get("warning_threshold"), numbers)
+            and float(budget.get("warning_threshold") or -1) == float(contracts.BUDGET_WARNING_RATIO)
+            and isinstance(budget.get("warning_active"), bool)
+            and isinstance(budget.get("paused_regular"), bool)
+            and isinstance(budget.get("max_rounds"), numbers)
+            and int(budget.get("max_rounds") or 0) == contracts.MAX_ROUNDS,
+            budget={key: budget.get(key) for key in ("monthly_token_limit", "tokens_used", "usage_ratio", "warning_threshold", "warning_active", "paused_regular", "max_rounds")},
+        ),
+        _check(
+            "overview-contract-trigger-thresholds-flat",
+            isinstance(triggers.get("trajectory_threshold"), numbers)
+            and int(triggers.get("trajectory_threshold") or 0) == contracts.TRAJECTORY_THRESHOLD
+            and isinstance(triggers.get("trajectories_since_checkpoint"), numbers)
+            and isinstance(triggers.get("days_threshold"), numbers)
+            and int(triggers.get("days_threshold") or 0) == contracts.DAYS_THRESHOLD
+            and isinstance(triggers.get("days_since_checkpoint"), numbers)
+            and isinstance(triggers.get("accuracy_drop_threshold_pp"), numbers)
+            and float(triggers.get("accuracy_drop_threshold_pp") or 0) == float(contracts.ACCURACY_DROP_PP_THRESHOLD),
+            triggers={key: triggers.get(key) for key in ("trajectory_threshold", "trajectories_since_checkpoint", "days_threshold", "days_since_checkpoint", "accuracy_drop_threshold_pp")},
+        ),
+        _check(
+            "overview-contract-eval-assets-keys",
+            isinstance(assets.get("total_questions"), numbers)
+            and int(assets.get("total_questions") or 0) == int(proof.get("total_questions") or 0)
+            and sorted(domains) == sorted(contracts.BUSINESS_DOMAINS)
+            and all(
+                isinstance(row, Mapping) and isinstance(dict(row).get("label"), str) and isinstance(dict(row).get("questions"), numbers)
+                for row in domains.values()
+            )
+            and sum(int(dict(row).get("questions") or 0) for row in domains.values()) == int(assets.get("total_questions") or -1),
+            total_questions=assets.get("total_questions"),
+            domains={domain: (str(dict(row).get("label") or ""), int(dict(row).get("questions") or 0)) for domain, row in domains.items()},
+        ),
+        _check(
+            "overview-contract-age-keys",
+            isinstance(age.get("evaluated"), bool)
+            and isinstance(age.get("threshold_hops"), numbers)
+            and int(age.get("threshold_hops") or 0) == contracts.AGE_THRESHOLD_HOPS
+            and (age.get("max_observed_hops") is None or isinstance(age.get("max_observed_hops"), numbers))
+            and (age.get("recommendation") is None or isinstance(age.get("recommendation"), str))
+            and (age.get("rationale") is None or isinstance(age.get("rationale"), str))
+            and age.get("recommendation") == str(dict(age.get("report") or {}).get("decision") or "") or age.get("recommendation") is None,
+            age={key: age.get(key) for key in ("evaluated", "threshold_hops", "max_observed_hops", "recommendation")},
+            rationale=str(age.get("rationale") or "")[:120],
+        ),
+        _check(
+            "overview-contract-permissions",
+            isinstance(permissions.get("can_trigger"), bool)
+            and isinstance(permissions.get("can_rollback"), bool)
+            and isinstance(permissions.get("approvable_domains"), list)
+            and permissions["can_trigger"] == bool(dict(overview.get("viewer") or {}).get("may_trigger"))
+            and permissions["can_rollback"] == bool(dict(overview.get("viewer") or {}).get("may_rollback"))
+            and permissions["approvable_domains"] == list(contracts.approvable_domains_for_roles([AUTHORITATIVE_OWNER]))
+            and set(permissions["approvable_domains"]) <= set(contracts.BUSINESS_DOMAINS),
+            permissions=permissions,
+        ),
     ]
 
 
 def _http_surface_checks() -> list[dict[str, Any]]:
-    """结构自检：在线面恰好七条路由，且没有一条能改写发布阶梯、预算或时钟。"""
+    """结构自检：在线面恰好八条路由，且没有一条能改写发布阶梯、预算或时钟。"""
     from fastapi import FastAPI
 
     from .http import router
@@ -914,9 +1138,11 @@ def _http_surface_checks() -> list[dict[str, Any]]:
         "/api/scheduler/rollback": ["post"],
         "/api/scheduler/triggers": ["post"],
         "/api/scheduler/versions": ["get"],
+        # 共享契约路径：发布号写在路径上（旧 /rollback 同源保留，两条路指向同一个执行体）。
+        "/api/scheduler/versions/{release_id}/rollback": ["post"],
     }
     return [
-        _check("http-surface-seven-routes", surface == expected, surface=surface),
+        _check("http-surface-eight-routes", surface == expected, surface=surface),
         _check("http-has-no-ladder-or-clock-write", not [path for path in surface if any(token in path for token in ("/rollout", "/budget", "/clock", "/tick"))], surface=sorted(surface)),
     ]
 
@@ -1021,9 +1247,15 @@ def _persistent_checks(settings: Settings) -> list[dict[str, Any]]:
     # ---- 探针任务：受理 → 七节点 → 扣费 → 租约回收，全部用固定幂等键，可重跑 ----
     # 账本返回的是 (任务行, 是否幂等重放)：核验自身可重跑，所以首跑标志在第二次核验时也是 True，
     # 真正要钉死的是"同键永远同一任务、库里同键只有一行、受理审计只有一条"。
-    first, _first_replayed = _accept(ledger, _trigger("regular_batch"), PROBE_TRIGGER_KEY, moment)
+    # 常驻库里本月额度可能已被历史核验用满（核验自己也按轮扣费）：跨月结转是唯一的合法解除口径，
+    # 于是探针按服务端时钟走进下一个自然月再受理，而不是绕过熔断硬塞一条常规批次。
+    probe_moment = moment
+    if ledger.budget()["paused_regular"]:
+        probe_moment = (moment.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        clock.roll_budget_cycle(ledger, probe_moment)
+    first, _first_replayed = _accept(ledger, _trigger("regular_batch"), PROBE_TRIGGER_KEY, probe_moment)
     probe_id = str(first["id"])
-    again, replayed_again = _accept(ledger, _trigger("regular_batch"), PROBE_TRIGGER_KEY, moment + timedelta(seconds=1))
+    again, replayed_again = _accept(ledger, _trigger("regular_batch"), PROBE_TRIGGER_KEY, probe_moment + timedelta(seconds=1))
     with psycopg.connect(settings.evolution_database_url, connect_timeout=5, row_factory=dict_row, autocommit=True) as db:
         jobs_with_key = int(db.execute("SELECT count(*) AS n FROM scheduler.job WHERE idempotency_key = %(k)s", {"k": PROBE_TRIGGER_KEY}).fetchone()["n"])
         audits_with_job = int(db.execute("SELECT count(*) AS n FROM scheduler.audit WHERE job_id = %(j)s AND action = 'scheduler:accept'", {"j": probe_id}).fetchone()["n"])
@@ -1035,6 +1267,7 @@ def _persistent_checks(settings: Settings) -> list[dict[str, Any]]:
             job_rows=jobs_with_key,
             accept_audits=audits_with_job,
             replay_flag=bool(replayed_again),
+            probe_cycle=str(ledger.budget()["cycle"]),
             note="重放同键既不新建任务也不补写第二条受理审计",
         )
     )
@@ -1261,9 +1494,30 @@ def _persistent_checks(settings: Settings) -> list[dict[str, Any]]:
             "pg-versions-projection-matches-ledger",
             projection_ids == {str(row["id"]) for row in reader_rows}
             and int(projection["weights_sum_percent"]) <= 100
-            and str(projection["active_release_id"]) == release_bridge.active_release_id(reader_rows),
+            and str(projection["active_release_id"] or "") == release_bridge.active_release_id(reader_rows),
             versions=len(projection_ids),
+            active_release_id=projection["active_release_id"],
             weights_sum_percent=int(projection["weights_sum_percent"]),
+        )
+    )
+    history = list(projection.get("history") or [])
+    checks.append(
+        _check(
+            "pg-versions-contract-history-keys",
+            history == list(projection.get("versions") or [])
+            and bool(history)
+            and all(
+                {"release_id", "ontology_version", "harness_version", "model_version", "status", "weight_percent", "revision", "domains", "can_rollback", "updated_at"} <= set(row)
+                and isinstance(row["release_id"], str)
+                and isinstance(row["weight_percent"], int)
+                and isinstance(row["revision"], int)
+                and isinstance(row["domains"], list)
+                and isinstance(row["can_rollback"], bool)
+                and (row["updated_at"] is None or isinstance(row["updated_at"], str))
+                for row in history
+            )
+            and (projection["active_release_id"] is None or isinstance(projection["active_release_id"], str)),
+            history=[(row["release_id"], row["status"], row["weight_percent"], row["can_rollback"]) for row in history],
         )
     )
     actions = [

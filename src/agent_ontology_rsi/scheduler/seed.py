@@ -226,6 +226,31 @@ def audit_seed(seed: SchedulerSeed) -> list[str]:
         problems.append("灰度观察时长与契约不一致")
     if int((demo.get("rollback") or {}).get("sla_seconds") or 0) <= 0:
         problems.append("回滚 SLA 缺失")
+    # 对齐证据是页面 cross_domain_alignment 的契约数据源：空 regions 或自相矛盾的 ROI 明细都必须挡住。
+    alignment = demo.get("alignment") or {}
+    if not str(alignment.get("time_grain") or "").strip():
+        problems.append("跨域演示缺 alignment.time_grain 口径串")
+    if str(alignment.get("org_scope_status") or "") != "aligned":
+        problems.append("跨域演示 alignment.org_scope 未声明为 aligned")
+    regions = [str(item) for item in alignment.get("regions") or []]
+    if len(regions) < 2 or len(set(regions)) != len(regions):
+        problems.append(f"跨域演示 regions 需为 ≥2 个且不重复（当前 {regions}）")
+    roi_rows = [dict(row) for row in alignment.get("region_roi") or []]
+    if sorted(str(row.get("region") or "") for row in roi_rows) != sorted(regions):
+        problems.append("region_roi 明细与 regions 清单不一致")
+    per_capita = {
+        str(row.get("region") or ""): int(row.get("revenue_per_capita_cny") or 0)
+        for row in roi_rows
+    }
+    for row in roi_rows:
+        revenue = float(row.get("revenue_million_cny") or 0.0)
+        headcount = int(row.get("headcount") or 0)
+        want = int(revenue * 1_000_000 / headcount) if headcount else 0
+        if headcount <= 0 or abs(per_capita.get(str(row.get("region") or ""), 0) - want) > 1:
+            problems.append(f"region_roi.{row.get('region')} 人均产出与营收/人数不自洽（应为 {want}）")
+    flagged = [str(row.get("region") or "") for row in roi_rows if row.get("lowest_roi")]
+    if len(flagged) != 1 or (per_capita and flagged[0] != min(per_capita, key=per_capita.get)):
+        problems.append("region_roi 里标记的最低投入产出区必须唯一且确实是人均产出最低的那个")
     binding = seed.release_binding
     for key in ("baseline_release_id", "candidate_release_id"):
         if not str(binding.get(key) or "").strip():

@@ -403,6 +403,61 @@
       "time_grain": "经营业绩取 1–11 月累计值，人力投入取年末静态快照 → 区域人均产出严重失真",
       "org_scope": "区域维度缺少与人力组织架构的映射边（ontology.browse empty_hit），Team 漏拉起 HRAnalystAgent"
     },
+    "alignment": {
+      "note": "以下区域与投入产出数字均为版本化合成 Demo 资产，不对应任何外部实况数据",
+      "time_grain": "2026-01..2026-11（统一月度累计）",
+      "time_grain_status": "aligned",
+      "time_grain_after": "经营业绩与人力投入统一取 2026-01..2026-11 同月累计口径后再相除，不做静默换算",
+      "org_scope": "区域 BU 汇报线（经 dim_org_region_bridge 补齐映射边，共享服务中心人数按分摊计入）",
+      "org_scope_status": "aligned",
+      "org_scope_after": "补齐 经营区域↔人力组织架构 映射边后，按区域 BU 汇报线聚合在职人数",
+      "regions": [
+        "华东",
+        "华南",
+        "华北",
+        "西南"
+      ],
+      "group_avg_revenue_per_capita_cny": 357053,
+      "region_roi": [
+        {
+          "region": "华东",
+          "revenue_million_cny": 182.4,
+          "headcount": 412,
+          "revenue_per_capita_cny": 442718,
+          "roi_index": 1.24,
+          "lowest_roi": false,
+          "note": "成熟区，人均产出高于集团均值 24%"
+        },
+        {
+          "region": "华南",
+          "revenue_million_cny": 141.7,
+          "headcount": 366,
+          "revenue_per_capita_cny": 387158,
+          "roi_index": 1.08,
+          "lowest_roi": false,
+          "note": "人均产出高于集团均值 8%"
+        },
+        {
+          "region": "华北",
+          "revenue_million_cny": 118.9,
+          "headcount": 352,
+          "revenue_per_capita_cny": 337784,
+          "roi_index": 0.95,
+          "lowest_roi": false,
+          "note": "略低于集团均值，属正常波动"
+        },
+        {
+          "region": "西南",
+          "revenue_million_cny": 63.2,
+          "headcount": 288,
+          "revenue_per_capita_cny": 219444,
+          "roi_index": 0.61,
+          "lowest_roi": true,
+          "note": "投入产出比最低：新设区人力已到位、业绩仍在爬坡——口径对齐后才可比，陷阱态会把这里算成 1.9 倍失真"
+        }
+      ],
+      "roi_formula": "roi_index = 区域人均产出 / 集团人均产出；集团人均 = Σ营收 506.2M / Σ在职 1418 人"
+    },
     "oracle_intervention": [
       {
         "injected": "ontology_only",

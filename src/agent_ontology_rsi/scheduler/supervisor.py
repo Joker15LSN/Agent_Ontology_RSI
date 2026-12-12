@@ -267,8 +267,14 @@ def _evaluation(ledger: Any, job: Mapping[str, Any], observation: Mapping[str, A
 
 
 def alignment_projection(demo: Mapping[str, Any]) -> dict[str, Any]:
-    """§6.1 跨域对齐证据：time_grain / org_scope 归一声明 + 反事实四格正协同（改口径声明，不改数据）。"""
+    """§6.1 跨域对齐证据：口径归一声明 + 区域 ROI 明细 + 反事实四格正协同（改口径声明，不改数据）。
+
+    对外契约里 ``time_grain`` / ``org_scope`` 是**可读口径串**、``org_scope_aligned`` 是布尔、
+    ``regions`` 非空；before/after 的对照过程留在 ``*_detail`` 附加键里。三个数都取自版本化种子
+    ``cross_domain_demo.alignment``，页面与核验读的是同一份。
+    """
     trap = dict(demo.get("trap") or {})
+    declared = dict(demo.get("alignment") or {})
     oracle = [dict(row) for row in demo.get("oracle_intervention") or []]
     cells = {str(cell.get("cell")): cell for cell in demo.get("cells") or []}
     a = float((cells.get("A") or {}).get("pass_rate_percent") or 0.0)
@@ -276,22 +282,39 @@ def alignment_projection(demo: Mapping[str, Any]) -> dict[str, Any]:
     c = float((cells.get("C") or {}).get("pass_rate_percent") or 0.0)
     d = float((cells.get("D") or {}).get("pass_rate_percent") or 0.0)
     synergy = round((d - c) - (b - a), 2)
+    time_grain = {
+        "status": str(declared.get("time_grain_status") or "aligned"),
+        "before": str(trap.get("time_grain") or ""),
+        "after": str(declared.get("time_grain_after") or (oracle[0] if oracle else {}).get("note") or "统一粒度后再聚合"),
+        "note": str(
+            declared.get("time_grain_note")
+            or "累计值与期末快照不可直接相除：先声明 time_grain，再按同一粒度聚合（禁止静默换算）"
+        ),
+    }
+    org_scope = {
+        "status": str(declared.get("org_scope_status") or "aligned"),
+        "before": str(trap.get("org_scope") or ""),
+        "after": str(
+            declared.get("org_scope_after")
+            or (oracle[1] if len(oracle) > 1 else {}).get("note")
+            or "补齐区域-组织映射边后按同一范围聚合"
+        ),
+        "note": str(
+            declared.get("org_scope_note")
+            or "法人主体与汇报线混用会导致投入产出不可加：跨域取数前先对齐 org_scope"
+        ),
+    }
     return {
         "demo_id": str(demo.get("id") or ""),
         "question": str(demo.get("question") or ""),
         "domains": [str(item) for item in demo.get("domains") or contracts.cross_domain_approval_required("cross_domain_roi_demo")],
-        "time_grain": {
-            "status": "aligned",
-            "before": str(trap.get("time_grain") or ""),
-            "after": str((oracle[0] if oracle else {}).get("note") or "统一粒度后再聚合"),
-            "note": "累计值与期末快照不可直接相除：先声明 time_grain，再按同一粒度聚合（禁止静默换算）",
-        },
-        "org_scope": {
-            "status": "aligned",
-            "before": str(trap.get("org_scope") or ""),
-            "after": str((oracle[1] if len(oracle) > 1 else {}).get("note") or "补齐区域-组织映射边后按同一范围聚合"),
-            "note": "法人主体与汇报线混用会导致投入产出不可加：跨域取数前先对齐 org_scope",
-        },
+        "time_grain": str(declared.get("time_grain") or time_grain["after"]),
+        "time_grain_detail": time_grain,
+        "org_scope": str(declared.get("org_scope") or org_scope["after"]),
+        "org_scope_detail": org_scope,
+        "org_scope_aligned": org_scope["status"] == "aligned",
+        "regions": [str(item) for item in declared.get("regions") or []],
+        "region_roi": [dict(row) for row in declared.get("region_roi") or []],
         "cells": [dict(cell) for cell in demo.get("cells") or []],
         "counterfactual": {
             "baseline_cell": "A",
@@ -673,7 +696,7 @@ def advance_job(
     """把一个任务往前推一步（可能连推多轮），返回本轮报告。幂等：重放不产生第二次副作用。"""
     moment = moment or clock.current_moment(settings, ledger)[0]
     release_ledger = release_ledger or release_bridge.make_release_ledger(settings, offline=True)
-    row = ledger.job(job_id)
+    row = ledger.job_row(job_id)
     if row is None:
         raise SchedulerInvisible(f"调度任务 {job_id} 不存在或不可见")
     report: dict[str, Any] = {"job_id": job_id, "status_before": str(row.get("status")), "rounds": [], "release_actions": []}
@@ -735,7 +758,7 @@ def advance_job(
             report.update({"advanced": True, "status_after": "failed", "note": f"失败节点: {'、'.join(result['role_failures'])}"})
             return report
         ledger.heartbeat(job_id, worker=worker, moment=moment)
-        row = ledger.job(job_id) or row
+        row = ledger.job_row(job_id) or row
         verdict = str((result.get("release") or {}).get("verdict") or "")
         if verdict == REJECT:
             continue
@@ -865,6 +888,74 @@ def _enter_canary(
     return report
 
 
+def _landing_blocked(
+    ledger: Any,
+    job: Mapping[str, Any],
+    canary: Mapping[str, Any],
+    step: StepResult,
+    report: dict[str, Any],
+    moment: datetime,
+    *,
+    stage: str,
+    note: str,
+) -> dict[str, Any]:
+    """发布阶梯受阻的有界重试：同一原因最多容忍 ``CANARY_LANDING_BLOCK_LIMIT`` 个 tick，然后终态失败。
+
+    候选被发布账本判为不可放量（例如已 ``rolled_back`` 的演示阶梯被二次触发）时，无上限重试会让
+    Worker 每 tick 补一条同样的 note 与步骤行，把真实阻塞原因埋进噪音里。
+    """
+    job_id = str(job["id"])
+    stamp = now_iso(moment)
+    candidate_id = str(job.get("release_bundle_id") or canary.get("release_bundle_id") or "")
+    prior = dict(canary.get("block") or {})
+    same = prior.get("stage") == stage and prior.get("reason") == step.error
+    block = {
+        "stage": stage,
+        "reason": step.error,
+        "ticks": (int(prior.get("ticks") or 0) + 1) if same else 1,
+        "since": str(prior.get("since") or stamp) if same else stamp,
+    }
+    notes = [*(job.get("notes") or [])]
+    if block["ticks"] < contracts.CANARY_LANDING_BLOCK_LIMIT:
+        text = f"{note}（第 {block['ticks']} 次）: {step.error}"
+        if text not in notes:
+            notes.append(text)
+        ledger.save(job_id, moment=moment, canary={**canary, "block": block}, notes=notes)
+        report.update(
+            {
+                "advanced": False,
+                "status_after": "canary_observing",
+                "note": f"{note}: {step.error}",
+                "blocked": block,
+            }
+        )
+        return report
+    block = {**block, "status": "exhausted"}
+    text = (
+        f"候选 {candidate_id or '∅'} 的 {stage} 动作连续 {block['ticks']} 个 tick 受阻，作业受控终止（不无限重试）："
+        f"{step.error}；演示阶梯需要版本化种子重新引导后才能再次放量"
+    )
+    if text not in notes:
+        notes.append(text)
+    row = ledger.transition(
+        job_id,
+        "failed",
+        moment=moment,
+        canary={**canary, "block": block},
+        notes=notes,
+        failures=[*(job.get("failures") or []), {"node": "release_controller", "reason": step.error, "at": stamp}],
+    )
+    report.update(
+        {
+            "advanced": True,
+            "status_after": str(row.get("status")),
+            "note": f"{note}熔断: {step.error}",
+            "blocked": block,
+        }
+    )
+    return report
+
+
 def _advance_canary(
     settings: Settings,
     ledger: Any,
@@ -903,9 +994,16 @@ def _advance_canary(
         )
         report["release_actions"].append(step.output)
         if step.status != "done":
-            ledger.save(job_id, moment=moment, notes=[*(job.get("notes") or []), f"签批后灰度落地失败: {step.error}"])
-            report.update({"advanced": False, "status_after": "canary_observing", "note": f"灰度落地受阻: {step.error}"})
-            return report
+            return _landing_blocked(
+                ledger,
+                job,
+                canary,
+                step,
+                report,
+                moment,
+                stage="canary",
+                note="签批后灰度落地受阻",
+            )
         canary = {
             **canary,
             "status": "observing",
@@ -951,9 +1049,16 @@ def _advance_canary(
     )
     report["release_actions"].append(step.output)
     if step.status != "done":
-        ledger.save(job_id, moment=moment, notes=[*(job.get("notes") or []), f"晋升受阻: {step.error}"])
-        report.update({"advanced": False, "status_after": "canary_observing", "note": f"晋升受阻: {step.error}"})
-        return report
+        return _landing_blocked(
+            ledger,
+            job,
+            canary,
+            step,
+            report,
+            moment,
+            stage="promote",
+            note="晋升受阻",
+        )
     checkpoint = ledger.reset_checkpoint(moment=moment)
     row = ledger.transition(
         job_id,
@@ -1018,9 +1123,11 @@ def fire_triggers(
     """混合触发的发射端：读同一份 :func:`.trigger.plan_triggers` 判定，该开批就由 Worker 自己投递。
 
     幂等键取判定输入（Checkpoint 时刻 / 事件 id），于是容器重启或同一 tick 重跑只会命中已有任务，
-    不可能重复开批；预算 100% 熔断时常规批次只留证据不投递，高优事件继续（§5.6 保留项）。
+    不可能重复开批；预算 100% 熔断时常规批次只留证据不投递，高优事件继续（§5.6 保留项）；
+    熔断的解除走 :func:`.trigger.roll_budget_cycle`——模拟时钟跨进新月份即结转月度预算。
     """
     moment = moment or clock.current_moment(settings, ledger)[0]
+    rolled = clock.roll_budget_cycle(ledger, moment)
     plan = clock.plan_triggers(ledger, moment=moment)
     actor = worker_actor(worker, settings)
     fired: list[dict[str, Any]] = []
@@ -1076,7 +1183,7 @@ def fire_triggers(
                 "reason": event["reason"],
             }
         )
-    return {"fired": fired, "skipped": skipped, "at": now_iso(moment), "due": plan.due}
+    return {"fired": fired, "skipped": skipped, "at": now_iso(moment), "due": plan.due, "budget_cycle": rolled}
 
 
 def tick(
@@ -1114,7 +1221,7 @@ def tick(
         "worker": worker,
         "abandoned": abandoned,
         "claimed": processed,
-        "triggers": {"fired": triggers["fired"], "skipped": triggers["skipped"]},
+        "triggers": {"fired": triggers["fired"], "skipped": triggers["skipped"], "budget_cycle": triggers["budget_cycle"]},
         "reports": reports,
         "budget": {key: budget[key] for key in ("ratio", "warning_active", "paused_regular", "tokens_spent")},
         "queue": {"queued": len(ledger.jobs(status=("queued",), limit=200)), "running": len(ledger.jobs(status=("running",), limit=200))},
@@ -1166,7 +1273,7 @@ def bootstrap(
             "round_token_cost": int(budget.get("round_token_cost") or contracts.ROUND_TOKEN_COST),
             "tokens_spent": int(stored_budget.get("tokens_spent") or budget.get("tokens_spent") or 0),
             "max_rounds": int(budget.get("max_rounds") or contracts.MAX_ROUNDS),
-            "cycle": str(stored_budget.get("cycle") or budget.get("cycle") or "2026-11"),
+            "cycle": str(stored_budget.get("cycle") or moment.astimezone(timezone.utc).strftime("%Y-%m")),
             "seed_note": str(budget.get("note") or ""),
         },
         "checkpoint": stored_checkpoint or dict(seed.checkpoint),

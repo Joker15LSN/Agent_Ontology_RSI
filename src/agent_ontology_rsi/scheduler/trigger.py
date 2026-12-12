@@ -9,7 +9,8 @@ Worker 自检、CLI 核验与单测都调用同一组函数，因此"页面显�
 * **高优事件**：Schema DDL 变更、核心指标口径发布直接进高优；单业务域准确率骤降须**严格 > 5 pp**
   （事件台账里的实测数字来自版本化种子，请求体自带的声明值只作载荷并被服务端实测值比对留痕）；
 * **预算熔断**：最多 8 轮、月度离线 Token 预算达 80% 置 ``warning_active``、达 100% 置
-  ``paused_regular``——熔断只停常规批次，紧急安全 / Schema 兼容性校验继续（规格的明确保留项）。
+  ``paused_regular``——熔断只停常规批次，紧急安全 / Schema 兼容性校验继续（规格的明确保留项）；
+  预算周期按服务端时钟的 ``YYYY-MM`` 结转（:func:`roll_budget_cycle`），跨月才清零。
 
 模拟时钟按 **环境配置 → 离线 CLI 落库 → 真实墙钟** 三级取值：``ONTOLOGY_DEMO_CLOCK`` 与
 ``scheduler-tick --at`` 都是服务端侧输入，请求体/查询串/请求头里没有任何字段能自带时刻；
@@ -52,6 +53,27 @@ def advance_clock(ledger: Any, moment: datetime) -> dict[str, Any]:
     ).get("clock") or {}
 
 
+def roll_budget_cycle(ledger: Any, moment: datetime) -> dict[str, Any] | None:
+    """月度预算随服务端模拟时钟跨月结转：跨月是熔断唯一的可复现恢复动作。
+
+    熔断文案说的是**月度**预算，若预算周期不跟着 ``--at`` 走，演示现场一旦触顶就永久停摆、
+    且没有任何受控入口能恢复。设置行只有离线链路可写（HTTP 面无路径改这里），因此结转放在
+    Worker 的触发发射端，读侧（概览 / 判定）继续读同一份 ``scheduler.setting("budget")``。
+    """
+    budget = dict(ledger.setting("budget") or {})
+    cycle = str(budget.get("cycle") or "")
+    wanted = moment.astimezone(timezone.utc).strftime("%Y-%m")
+    if not cycle:
+        ledger.write_settings({"budget": {**budget, "cycle": wanted}}, moment=moment)
+        return None
+    if wanted <= cycle:
+        # 同月或时钟回拨都不结转：只有真的走进下一个自然月，才有权清零月度额度。
+        return None
+    spent = int(budget.get("tokens_spent") or 0)
+    ledger.write_settings({"budget": {**budget, "cycle": wanted, "tokens_spent": 0}}, moment=moment)
+    return {"from_cycle": cycle, "to_cycle": wanted, "carried_tokens": spent}
+
+
 @dataclass(frozen=True)
 class TriggerPlan:
     """一次调度巡检的结论：该不该开批、开什么优先级、被什么挡住。"""
@@ -68,7 +90,15 @@ class TriggerPlan:
         )
 
     def as_dict(self) -> dict[str, Any]:
+        regular = dict(self.regular or {})
         return {
+            # 阈值平铺在顶层：概览页要直接读"30 条 / 7 天 / 5 pp"这三个数，不必再钻进 regular_batch。
+            "trajectory_threshold": int(regular.get("trajectory_threshold") or contracts.TRAJECTORY_THRESHOLD),
+            "trajectories_since_checkpoint": int(regular.get("trajectories_since_checkpoint") or regular.get("valid_trajectories") or 0),
+            "days_threshold": int(regular.get("days_threshold") or contracts.DAYS_THRESHOLD),
+            "days_since_checkpoint": float(regular.get("days_since_checkpoint") or 0.0),
+            "accuracy_drop_threshold_pp": float(contracts.ACCURACY_DROP_PP_THRESHOLD),
+            "max_rounds": int(contracts.MAX_ROUNDS),
             "regular_batch": self.regular,
             "high_priority_events": self.events,
             "budget": self.budget,
@@ -182,4 +212,5 @@ __all__ = [
     "current_moment",
     "domain_daily_projection",
     "plan_triggers",
+    "roll_budget_cycle",
 ]

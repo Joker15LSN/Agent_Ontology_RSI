@@ -40,9 +40,13 @@ def overview_projection(
     )
     proof = dict(stored.get("eval_assets") or {})
     age_report = dict(stored.get("age_evaluation") or {})
+    asset_facts = proof or dict(eval_assets.summary())
     demo = dict(seed.demo or {})
+    permissions = viewer_permissions(roles)
     return {
         "generated_at": now_iso(moment),
+        # 顶层时刻与 clock.value 同源：页面任何"已观察多少小时"的派生都以它为零点。
+        "clock_now": now_iso(moment),
         "clock": {
             "value": now_iso(moment),
             "source": clock_source,
@@ -74,12 +78,19 @@ def overview_projection(
         },
         "eval_assets": {
             "source": "bootstrap 落库的结构证明（与迭代 2 固定/盲测集对撞）" if proof else "轻量投影（尚未 bootstrap：跑 scheduler-bootstrap 生成对撞证明）",
+            # 契约键在顶层：题库规模与分域题数是页面直接渲染的两个数，不必自己钻 proof/summary。
+            "total_questions": int(asset_facts.get("total_questions") or 0),
+            "domains": domain_question_counts(asset_facts),
             "proof": proof or None,
-            "summary": eval_assets.summary() if not proof else None,
+            "summary": None if proof else dict(eval_assets.summary()),
             "declared": dict(seed.question_bank),
         },
         "age_evaluation": {
             "available": bool(age_report),
+            "evaluated": bool(age_report.get("decision")),
+            "recommendation": str(age_report.get("decision") or "") or None,
+            "max_observed_hops": _int_or_none(age_report.get("max_hops_required")),
+            "rationale": contracts.note_text(age_report.get("reasons")) or None,
             "report": age_report or {"status": "not_bootstrapped"},
             "threshold_hops": int(age_report.get("threshold_hops") or contracts.AGE_THRESHOLD_HOPS),
             "note": "图规模 / 跳数阈值 / 递归 CTE 实测延迟与启用结论来自 scheduler-verify 与 overview（同一份落库报告）",
@@ -96,19 +107,59 @@ def overview_projection(
             "rollback": versions["rollback"],
             "source": versions["source"],
         },
-        "viewer": viewer_permissions(roles),
+        "viewer": permissions,
+        # 契约把授权 flags 放在顶层 permissions：can_trigger / can_rollback / approvable_domains
+        # 由服务端从 Bearer 身份算出，approvable_domains 用的就是 approvals[*].domain 那套域标识。
+        "permissions": {
+            "can_trigger": bool(permissions["may_trigger"]),
+            "can_rollback": bool(permissions["may_rollback"]),
+            "approvable_domains": list(permissions["may_approve_domains"]),
+        },
         "credential_boundary": credential_boundary(scheduler_ledger),
     }
 
 
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None and str(value) != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def domain_question_counts(facts: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """分域题数：键固定是四个规范域标识（缺域补 0，不让页面按 key 是否存在分支渲染）。"""
+    stored = dict(facts.get("domains") or {})
+    out: dict[str, dict[str, Any]] = {}
+    for domain in contracts.BUSINESS_DOMAINS:
+        row = dict(stored.get(domain) or {})
+        out[domain] = {
+            "label": str(row.get("label") or contracts.DOMAIN_LABELS.get(domain) or domain),
+            "questions": int(row.get("questions") or 0),
+            **{key: value for key, value in row.items() if key not in ("label", "questions")},
+        }
+    for domain, row in stored.items():
+        if domain not in out:
+            out[str(domain)] = dict(row or {})
+    return out
+
+
 def viewer_permissions(roles: Sequence[str]) -> dict[str, Any]:
-    """把"这个角色能点哪些按钮"算在服务端：页面据 flags 渲染，不自行推断权限。"""
+    """把"这个角色能点哪些按钮"算在服务端：页面据 flags 渲染，不自行推断权限。
+
+    ``may_*`` 是既有诊断键，``can_*`` / ``approvable_domains`` 是共享契约键，两者同源同判定位。
+    """
     roles = [str(role) for role in roles or ()]
+    may_trigger = any(role in contracts.TRIGGER_ROLES for role in roles)
+    may_rollback = any(role in contracts.ROLLBACK_ROLES for role in roles)
+    approve_domains = contracts.approvable_domains_for_roles(roles)
     return {
         "roles": roles,
-        "may_trigger": any(role in contracts.TRIGGER_ROLES for role in roles),
-        "may_approve_domains": contracts.approvable_domains_for_roles(roles),
-        "may_rollback": any(role in contracts.ROLLBACK_ROLES for role in roles),
+        "may_trigger": may_trigger,
+        "may_approve_domains": approve_domains,
+        "may_rollback": may_rollback,
+        "can_trigger": may_trigger,
+        "can_rollback": may_rollback,
+        "approvable_domains": approve_domains,
         "note": "触发需口径权威/发布经理/治理签批；签批只认所辖域的 Owner；回滚需发布经理或口径权威（与 Version Center 同一张授权表）",
     }
 
@@ -180,7 +231,7 @@ def credential_boundary(scheduler_ledger: Any) -> dict[str, Any]:
     writer = bool(getattr(scheduler_ledger, "offline", False))
     return {
         "ledger_identity": "offline_writer(demo_evolution)" if writer else "online(demo_release/demo_app)",
-        "online_surface": ["POST /api/scheduler/triggers（受控受理入队）", "POST /api/scheduler/jobs/{id}/approve（Owner 签批，乐观锁）", "POST /api/scheduler/rollback（授权回滚，服务端实测耗时）"],
+        "online_surface": ["POST /api/scheduler/triggers（受控受理入队）", "POST /api/scheduler/jobs/{id}/approve（Owner 签批，乐观锁）", "POST /api/scheduler/versions/{release_id}/rollback（授权回滚，服务端实测耗时；旧路径 POST /api/scheduler/rollback 同源保留）"],
         "worker_only": ["角色节点执行与扣费", "发布阶梯 10%→100%", "预算/Checkpoint 推进", "模拟时钟推进"],
         "backstops": [
             "UNIQUE(idempotency_key)：scheduler.job / step / charge / approval 四层数据库唯一键",
@@ -195,6 +246,7 @@ def credential_boundary(scheduler_ledger: Any) -> dict[str, Any]:
 __all__ = [
     "credential_boundary",
     "cross_domain_projection",
+    "domain_question_counts",
     "l4_preview",
     "overview_projection",
     "viewer_permissions",

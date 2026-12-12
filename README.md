@@ -334,11 +334,11 @@ P=ontology-d08-backend
 DEMO_PORT=22172 DEMO_MCP_PORT=22272 DEMO_LANGFUSE_PORT=22372 \
   docker compose -p $P --profile scheduler up --build -d --wait
 docker compose -p $P run --rm -T --no-deps scheduler-bootstrap        # 装载 sched-v1 + 题库结构证明 + AGE 判定
-docker compose -p $P exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-verify   # 端到端复核（143 项，含库侧持久腿）
+docker compose -p $P exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-verify   # 端到端复核（155 项，含库侧持久腿）
 docker compose -p $P exec -T api .venv/bin/ontology-rsi selfcheck     # scheduler 段与其余各段同时 ok
 ```
 
-`up` 之后 `scheduler-worker` 每 5 秒一个 tick，`docker compose -p $P logs -f scheduler-worker` 能看到领取、七节点推进、扣费与灰度观察。`--no-deps` 是这台机器内存吃紧时的必要条件（`run` 不带它会顺带重建整条依赖链）。**核验必须跑在 worker 容器里**：`api` 容器故意没有进化凭据，在它里面跑 `scheduler-verify` 会如实跳过库侧持久腿并给出 `persistent-leg-skipped`（127 项），持久腿那 16 项只在 `scheduler-worker`/`scheduler-verify` 身份下成立。
+`up` 之后 `scheduler-worker` 每 5 秒一个 tick，`docker compose -p $P logs -f scheduler-worker` 能看到领取、七节点推进、扣费与灰度观察。`--no-deps` 是这台机器内存吃紧时的必要条件（`run` 不带它会顺带重建整条依赖链）。**核验必须跑在 worker 容器里**：`api` 容器故意没有进化凭据，在它里面跑 `scheduler-verify` 会如实跳过库侧持久腿并给出 `persistent-leg-skipped`（138 项），持久腿那 17 项只在 `scheduler-worker`/`scheduler-verify` 身份下成立。
 
 混合触发、模拟时钟与熔断都在服务端：常规批次为"新增有效轨迹 ≥ 30 **或** 距上次 Checkpoint ≥ 7 天"，高优为 Schema DDL 变更、核心指标口径发布、单域准确率骤降**严格 > 5 pp**（种子里员工360 的 −6.4 pp 触发、经营360 的 −1.2 pp 不触发），熔断为最多 8 轮 + 月度 200M Token 达 80% 置 `warning_active`、达 100% 置 `paused_regular`——熔断只停常规批次，紧急安全与 Schema 兼容性校验照旧跑。时钟只认 `ONTOLOGY_DEMO_CLOCK` 或离线 `scheduler-tick --at`：
 
@@ -354,7 +354,22 @@ docker compose -p $P exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-t
 
 端到端演示跑的是 `SCH-DEMO-roi-region-productivity`（"今年经营业绩 + 各区域人力投入的投入产出"）：口径陷阱落在 `time_grain`（累计值 × 年末静态快照）与 `org_scope`（区域↔人力组织缺映射边 → Team 漏拉起 HR Analyst），对齐后 A/B/C/D 四格给出正协同的反事实证据，`operations` 与 `workforce` 两个域各由所辖 Owner 签批，再走 10% 灰度 → 模拟 24 小时观察 → 100% 晋升 → 授权一键回滚。回滚的 `rollback_duration_ms` 是同一次调用里实测的控制面耗时（Demo 实测数十毫秒级，`sla_seconds: 300` 与 `within_sla` 随附），在线路由立即回到旧稳定发布包而在飞会话仍绑流开始时的快照；同一把键重放复用首次落库的那份实测数字，不会伪造第二次"回滚很快"。
 
-界面沿用现有 Demo Bearer，七个入口全是"投影 + 受控受理"：`GET /api/scheduler/overview` 与 CLI `scheduler-verify` 调同一个投影函数，`GET /jobs` 只读队列，`POST /triggers` 只受理不执行（自带的 `accuracy_drop_pp` 只作事件载荷，与服务端实测值比对留痕），`GET /jobs/{job_id}` 出七节点轨迹与签批门，`POST /jobs/{job_id}/approve` 只认所辖域 Owner 且同域二次签批 `409`，`GET /api/scheduler/versions` 与 Version Center 读同一份发布账本（`can_rollback` 由服务端按"该行正在承接流量 ∧ 有可回退落点 ∧ 角色被允许"算出，页面只按 flags 渲染按钮），`POST /api/scheduler/rollback` 的耗时字段服务端实测、调用方不可自带。匿名/无效凭证 `401`，越权、跨租户、跨身份复用幂等键 `403`，未知或不可见资源 `404`，陈旧修订号、同主体同键换体、预算熔断挡住常规批次 `409`，非法输入或缺 `Idempotency-Key` `422`；租户判定先于任何账本读取，存在性本身不泄漏。
+界面沿用现有 Demo Bearer，八个入口全是"投影 + 受控受理"：`GET /api/scheduler/overview` 与 CLI `scheduler-verify` 调同一个投影函数，`GET /jobs` 只读队列，`POST /triggers` 只受理不执行（自带的 `accuracy_drop_pp` 只作事件载荷，与服务端实测值比对留痕），`GET /jobs/{job_id}` 出七节点轨迹与签批门，`POST /jobs/{job_id}/approve` 只认所辖域 Owner 且同域二次签批 `409`，`GET /api/scheduler/versions` 与 Version Center 读同一份发布账本（`can_rollback` 由服务端按"该行正在承接流量 ∧ 有可回退落点 ∧ 角色被允许"算出，页面只按 flags 渲染按钮），`POST /api/scheduler/versions/{release_id}/rollback` 与向后兼容的 `POST /api/scheduler/rollback` 走同一个 `_rollback_response`，耗时字段服务端实测、调用方不可自带。匿名/无效凭证 `401`，越权、跨租户、跨身份复用幂等键 `403`，未知或不可见资源 `404`，陈旧修订号、同主体同键换体、预算熔断挡住常规批次 `409`，非法输入、缺 `Idempotency-Key`（长度 ≥ 4）或请求体越界字段 `422`；租户判定先于任何账本读取，存在性本身不泄漏。
+
+### D08 共享 HTTP 字段契约（`prompts/d08-shared.md` 同源）
+
+写路径要 `Idempotency-Key`，请求体一律 `extra="forbid"`；键名与类型以下为准，旧诊断键只作附加键保留。
+
+| 入口 | 契约键（类型） |
+| --- | --- |
+| `GET /overview` | 顶层 `clock_now: string`（与 `clock.value` 同源同刻）；`budget.{monthly_token_limit,tokens_used,usage_ratio,warning_threshold,warning_active,paused_regular,max_rounds}`（`tokens_used`/`usage_ratio` 是 `tokens_spent`/`ratio` 的同源别名）；`triggers` 平铺 `trajectory_threshold`/`trajectories_since_checkpoint`/`days_threshold`/`days_since_checkpoint`/`accuracy_drop_threshold_pp`；`eval_assets.total_questions` + `eval_assets.domains` 以 `operations`/`marketing`/`workforce`/`asset` 为键，每域 `{label,questions,…}`；`age_evaluation.{evaluated:bool,threshold_hops,max_observed_hops:number\|null,recommendation:string\|null,rationale:string\|null}`；顶层 `permissions.{can_trigger,can_rollback,approvable_domains:string[]}` |
+| `GET /jobs/{job_id}` | `steps[*].{role,status,attempt:number,idempotency_key,input_summary:string\|null,output_summary:string\|null,updated_at:string\|null}`；`approvals[*].{domain,required_role,status,actor:string\|null,reason:string\|null,decided_at:string\|null}`——未签时按**需签域**先给 `status:"pending"` 占位行，`actor` 永远是字符串或 `null`（不是对象）；`canary` 在灰度真未开跑时为 **`null`**，开跑后为 `{release_id,weight_percent,started_at,observe_hours_required,observe_hours_elapsed,ready_to_promote,…}` 且观察时长按服务端 `clock_now` 现算，计划态走附加键 `canary_plan`；`l4_dag` 非空时含 `operators`/`nodes`/`validated:boolean`；`cross_domain_alignment` 非空时含 `domains`/`time_grain:string`/`org_scope_aligned:boolean`/非空 `regions`；`notes` 每项是纯字符串（不再出现 `"['…', '…']"` 的 list-repr） |
+| `POST /jobs/{job_id}/approve` | 请求体 `{domain,decision:"approve"\|"reject",reason,expected_revision}`（非法值 `422`，内部归一为落账用的 `approved`/`rejected`）；响应 `{job,replayed,…}`，`job` 与 `GET /jobs/{job_id}` 完全同形 |
+| `GET /versions` | 顶层 `{active_release_id:string\|null,history:[{release_id,ontology_version,harness_version,model_version,status,weight_percent,revision,domains,can_rollback,updated_at:string\|null}]}`，`versions` 是 `history` 的同源别名 |
+| `POST /versions/{release_id}/rollback` | 请求体 `{target_release_id?,reason,expected_revision}`；响应含 `release`（恢复服役的发布行，`status:"stable"`、`weight_percent:100`）、`previous_release_id:string\|null`、`rollback_duration_ms:number`（服务端实测，同键重放复用首次读数）、`audit_id:string`（非空，同键重放复用第一条）、`replayed:boolean` |
+
+两处行为补修钉住"演示可复现"：签批后 Worker 放量若被发布账本拒绝，`_advance_canary` 最多再试 `contracts.CANARY_LANDING_BLOCK_LIMIT` 个 tick 就把作业落到 `failed` 并留一条可行动 note（不再每 tick 复读 note、也不让 `canary` 假装已开跑）；月度预算熔断跟着服务端时钟跨月结转（`trigger.roll_budget_cycle`，`scheduler-tick --at` 跨进下一个自然月即清零 `tokens_spent` 并恢复常规批次，同月或时钟回拨不清零）。跨域 ROI 演示的候选来自版本化种子绑定 `release_binding.candidate_release_id`，一次晋升+回滚就把该枚发布包消费掉（`rolled_back` 在发布状态机里只能退役、不能再放量）——重放种子不会把它拉回来，因为 `evolution-bootstrap` 有意只刷新定义列、`status/revision/weight_percent` 三列以库为准（发布账本是运行态，不是配置）。因此常驻库上的 ROI 链路是"每套种子阶梯一次"：要再跑一遍完整灰度→晋升→回滚，按 README 的并行任务口径换一个独立 Compose 项目名与端口起干净卷（`DEMO_PORT=… docker compose -p <新项目> --profile scheduler up --build -d`），第二次触发会如实停在 `failed` 并给出同一句 note，而不是伪造一次"灰度已生效"。
+
 
 ```bash
 TOK=$(docker compose -p $P exec -T api .venv/bin/ontology-rsi eval-credentials |
@@ -428,8 +443,8 @@ DEMO_PORT=22172 DEMO_MCP_PORT=22272 DEMO_LANGFUSE_PORT=22372 \
 | [docker/migrations/0016_iteration7_counterfactual.sql](docker/migrations/0016_iteration7_counterfactual.sql) | `counterfactual` schema：`run` 运行行与 `cell_report` 四格报告行，在线身份默认仅 SELECT、另对 `run` 单点加授 INSERT 作受控受理入口（无 UPDATE/DELETE），报告行与状态推进的 DML 只授离线身份，报告行以 `report_id` 为主键重写并把归属迁到最新运行 |
 | [docker/seed/scheduler-v1.json](docker/seed/scheduler-v1.json) | `sched-v1` 调度面唯一事实源：预算与熔断阈值、Checkpoint 与有效轨迹计数、混合触发事件台账、四域日准确率、1024 题题库元数据、七角色 I/O 契约、四个 L4 白名单算子与 DAG 模板、AGE 评估输入、跨域 ROI 演示脚本与发布绑定（全为合成 Demo 资产） |
 | [docker/migrations/0017_iteration8_scheduler.sql](docker/migrations/0017_iteration8_scheduler.sql) | `scheduler` schema：`job`/`step`/`charge`/`approval`/`audit`/`setting` 六表（幂等键唯一约束 + `revision` 乐观锁 + 租约列），离线身份全量 DML、在线身份仅 SELECT 加受理/签批所需的 INSERT 与列级 UPDATE，轮次/扣费/发布绑定/租约对页面身份不可写 |
-| [src/agent_ontology_rsi/scheduler/](src/agent_ontology_rsi/scheduler/) | 迭代 8 调度面：`contracts`（状态机/阈值/HTTP 语义）、`ledger`（内存与 PostgreSQL 双适配器）、`supervisor`（七角色与发布阶梯）、`trigger`（混合触发与时钟熔断）、`eval_assets`（四域 1024 题）、`dag`（受控 L4 编排）、`age`（AGE 评估实测）、`release`（与 Version Center 同源的发布桥与实测回滚）、`overview`/`http`（概览投影与七入口）、`verify`/`seed`（端到端复核与种子自检） |
-| [tests/test_scheduler.py](tests/test_scheduler.py) | 迭代 8 单测（49 项，无库、秒级）：状态机与阈值、触发判定与 5 pp 边界、熔断前后扣费、七角色幂等重放、题库零重复/零泄漏/三 seed 复算、L4 四道闸门与关键路径、AGE 决策口径、版本单源与回滚语义 |
+| [src/agent_ontology_rsi/scheduler/](src/agent_ontology_rsi/scheduler/) | 迭代 8 调度面：`contracts`（状态机/阈值/HTTP 语义）、`ledger`（内存与 PostgreSQL 双适配器）、`supervisor`（七角色与发布阶梯）、`trigger`（混合触发与时钟熔断）、`eval_assets`（四域 1024 题）、`dag`（受控 L4 编排）、`age`（AGE 评估实测）、`release`（与 Version Center 同源的发布桥与实测回滚）、`overview`/`http`（概览投影与八入口）、`verify`/`seed`（端到端复核与种子自检） |
+| [tests/test_scheduler.py](tests/test_scheduler.py) | 迭代 8 单测（57 项，无库、秒级）：状态机与阈值、触发判定与 5 pp 边界、熔断前后扣费与跨月结转、七角色幂等重放、放量受阻的有界熔断、题库零重复/零泄漏/三 seed 复算、L4 四道闸门与关键路径、AGE 决策口径、版本单源与回滚语义、共享 HTTP 契约键形 |
 | [compose.yaml](compose.yaml) 的 `scheduler` profile | `scheduler-bootstrap` → 常驻 `scheduler-worker`（`--interval 5`、`restart: unless-stopped`）→ `scheduler-verify`，复用 api 镜像与本地 PG17；进化写凭据只注入这三个服务 |
 
 Python 契约与运行入口在 `src/agent_ontology_rsi/`，React 工作台位于 `web/`，数据库与观测配置位于 `docker/`。

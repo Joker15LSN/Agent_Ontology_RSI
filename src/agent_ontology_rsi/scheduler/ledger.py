@@ -120,6 +120,16 @@ def new_job_id(kind: str, moment: datetime) -> str:
     return f"sjob-{abbr}-{moment.astimezone(timezone.utc).strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
 
 
+def step_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """步骤行的唯一读形：``document`` 里的产物与时间戳摊平到顶层。
+
+    PostgreSQL 与内存两套适配器都过这一个函数，Worker 的恢复点（``stored["output"]``）与契约摘要
+    因此只认一种形状——否则同一行节点在两个后端读出来字段位置不同，摘要会静默变空。
+    """
+    base = {key: value for key, value in dict(row or {}).items() if key != "document"}
+    return {**base, **dict((row or {}).get("document") or {})}
+
+
 def steps_for_role(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """按七角色顺序聚合步骤行（每个角色给出最新一次尝试 + 尝试次数），供详情投影直接消费。"""
     latest: dict[str, dict[str, Any]] = {}
@@ -129,7 +139,7 @@ def steps_for_role(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         counts[role] = counts.get(role, 0) + 1
         current = latest.get(role)
         if current is None or int(row.get("attempt") or 0) >= int(current.get("attempt") or 0):
-            latest[role] = dict(row)
+            latest[role] = step_row(row)
     ordered: list[dict[str, Any]] = []
     for role in contracts.SUPERVISOR_ROLES:
         row = latest.get(role)
@@ -220,13 +230,29 @@ class _LedgerBase:
         rows = self._read_jobs(status=status, kind=kind, limit=max(1, int(limit)))
         return [contracts.job_summary(row) for row in rows]
 
-    def job(self, job_id: str) -> dict[str, Any] | None:
+    def role_inputs(self) -> dict[str, str]:
+        """七角色入参口径（来自版本化种子）：节点详情里的 ``input_summary`` 唯一来源。"""
+        return contracts.role_input_summaries(self.seed.role_contracts)
+
+    def job_row(self, job_id: str) -> dict[str, Any] | None:
+        """账本原始行 + 节点 + 签批（Worker 的内部读法）。
+
+        这是任务状态的**唯一**内部视图：契约投影 :func:`contracts.job_detail` 从它派生，
+        Worker 需要看的租约、灰度计划态原值也都在这份里——两处读同一行，不存在第二套状态。
+        """
         row = self._read_job(job_id)
         if row is None:
             return None
         row["steps"] = steps_for_role(self._read_steps(job_id))
         row["approvals"] = self._read_approvals(job_id)
-        return contracts.job_detail(row)
+        return row
+
+    def job(self, job_id: str, *, observed_at: str | None = None) -> dict[str, Any] | None:
+        """任务详情的共享契约视图：HTTP／CLI／核验都读这一份。"""
+        row = self.job_row(job_id)
+        if row is None:
+            return None
+        return contracts.job_detail(row, role_inputs=self.role_inputs(), observed_at=observed_at)
 
     def audits(self, job_id: str | None = None, *, limit: int = 40) -> list[dict[str, Any]]:
         return self._read_audits(job_id, max(1, int(limit)))
@@ -461,9 +487,8 @@ class _LedgerBase:
                 raise SchedulerForbidden("Idempotency-Key 属于另一次签名的操作，当前身份无权重放")
             if entry.get("body_hash") != body_hash(request.model_dump()):
                 raise SchedulerConflict("Idempotency-Key 已用于不同的签批体")
-            return self.job(job_id) or row, True
-        if request.decision not in ("approved", "rejected"):
-            raise SchedulerInvalid("decision 只接受 approved / rejected")
+            return (self.job(job_id, observed_at=now_iso(moment)) or row), True
+        decision = contracts.normalise_decision(request.decision)
         if request.domain not in contracts.DOMAIN_LABELS:
             raise SchedulerInvalid(f"未知业务域 {request.domain!r}")
         if not contracts.domain_approvable_for_roles(request.domain, roles):
@@ -484,7 +509,7 @@ class _LedgerBase:
             "job_id": job_id,
             "domain": request.domain,
             "required_role": "/".join(contracts.DOMAIN_APPROVAL_ROLES[request.domain]),
-            "status": request.decision,
+            "status": decision,
             "actor": actor,
             "reason": request.reason,
             "decided_at": stamp,
@@ -505,10 +530,10 @@ class _LedgerBase:
         updated["revision"] = int(row.get("revision") or 0) + 1
         notes = list(updated.get("notes") or [])
         notes.append(
-            f"{contracts.DOMAIN_LABELS[request.domain]} {'签批通过' if request.decision == 'approved' else '否决'}："
+            f"{contracts.DOMAIN_LABELS[request.domain]} {'签批通过' if decision == 'approved' else '否决'}："
             f"{request.reason}（{actor.get('subject')}）"
         )
-        if request.decision == "rejected":
+        if decision == "rejected":
             updated["status"] = "failed"
             updated["failures"] = [*(updated.get("failures") or []), {"node": "approval", "reason": f"{request.domain} 被否决", "at": stamp}]
             notes.append("审批否决：任务进入 failed，不再放量（终态可重投队列）")
@@ -543,12 +568,16 @@ class _LedgerBase:
             "audit_id": f"saud-{job_id}-approve-{request.domain}",
             "job_id": job_id,
             "release_id": str(row.get("release_bundle_id") or ""),
-            "action": f"approval:{request.decision}",
+            "action": f"approval:{decision}",
             "actor": actor,
-            "document": {**request.model_dump(), "job_status_after": updated["status"], "at": stamp},
+            "document": {**request.model_dump(), "decision": decision, "job_status_after": updated["status"], "at": stamp},
             "created_at": stamp,
         }
-        return self._commit_approval(approval, updated, int(row.get("revision") or 0), audit), False
+        committed = self._commit_approval(approval, updated, int(row.get("revision") or 0), audit)
+        # 提交后的行本身不含签批清单（详情读的是签批表）：这里补上本次签批，兜住"重读失败只能用返回行"的调用方。
+        prior = approvals if existing is None else [entry for entry in approvals if str(entry.get("domain")) != request.domain]
+        committed["approvals"] = [*prior, approval]
+        return committed, False
 
     def _check_revision(self, row: Mapping[str, Any], expected: int) -> None:
         if int(row.get("revision") or 0) != int(expected):
@@ -622,7 +651,9 @@ class _LedgerBase:
             *(updated.get("notes") or []),
             f"授权一键回滚至 {request.target_release_id or release_id}，实测耗时 {duration_ms} ms（在线路由即时回到旧稳定发布包，在飞会话仍绑启动时快照）",
         ]
-        return self._commit_job(updated, int(row.get("revision") or 0), audits=[audit])
+        self._commit_job(updated, int(row.get("revision") or 0), audits=[audit])
+        # 统一返回审计行（含 audit_id）：调用方要的是"这次回滚的证据编号"，重放时也必须是同一条。
+        return audit
 
     # ---- 离线写侧：Worker / 引导链 ----
     def claim_next(self, *, worker: str, moment: datetime) -> dict[str, Any] | None:
@@ -800,7 +831,7 @@ class InMemorySchedulerLedger(_LedgerBase):
         order = {role: index for index, role in enumerate(contracts.SUPERVISOR_ROLES)}
         rows = [dict(row) for row in self.steps.values() if str(row.get("job_id")) == str(job_id)]
         rows.sort(key=lambda row: (order.get(str(row.get("role")), 99), int(row.get("attempt") or 0)))
-        return rows
+        return [step_row(row) for row in rows]
 
     def _read_approvals(self, job_id: str) -> list[dict[str, Any]]:
         return [
@@ -999,16 +1030,19 @@ class PostgresSchedulerLedger(_LedgerBase):
                 "SELECT * FROM scheduler.step WHERE job_id = %(id)s", {"id": str(job_id)}
             ).fetchall()
         return [
-            {
-                "step_id": str(row["step_id"]),
-                "job_id": str(row["job_id"]),
-                "role": str(row["role"]),
-                "status": str(row["status"]),
-                "attempt": int(row["attempt"] or 0),
-                "idempotency_key": str(row["idempotency_key"]),
-                "created_at": _ts(row.get("created_at")),
-                **dict(row.get("document") or {}),
-            }
+            step_row(
+                {
+                    "step_id": str(row["step_id"]),
+                    "job_id": str(row["job_id"]),
+                    "role": str(row["role"]),
+                    "status": str(row["status"]),
+                    "attempt": int(row["attempt"] or 0),
+                    "idempotency_key": str(row["idempotency_key"]),
+                    "created_at": _ts(row.get("created_at")),
+                    "updated_at": _ts(row.get("updated_at")),
+                    "document": dict(row.get("document") or {}),
+                }
+            )
             for row in rows
         ]
 
@@ -1472,7 +1506,9 @@ def _parse(value: str | None) -> datetime | None:
 def _default_settings(seed: SchedulerSeed) -> dict[str, Any]:
     budget = dict(seed.budget)
     budget["tokens_spent"] = 0
-    budget["cycle"] = "2026-12"
+    # 预算周期跟着种子的演示锚点走：熔断说的是"月度"额度，周期必须和模拟时钟同源，
+    # 否则一 bootstrap 就把额度记在一个还没开始的月份里，跨月结转永远不会发生。
+    budget["cycle"] = str(seed.checkpoint.get("last_checkpoint_at") or "")[:7] or str(budget.get("cycle") or "")
     return {
         "budget": budget,
         "checkpoint": dict(seed.checkpoint),

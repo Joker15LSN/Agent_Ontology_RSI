@@ -70,6 +70,19 @@ def _trigger(kind: str, **fields: Any) -> TriggerRequest:
     return TriggerRequest(kind=kind, **fields)  # type: ignore[arg-type]
 
 
+class _SnapshotReleaseLedger:
+    """只读的发布账本替身：用于把"没有在服务态的稳定包"这类边界状态喂给同一份投影函数。"""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._rows]
+
+    def get(self, release_id: str) -> dict[str, Any] | None:
+        return next((dict(row) for row in self._rows if str(row.get("id")) == str(release_id)), None)
+
+
 class Stage:
     """一组判定的独立舞台：内存调度账本 + 内存发布账本，互不污染（无 PostgreSQL 依赖）。"""
 
@@ -99,7 +112,7 @@ class Stage:
             moment=moment or self.moment,
         )
 
-    def approve(self, job_id: str, domain: str, key: str, *, actor: dict[str, Any], roles: list[str], decision: str = "approved", expected_revision: int | None = None, moment: datetime | None = None):
+    def approve(self, job_id: str, domain: str, key: str, *, actor: dict[str, Any], roles: list[str], decision: str = "approve", expected_revision: int | None = None, moment: datetime | None = None):
         row = self.ledger.job(job_id) or {}
         return self.ledger.approve(
             job_id,
@@ -414,6 +427,20 @@ class WorkerRoundTests(unittest.TestCase):
         attempts = {int(item["attempt"]) for item in report["trail"]}
         self.assertTrue(attempts <= {0, 1}, "重试必须有限次")
 
+    def test_step_rows_carry_their_output_at_the_top_level(self) -> None:
+        """节点行的读形只有一个：``document`` 里的产出必须摊平，否则恢复点与摘要在不同后端各自落空。"""
+        self._round("worker-A")
+        rows = self.stage.ledger._read_steps(self.job_id)
+        self.assertTrue(rows)
+        self.assertTrue(all(row.get("output") for row in rows), [sorted(row) for row in rows])
+        detail = self.stage.ledger.job(self.job_id) or {}
+        done = [row for row in detail["steps"] if row["status"] == "done"]
+        pending = [row for row in detail["steps"] if row["status"] == "pending"]
+        self.assertEqual(len(done), len(contracts.SUPERVISOR_ROLES), detail["steps"])
+        self.assertTrue(all(str(row["output_summary"]) for row in done), done)
+        self.assertTrue(all(row["updated_at"] for row in done), done)
+        self.assertTrue(all(row["output_summary"] is None and row["updated_at"] is None for row in pending), pending)
+
 
 class TriggerAndClockTests(unittest.TestCase):
     """模拟时钟三档优先级 + Worker 侧混合触发：页面带不进时刻，重跑不重复开批。"""
@@ -469,17 +496,39 @@ class TriggerAndClockTests(unittest.TestCase):
         actor = str(dict((self.stage.ledger.job(str(first["fired"][0]["job_id"])) or {}).get("triggered_by") or {}).get("subject") or "")
         self.assertTrue(actor.startswith("worker:"))
 
-    def test_worker_skips_regular_when_breaker_holds(self) -> None:
+    def _budget_breaker_stage(self) -> Stage:
         stage = Stage(moment=MOMENT + timedelta(days=contracts.DAYS_THRESHOLD))
         stage.ledger.write_settings({"budget": {**dict(stage.ledger.budget()), "tokens_spent": contracts.MONTHLY_TOKEN_LIMIT}}, moment=stage.moment)
+        return stage
+
+    def test_worker_skips_regular_when_breaker_holds(self) -> None:
+        stage = self._budget_breaker_stage()
         fired = supervisor.fire_triggers(stage.settings, stage.ledger, moment=stage.moment, worker="test-worker")
         self.assertEqual([str(item["kind"]) for item in fired["skipped"]], ["regular_batch"])
         self.assertEqual([str(item["kind"]) for item in fired["fired"]], ["high_priority_event"] * len(fired["fired"]))
         self.assertEqual([row["kind"] for row in stage.ledger.jobs(limit=50)], ["high_priority_event"] * len(fired["fired"]))
 
+    def test_monthly_budget_rolls_with_the_server_clock(self) -> None:
+        """熔断是"月度"的：模拟时钟跨月才结转，同月内不重复清零。"""
+        stage = self._budget_breaker_stage()
+        self.assertTrue(stage.ledger.budget()["paused_regular"])
+        same_month = supervisor.fire_triggers(stage.settings, stage.ledger, moment=stage.moment + timedelta(hours=6), worker="test-worker")
+        self.assertIsNone(same_month["budget_cycle"], "同月内的 tick 不得动预算")
+        self.assertTrue(stage.ledger.budget()["paused_regular"])
+        next_cycle = stage.moment.replace(year=stage.moment.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+        rolled = supervisor.fire_triggers(stage.settings, stage.ledger, moment=next_cycle, worker="test-worker")
+        self.assertEqual([str(item["kind"]) for item in rolled["skipped"] if item["kind"] == "regular_batch"], [])
+        after = stage.ledger.budget()
+        self.assertEqual(after["cycle"], next_cycle.astimezone(timezone.utc).strftime("%Y-%m"))
+        self.assertEqual(int(after["tokens_spent"]), 0)
+        self.assertFalse(after["paused_regular"])
+        again = supervisor.fire_triggers(stage.settings, stage.ledger, moment=next_cycle + timedelta(hours=1), worker="test-worker")
+        self.assertIsNone(again["budget_cycle"], "结转只发生一次")
+
+
     def test_tick_reports_its_trigger_verdicts(self) -> None:
         result = supervisor.tick(self.stage.settings, self.stage.ledger, worker="test-tick", moment=MOMENT, batch=2, release_ledger=self.stage.release)
-        self.assertEqual(sorted(result["triggers"]), ["fired", "skipped"])
+        self.assertEqual(sorted(result["triggers"]), ["budget_cycle", "fired", "skipped"])
         self.assertGreaterEqual(result["claimed"], 1)
         self.assertEqual(result["queue"]["queued"], len(self.stage.ledger.jobs(status=("queued",), limit=200)))
 
@@ -495,7 +544,15 @@ class ApprovalAndRollbackTests(unittest.TestCase):
         """签批权按域落到 Owner 地图上：跨域冒签与无关角色都被挡在写库之前。"""
         row_before = self.stage.ledger.job(self.job_id) or {}
         revision_before = int(row_before["revision"])
-        self.assertEqual([str(item.get("domain")) for item in row_before.get("approvals") or []], [])
+        self.assertEqual(
+            [str(item.get("domain")) for item in row_before.get("approvals") or []],
+            ["operations", "workforce"],
+            "必签域在一张未签时也必须出现在清单里（pending 占位），否则审批台渲染不出可点的两行",
+        )
+        self.assertTrue(
+            all(item["status"] == "pending" and item["actor"] is None and item["decided_at"] is None for item in row_before["approvals"]),
+            row_before["approvals"],
+        )
         for domain in ("marketing", "asset"):
             with self.subTest(domain=domain):
                 with self.assertRaises(SchedulerForbidden):
@@ -507,7 +564,11 @@ class ApprovalAndRollbackTests(unittest.TestCase):
             self.stage.approve(self.job_id, "workforce", "release-manager-signs", actor=_release_manager(), roles=[RELEASE_MANAGER])
         row_after = self.stage.ledger.job(self.job_id) or {}
         self.assertEqual(int(row_after["revision"]), revision_before, "越权签批不得推进任务状态")
-        self.assertEqual([str(item.get("domain")) for item in row_after.get("approvals") or []], [])
+        self.assertEqual(
+            [str(item.get("domain")) for item in row_after.get("approvals") or []],
+            ["operations", "workforce"],
+        )
+        self.assertTrue(all(item["status"] == "pending" for item in row_after["approvals"]))
         gate = contracts.approval_gate(row_after, [])
         self.assertEqual(sorted(gate["required_domains"]), ["operations", "workforce"])
         self.assertFalse(gate["ready"])
@@ -520,6 +581,30 @@ class ApprovalAndRollbackTests(unittest.TestCase):
         with self.assertRaises(SchedulerInvalid):
             self.stage.approve(self.job_id, "operations", "sign-maybe", actor=_owner(), roles=[AUTHORITATIVE_OWNER], decision="maybe")
 
+    def test_contract_decision_spellings_normalise_to_the_stored_pair(self) -> None:
+        """共享契约收 approve/reject，落账与审计只留 approved/rejected 一种写法。"""
+        _signed, replayed = self.stage.approve(self.job_id, "operations", "sign-approve-spelling", actor=_owner(), roles=[AUTHORITATIVE_OWNER], decision="approve")
+        self.assertFalse(replayed)
+        after_first = self.stage.ledger.job(self.job_id) or {}
+        self.assertEqual(
+            {str(item["domain"]): str(item["status"]) for item in after_first["approvals"]},
+            {"operations": "approved", "workforce": "pending"},
+        )
+        self.assertEqual(
+            [str(row["action"]) for row in self.stage.ledger.audits(self.job_id) if str(row.get("action") or "").startswith("approval:")],
+            ["approval:approved"],
+        )
+        rejected, _second = self.stage.approve(self.job_id, "workforce", "sign-reject-spelling", actor=_governance(), roles=[GOVERNANCE_APPROVER], decision="reject")
+        self.assertEqual(rejected["status"], "failed", "否决应把任务落到终态，而不是留在待审批")
+        after_reject = self.stage.ledger.job(self.job_id) or {}
+        self.assertEqual(
+            {str(item["domain"]): str(item["status"]) for item in after_reject["approvals"]},
+            {"operations": "approved", "workforce": "rejected"},
+        )
+        actions = [str(row["action"]) for row in self.stage.ledger.audits(self.job_id) if str(row.get("action") or "").startswith("approval:")]
+        self.assertIn("approval:rejected", actions)
+        self.assertTrue(all(isinstance(item["actor"], str) for item in after_reject["approvals"] if item["actor"] is not None), after_reject["approvals"])
+
     def test_second_sign_in_same_domain_is_conflict(self) -> None:
         self.stage.approve(self.job_id, "operations", "sign-first", actor=_owner(), roles=[AUTHORITATIVE_OWNER])
         with self.assertRaises(SchedulerConflict):
@@ -527,17 +612,66 @@ class ApprovalAndRollbackTests(unittest.TestCase):
 
     def test_dual_owner_lifts_the_gate_but_not_the_traffic(self) -> None:
         self.stage.approve(self.job_id, "operations", "sign-ops", actor=_owner(), roles=[AUTHORITATIVE_OWNER])
+        half = self.stage.ledger.job(self.job_id) or {}
+        self.assertEqual(half["status"], "awaiting_approval", "只签一个域时仍停在待审批")
+        self.assertEqual(
+            [(str(item["domain"]), str(item["status"])) for item in half.get("approvals") or []],
+            [("operations", "approved"), ("workforce", "pending")],
+        )
+        signed = next(item for item in half["approvals"] if item["domain"] == "operations")
+        self.assertIsInstance(signed["actor"], str, "actor 契约是 string|null，不能落成对象")
+        self.assertIsInstance(signed["reason"], str)
         self.stage.approve(self.job_id, "workforce", "sign-hr", actor=_governance(), roles=[GOVERNANCE_APPROVER])
         row = self.stage.ledger.job(self.job_id) or {}
         gate = dict(row.get("approval_gate") or {})
         self.assertEqual(sorted(gate["approved_domains"]), ["operations", "workforce"])
         self.assertTrue(gate["ready"])
         self.assertEqual(row["status"], "canary_observing")
-        canary = dict(row.get("canary") or {})
+        # 灰度未真正开跑时对前端是 null：计划只走附加键 canary_plan，避免把 0% 当成已放量。
+        self.assertIsNone(row["canary"])
+        canary = dict(row.get("canary_plan") or {})
         # 在线签批不碰流量：10% 灰度由离线 release_controller 节点落地。
         self.assertEqual(int(canary.get("planned_weight_percent") or -1), contracts.CANARY_WEIGHT_PERCENT)
         release_row = self.stage.release.get(release_bridge.canary_release_id(self.stage.release.rows()) or str(row.get("release_bundle_id") or "")) or {}
         self.assertIn(str(release_row.get("status") or ""), ("canary", "stable"))
+
+    def test_blocked_canary_landing_fails_after_bounded_retries(self) -> None:
+        """发布账本不接受候选时：有界重试后终态失败，note 不逐 tick 复读。"""
+        self.stage.approve(self.job_id, "operations", "block-sign-ops", actor=_owner(), roles=[AUTHORITATIVE_OWNER])
+        self.stage.approve(self.job_id, "workforce", "block-sign-hr", actor=_governance(), roles=[GOVERNANCE_APPROVER])
+        row = self.stage.ledger.job(self.job_id) or {}
+        self.assertEqual(row["status"], "canary_observing")
+        candidate = str(row.get("release_bundle_id") or "")
+        self.assertTrue(candidate)
+        for item in self.stage.release.release_rows:
+            if str(item.get("id")) == candidate:
+                item["status"] = "rolled_back"  # 演示阶梯已被回滚：账本不再接受放量
+                item["weight_percent"] = 0
+        before = [str(item) for item in row.get("notes") or []]
+        for offset in range(contracts.CANARY_LANDING_BLOCK_LIMIT + 2):
+            supervisor.advance_job(
+                self.stage.settings,
+                self.stage.ledger,
+                self.job_id,
+                worker="test-worker",
+                moment=self.stage.moment + timedelta(minutes=5 * (offset + 1)),
+                release_ledger=self.stage.release,
+            )
+            if (self.stage.ledger.job(self.job_id) or {}).get("status") == "failed":
+                break
+        after = self.stage.ledger.job(self.job_id) or {}
+        self.assertEqual(after["status"], "failed", "受阻到上限必须落到终态，不能卡在灰度观察里空转")
+        added = [str(item) for item in after.get("notes") or [] if str(item) not in before]
+        self.assertEqual(len(added), contracts.CANARY_LANDING_BLOCK_LIMIT, added)
+        self.assertEqual(len(added), len(set(added)), "同一原因每 tick 只留一条 note")
+        self.assertIn("受控终止", added[-1])
+        self.assertIsNone(after["canary"], "从未放量成功，对前端仍是 null")
+        blocked = dict((after.get("canary_plan") or {}).get("blocked") or {})
+        self.assertEqual(blocked.get("stage"), "canary")
+        self.assertEqual(blocked.get("status"), "exhausted")
+        self.assertEqual(int(blocked.get("ticks") or 0), contracts.CANARY_LANDING_BLOCK_LIMIT)
+        actions = [str(step.get("idempotency_key") or "") for step in after.get("steps") or [] if str(step.get("role")) == "release_controller"]
+        self.assertEqual(len(actions), len(set(actions)), "重试必须换键，不能靠反复覆写同一行掩盖失败")
 
     def test_rollback_needs_release_authority(self) -> None:
         rows = self.stage.release.rows()
@@ -587,6 +721,14 @@ class ApprovalAndRollbackTests(unittest.TestCase):
         self.assertEqual(int(after[candidate]["weight_percent"]), 0)
         self.assertEqual(str(after[candidate]["status"]), "rolled_back")
         self.assertEqual(str((self.stage.ledger.job(self.job_id) or {})["status"]), "rolled_back")
+        # 契约六键：release 是恢复服役的那一行，previous_release_id 是被撤下的灰度包。
+        release_row = payload["release"]
+        self.assertEqual(str(release_row["release_id"]), str(payload["routing_after"]["serving_release_id"]))
+        self.assertEqual(str(release_row["status"]), "stable")
+        self.assertEqual(int(release_row["weight_percent"]), 100)
+        self.assertEqual(str(payload["previous_release_id"]), str(candidate))
+        self.assertIsInstance(payload["rollback_duration_ms"], int)
+        self.assertTrue(str(payload["audit_id"]), "回滚审计号必须可追溯")
         replay = release_bridge.run_rollback(
             self.stage.settings,
             self.stage.ledger,
@@ -600,6 +742,8 @@ class ApprovalAndRollbackTests(unittest.TestCase):
         self.assertTrue(replay["replayed"])
         # 重放复用首次实测：第二次"回滚很快"是伪造的数字。
         self.assertEqual(replay["rollback_duration_us"], payload["rollback_duration_us"])
+        self.assertEqual(replay["rollback_duration_ms"], payload["rollback_duration_ms"])
+        self.assertEqual(replay["audit_id"], payload["audit_id"])
         rollbacks = [row for row in self.stage.ledger.audits(self.job_id, limit=40) if str(row.get("action")) == "release:rollback"]
         self.assertEqual(len(rollbacks), 1)
 
@@ -732,6 +876,115 @@ class HttpSurfaceTests(unittest.TestCase):
         self.assertTrue(any("扣费" in item for item in boundary["worker_only"]))
         self.assertIn("不接受调用方自带时刻", body["clock"]["controlled_by"])
 
+    def test_overview_carries_the_shared_http_contract_keys(self) -> None:
+        """首屏契约五组键/类型钉死在这里：页面不再按拼写猜数（tokens_spent vs tokens_used）。"""
+        body = self.client.get("/api/scheduler/overview", headers=self.header(AUTHORITATIVE_OWNER)).json()
+        self.assertEqual(body["clock_now"], body["clock"]["value"], "任何小时数派生都只能以顶层 clock_now 为零点")
+
+        budget = body["budget"]
+        for key, expected in (("monthly_token_limit", contracts.MONTHLY_TOKEN_LIMIT), ("warning_threshold", contracts.BUDGET_WARNING_RATIO), ("max_rounds", contracts.MAX_ROUNDS)):
+            self.assertEqual(budget[key], expected, key)
+        self.assertEqual(budget["tokens_used"], budget["tokens_spent"])
+        self.assertAlmostEqual(float(budget["usage_ratio"]), float(budget["ratio"]), places=6)
+        self.assertIsInstance(budget["warning_active"], bool)
+        self.assertIsInstance(budget["paused_regular"], bool)
+        self.assertEqual(budget["warning_active"], float(budget["usage_ratio"]) >= contracts.BUDGET_WARNING_RATIO)
+
+        triggers = body["triggers"]
+        self.assertEqual(triggers["trajectory_threshold"], contracts.TRAJECTORY_THRESHOLD)
+        self.assertEqual(triggers["days_threshold"], contracts.DAYS_THRESHOLD)
+        self.assertEqual(triggers["accuracy_drop_threshold_pp"], contracts.ACCURACY_DROP_PP_THRESHOLD)
+        self.assertIsInstance(triggers["trajectories_since_checkpoint"], int)
+        self.assertIsInstance(triggers["days_since_checkpoint"], (int, float))
+
+        assets = body["eval_assets"]
+        self.assertIsInstance(assets["total_questions"], int)
+        self.assertEqual(sorted(assets["domains"]), sorted(contracts.BUSINESS_DOMAINS))
+        self.assertEqual(sum(int(row["questions"]) for row in assets["domains"].values()), int(assets["total_questions"]))
+        for domain, row in assets["domains"].items():
+            self.assertEqual(row["label"], contracts.DOMAIN_LABELS[domain], domain)
+            self.assertIsInstance(row["questions"], int, domain)
+
+        age = body["age_evaluation"]
+        self.assertIsInstance(age["evaluated"], bool)
+        self.assertEqual(age["threshold_hops"], contracts.AGE_THRESHOLD_HOPS)
+        self.assertTrue(age["max_observed_hops"] is None or isinstance(age["max_observed_hops"], int), age["max_observed_hops"])
+        self.assertTrue(age["recommendation"] is None or isinstance(age["recommendation"], str))
+        self.assertTrue(age["rationale"] is None or isinstance(age["rationale"], str))
+
+        permissions = body["permissions"]
+        self.assertEqual(sorted(permissions), ["approvable_domains", "can_rollback", "can_trigger"])
+        self.assertTrue(permissions["can_trigger"])
+        self.assertTrue(permissions["can_rollback"])
+        self.assertEqual(set(permissions["approvable_domains"]), {"operations", "workforce"})
+        self.assertTrue(set(permissions["approvable_domains"]) <= set(contracts.BUSINESS_DOMAINS))
+        as_governance = self.client.get("/api/scheduler/overview", headers=self.header(GOVERNANCE_APPROVER)).json()
+        self.assertEqual(set(as_governance["permissions"]["approvable_domains"]), {"marketing", "workforce", "asset"})
+        self.assertFalse(as_governance["permissions"]["can_rollback"])
+        self.assertEqual(as_governance["clock_now"], as_governance["clock"]["value"], "两份视图的零点都只能取自同一份服务端时钟")
+
+    def test_job_detail_carries_the_shared_http_contract_keys(self) -> None:
+        """任务详情契约：节点七键、签批 actor 是 string|null、灰度未开跑是 null、notes 是纯字符串。"""
+        stage = Stage(moment=MOMENT + timedelta(days=4))
+        job_id = stage.park_roi_job("http-detail-contract")
+        app.state.scheduler = stage.ledger
+        app.state.releases = stage.release
+        try:
+            body = self.client.get(f"/api/scheduler/jobs/{job_id}", headers=self.header(RELEASE_MANAGER)).json()
+            for key in ("id", "kind", "status", "revision", "steps", "approvals", "approval_gate", "canary", "canary_plan", "l4_dag", "cross_domain_alignment", "notes"):
+                self.assertIn(key, body, sorted(body))
+            self.assertEqual([row["role"] for row in body["steps"]], list(contracts.SUPERVISOR_ROLES))
+            for row in body["steps"]:
+                self.assertTrue({"role", "status", "attempt", "idempotency_key", "input_summary", "output_summary", "updated_at"} <= set(row), row)
+                self.assertIsInstance(row["attempt"], int, row)
+                for key in ("input_summary", "output_summary", "updated_at"):
+                    self.assertTrue(row[key] is None or isinstance(row[key], str), (key, row[key]))
+            self.assertIsNone(body["canary"], "灰度未开始时对契约必须是 null，不是半填对象")
+            self.assertEqual(
+                [(row["domain"], row["status"], row["actor"]) for row in body["approvals"]],
+                [("operations", "pending", None), ("workforce", "pending", None)],
+            )
+            for row in body["approvals"]:
+                self.assertTrue(row["required_role"], row)
+                self.assertTrue(row["decided_at"] is None or isinstance(row["decided_at"], str), row)
+            self.assertIsInstance(body["notes"], list)
+            self.assertTrue(all(isinstance(item, str) for item in body["notes"]), body["notes"])
+            self.assertFalse(any(item.startswith("[") or "', '" in item for item in body["notes"]), body["notes"])
+            alignment = body["cross_domain_alignment"]
+            self.assertEqual(sorted(alignment["domains"]), ["operations", "workforce"])
+            self.assertIsInstance(alignment["time_grain"], str, alignment)
+            self.assertTrue(alignment["time_grain"])
+            self.assertIsInstance(alignment["org_scope_aligned"], bool)
+            self.assertTrue(alignment["org_scope_aligned"])
+            self.assertGreaterEqual(len(alignment["regions"]), 2, alignment)
+            self.assertTrue(all(isinstance(item, str) for item in alignment["regions"]))
+            dag_row = body["l4_dag"]
+            self.assertIsNotNone(dag_row)
+            self.assertIsInstance(dag_row["validated"], bool)
+            self.assertTrue(dag_row["validated"])
+            self.assertTrue(dag_row["operators"] and dag_row["nodes"])
+            # 签齐后 Worker 落地灰度：canary 从 null 变成六个契约键齐全的对象，且以 clock_now 为零点。
+            stage.approve(job_id, "operations", "http-sign-ops-4", actor=_owner(), roles=[AUTHORITATIVE_OWNER])
+            stage.approve(job_id, "workforce", "http-sign-hr-4", actor=_governance(), roles=[GOVERNANCE_APPROVER])
+            supervisor.advance_job(stage.settings, stage.ledger, job_id, worker="test-worker", moment=stage.moment + timedelta(hours=1), release_ledger=stage.release)
+            started = self.client.get(f"/api/scheduler/jobs/{job_id}", headers=self.header(RELEASE_MANAGER)).json()
+            canary = started["canary"]
+            self.assertIsNotNone(canary, "Worker 已写 started_at，页面要能看到在飞的灰度")
+            self.assertTrue(
+                {"release_id", "weight_percent", "started_at", "observe_hours_required", "observe_hours_elapsed", "ready_to_promote"} <= set(canary),
+                sorted(canary),
+            )
+            for key in ("release_id", "started_at"):
+                self.assertIsInstance(canary[key], str, canary)
+            self.assertEqual(int(canary["weight_percent"]), contracts.CANARY_WEIGHT_PERCENT)
+            self.assertIsInstance(canary["observe_hours_required"], (int, float))
+            self.assertIsInstance(canary["observe_hours_elapsed"], (int, float))
+            self.assertGreaterEqual(canary["observe_hours_elapsed"], 0)
+            self.assertIsInstance(canary["ready_to_promote"], bool)
+        finally:
+            app.state.scheduler = self.stage.ledger
+            app.state.releases = self.stage.release
+
     def test_versions_share_the_version_center_ledger(self) -> None:
         body = self.client.get("/api/scheduler/versions", headers=self.header(RELEASE_MANAGER)).json()
         rows = self.stage.release.rows()
@@ -740,8 +993,38 @@ class HttpSurfaceTests(unittest.TestCase):
         self.assertIn("release_center.ledger", body["source"])
         self.assertLessEqual(int(body["weights_sum_percent"]), 100)
         self.assertTrue(body["routing"]["serving_release_id"])
+        # 契约键 history 与既有诊断键 versions 出自同一份投影，不是两套状态。
+        self.assertEqual(body["history"], body["versions"])
         for item in body["versions"]:
             self.assertEqual(item["is_candidate"], item["release_id"] == body["candidate_release_id"])
+            for key in ("release_id", "ontology_version", "harness_version", "model_version", "status"):
+                self.assertIsInstance(item[key], str, (key, item))
+            self.assertIsInstance(item["weight_percent"], int, item)
+            self.assertIsInstance(item["revision"], int, item)
+            self.assertIsInstance(item["can_rollback"], bool, item)
+            self.assertIsInstance(item["domains"], list, item)
+            self.assertTrue(item["updated_at"] is None or isinstance(item["updated_at"], str), item)
+        self.assertTrue(
+            [item["release_id"] for item in body["history"] if item["can_rollback"]],
+            "版本中心里至少要有一行可撤下，否则回滚入口是死的",
+        )
+        for item in body["history"]:
+            if item["can_rollback"]:
+                self.assertTrue(item["rollback_target_release_id"], item)
+
+    def test_active_release_id_is_null_without_a_serving_bundle(self) -> None:
+        """没有在服务态的稳定发布包时 active_release_id 走 null，而不是空串——前端据此判空。"""
+        rows = [{**row, "status": "rolled_back", "weight_percent": 0} for row in self.stage.release.rows()]
+        self.assertFalse(release_bridge.active_release_id(rows))
+        body = release_bridge.versions_projection(
+            self.stage.settings,
+            self.stage.ledger,
+            roles=[RELEASE_MANAGER],
+            release_ledger=_SnapshotReleaseLedger(rows),
+        )
+        self.assertIsNone(body["active_release_id"])
+        self.assertTrue(body["history"], "撤下所有发布包不应抹掉整张版本历史")
+        self.assertEqual(body["history"], body["versions"])
 
     def test_approve_requires_the_owning_domain_and_a_current_revision(self) -> None:
         stage = Stage(moment=MOMENT + timedelta(days=1))
@@ -749,25 +1032,56 @@ class HttpSurfaceTests(unittest.TestCase):
         app.state.scheduler = stage.ledger
         app.state.releases = stage.release
         try:
-            wrong = self.post(f"/api/scheduler/jobs/{job_id}/approve", GOVERNANCE_APPROVER, {"domain": "operations", "decision": "approved", "reason": "越权域", "expected_revision": int((stage.ledger.job(job_id) or {})["revision"])}, "http-approve-wrong")
+            pending = self.client.get(f"/api/scheduler/jobs/{job_id}", headers=self.header(AUTHORITATIVE_OWNER)).json()
+            self.assertEqual(
+                [(str(row["domain"]), str(row["status"]), row["actor"]) for row in pending["approvals"]],
+                [("operations", "pending", None), ("workforce", "pending", None)],
+                "一张未签时也要给出两行 pending，否则审批台拿不到可点的入口",
+            )
+            self.assertIsNone(pending["canary"], "灰度未开跑时对契约是 null，不是半填的对象")
+            missing_key = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, {"domain": "operations", "decision": "approve", "reason": "缺幂等键", "expected_revision": int(pending["revision"])}, None)
+            self.assertEqual(missing_key.status_code, 422, missing_key.text)
+            bad_decision = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, {"domain": "operations", "decision": "maybe", "reason": "非法裁决", "expected_revision": int(pending["revision"])}, "http-approve-maybe")
+            self.assertEqual(bad_decision.status_code, 422, bad_decision.text)
+            smuggled = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, {"domain": "operations", "decision": "approve", "reason": "自带时刻", "expected_revision": int(pending["revision"]), "decided_at": "2026-11-11T00:00:00+00:00"}, "http-approve-clock")
+            self.assertEqual(smuggled.status_code, 422, smuggled.text)
+            wrong = self.post(f"/api/scheduler/jobs/{job_id}/approve", GOVERNANCE_APPROVER, {"domain": "operations", "decision": "approve", "reason": "越权域", "expected_revision": int((stage.ledger.job(job_id) or {})["revision"])}, "http-approve-wrong")
             self.assertEqual(wrong.status_code, 403, wrong.text)
-            stale = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, {"domain": "operations", "decision": "approved", "reason": "陈旧修订号", "expected_revision": 99}, "http-approve-stale")
+            stale = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, {"domain": "operations", "decision": "approve", "reason": "陈旧修订号", "expected_revision": 99}, "http-approve-stale")
             self.assertEqual(stale.status_code, 409, stale.text)
             weights_before = {str(row["id"]): int(row.get("weight_percent") or 0) for row in stage.release.rows()}
-            good = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, {"domain": "operations", "decision": "approved", "reason": "经营360 放行", "expected_revision": int((stage.ledger.job(job_id) or {})["revision"])}, "http-approve-ok")
+            sign_body = {"domain": "operations", "decision": "approve", "reason": "经营360 放行", "expected_revision": int((stage.ledger.job(job_id) or {})["revision"])}
+            good = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, sign_body, "http-approve-ok")
             self.assertEqual(good.status_code, 200, good.text)
+            self.assertFalse(good.json()["replayed"])
             gate = good.json()["approval_gate"]
             self.assertEqual(gate["approved_domains"], ["operations"])
             self.assertFalse(gate["ready"])
-            self.assertEqual(good.json()["job"]["status"], "awaiting_approval")
+            job = good.json()["job"]
+            self.assertEqual(job["status"], "awaiting_approval")
+            self.assertEqual(
+                [(str(row["domain"]), str(row["status"])) for row in job["approvals"]],
+                [("operations", "approved"), ("workforce", "pending")],
+            )
+            self.assertEqual(
+                {str(row["domain"]): row["required_role"] for row in job["approvals"]},
+                {"operations": AUTHORITATIVE_OWNER, "workforce": "/".join(contracts.DOMAIN_APPROVAL_ROLES["workforce"])},
+            )
             self.assertEqual(
                 {str(row["id"]): int(row.get("weight_percent") or 0) for row in stage.release.rows()},
                 weights_before,
                 "在线签批只抬任务状态，不得改任何发布权重",
             )
-            canary = dict(good.json()["job"].get("canary") or {})
-            self.assertEqual(int(canary.get("weight_percent", -1)), 0, "在线签批不得把灰度权重写成生效值")
-            self.assertNotEqual(str(canary.get("status")), "observing", "灰度生效由离线 Worker 的发布节点落账")
+            self.assertIsNone(job["canary"], "在线签批不得把灰度权重写成生效值")
+            self.assertNotEqual(str((job.get("canary_plan") or {}).get("status")), "observing", "灰度生效由离线 Worker 的发布节点落账")
+            self.assertEqual(int((job.get("canary_plan") or {}).get("planned_weight_percent") or -1), contracts.CANARY_WEIGHT_PERCENT)
+            # 详情响应与 GET /jobs/{id} 同一份投影：签批台不需要按接口重算状态。
+            again = self.client.get(f"/api/scheduler/jobs/{job_id}", headers=self.header(AUTHORITATIVE_OWNER)).json()
+            self.assertEqual(again["approvals"], job["approvals"])
+            self.assertEqual([row["role"] for row in again["steps"]], [row["role"] for row in job["steps"]])
+            self.assertEqual(str(again["status"]), str(job["status"]))
+            replay = self.post(f"/api/scheduler/jobs/{job_id}/approve", AUTHORITATIVE_OWNER, sign_body, "http-approve-ok")
+            self.assertTrue(replay.json()["replayed"], "同身份同键同体重放不得再签一次")
         finally:
             app.state.scheduler = self.stage.ledger
             app.state.releases = self.stage.release
@@ -798,6 +1112,59 @@ class HttpSurfaceTests(unittest.TestCase):
             replay = self.post("/api/scheduler/rollback", RELEASE_MANAGER, {"job_id": job_id, "release_id": candidate, "reason": "在线一键回滚", "expected_revision": revision}, "http-rollback")
             self.assertTrue(replay.json()["replayed"])
             self.assertEqual(replay.json()["rollback"]["rollback_duration_us"], payload["rollback_duration_us"])
+            self.assertEqual(replay.json()["rollback"]["rollback_duration_ms"], payload["rollback_duration_ms"])
+            self.assertEqual(replay.json()["rollback"]["audit_id"], payload["audit_id"])
+            self.assertEqual(len([row for row in stage.ledger.audits(job_id, limit=40) if str(row.get("action")) == "release:rollback"]), 1)
+        finally:
+            app.state.scheduler = self.stage.ledger
+            app.state.releases = self.stage.release
+
+    def test_contract_rollback_path_returns_the_restored_release(self) -> None:
+        """共享契约把发布号写在路径上：与请求体路径同一动作、同一份实测耗时与审计，只是入口不同。"""
+        stage = Stage(moment=MOMENT + timedelta(days=3))
+        job_id = stage.park_roi_job("http-contract-rollback-job")
+        stage.approve(job_id, "operations", "http-sign-ops-3", actor=_owner(), roles=[AUTHORITATIVE_OWNER])
+        stage.approve(job_id, "workforce", "http-sign-hr-3", actor=_governance(), roles=[GOVERNANCE_APPROVER])
+        supervisor.advance_job(stage.settings, stage.ledger, job_id, worker="test-worker", moment=stage.moment + timedelta(hours=1), release_ledger=stage.release)
+        candidate = release_bridge.canary_release_id(stage.release.rows())
+        self.assertTrue(candidate, "回滚前先让 Worker 落地 10% 灰度")
+        revision = int((stage.release.get(candidate) or {}).get("revision") or 0)
+        app.state.scheduler = stage.ledger
+        app.state.releases = stage.release
+        try:
+            missing_key = self.post(f"/api/scheduler/versions/{candidate}/rollback", RELEASE_MANAGER, {"job_id": job_id, "reason": "缺幂等键", "expected_revision": revision}, None)
+            self.assertEqual(missing_key.status_code, 422, missing_key.text)
+            unknown = self.post("/api/scheduler/versions/R_ghost/rollback", RELEASE_MANAGER, {"job_id": job_id, "reason": "不存在的发布包", "expected_revision": revision}, "http-contract-rollback-ghost")
+            self.assertEqual(unknown.status_code, 404, unknown.text)
+            smuggled = self.post(f"/api/scheduler/versions/{candidate}/rollback", RELEASE_MANAGER, {"job_id": job_id, "reason": "自带权重", "expected_revision": revision, "weight_percent": 0}, "http-contract-rollback-weight")
+            self.assertEqual(smuggled.status_code, 422, smuggled.text)
+            denied = self.post(f"/api/scheduler/versions/{candidate}/rollback", OPERATOR, {"job_id": job_id, "reason": "无授权", "expected_revision": revision}, "http-contract-rollback-denied")
+            self.assertEqual(denied.status_code, 403, denied.text)
+            body = {"job_id": job_id, "reason": "契约路径一键回滚", "expected_revision": revision}
+            first = self.post(f"/api/scheduler/versions/{candidate}/rollback", RELEASE_MANAGER, body, "http-contract-rollback")
+            self.assertEqual(first.status_code, 200, first.text)
+            out = first.json()
+            self.assertFalse(out["replayed"])
+            self.assertIsInstance(out["rollback_duration_ms"], int)
+            self.assertGreaterEqual(out["rollback_duration_ms"], 0)
+            self.assertLess(out["rollback_duration_ms"], out["sla_seconds"] * 1000)
+            self.assertTrue(str(out["audit_id"]), "回滚必须留下可追溯的审计号")
+            self.assertEqual(str(out["previous_release_id"]), str(candidate), "previous_release_id 是被撤下的那一包")
+            release_row = out["release"]
+            self.assertEqual(str(release_row["release_id"]), str(stage.boot["release_binding"]["baseline_release_id"]))
+            self.assertEqual(str(release_row["status"]), "stable")
+            self.assertEqual(int(release_row["weight_percent"]), 100)
+            self.assertEqual(out["job"]["status"], "rolled_back")
+            # 同一份行构造：回滚响应里的 release 与 GET /versions 的 history 行字段一致。
+            versions = self.client.get("/api/scheduler/versions", headers=self.header(RELEASE_MANAGER)).json()
+            served = next(item for item in versions["history"] if item["release_id"] == str(release_row["release_id"]))
+            for key in ("release_id", "ontology_version", "harness_version", "model_version", "status", "weight_percent", "revision", "domains", "can_rollback", "updated_at"):
+                self.assertIn(key, release_row, release_row)
+                self.assertEqual(release_row[key], served.get(key), key)
+            replay = self.post(f"/api/scheduler/versions/{candidate}/rollback", RELEASE_MANAGER, body, "http-contract-rollback")
+            self.assertTrue(replay.json()["replayed"])
+            self.assertEqual(replay.json()["rollback_duration_ms"], out["rollback_duration_ms"], "同键重放复用首次实测，不另计一次耗时")
+            self.assertEqual(replay.json()["audit_id"], out["audit_id"], "同键重放复用首条审计")
             self.assertEqual(len([row for row in stage.ledger.audits(job_id, limit=40) if str(row.get("action")) == "release:rollback"]), 1)
         finally:
             app.state.scheduler = self.stage.ledger

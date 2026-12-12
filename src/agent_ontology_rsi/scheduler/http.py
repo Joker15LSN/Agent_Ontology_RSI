@@ -1,4 +1,4 @@
-"""``/api/scheduler``：调度台在线面——七个接口全部是**投影 + 受控受理**，没有一条路径能把
+"""``/api/scheduler``：调度台在线面——八个接口全部是**投影 + 受控受理**，没有一条路径能把
 阈值、预算、发布权重或模拟时钟写成调用方想要的样子。
 
 状态码语义与治理面／版本中心／反事实面同一套习惯（401 无效凭证；403 越权、跨租户、
@@ -36,7 +36,7 @@ from . import release as release_bridge
 from . import supervisor
 from . import trigger as clock
 from .contracts import ApproveRequest, RollbackRequest, SchedulerInvalid, TriggerRequest
-from .ledger import make_scheduler_ledger, replay_guard
+from .ledger import make_scheduler_ledger, now_iso, replay_guard
 from .overview import overview_projection, viewer_permissions
 
 
@@ -185,7 +185,7 @@ def job_detail(job_id: str, request: Request) -> JSONResponse:
     _guard(request)
     with failures():
         ledger = _ledger(request)
-        detail = ledger.job(job_id)
+        detail = ledger.job(job_id, observed_at=now_iso(_moment(request)))
         if detail is None:
             raise HTTPException(status_code=404, detail=f"调度任务 {job_id} 不存在或不可见")
         detail["supervisor"] = {
@@ -208,15 +208,19 @@ def approve(
     identity = _guard(request)
     with failures():
         ledger = _ledger(request)
+        moment = _moment(request)
         row, replayed = ledger.approve(
             job_id,
             body,
             actor=_actor(identity),
             roles=[identity.role],
             idempotency_key=replay_guard(idempotency_key),
-            moment=_moment(request),
+            moment=moment,
         )
-        detail = ledger.job(job_id) or contracts.job_detail(row)
+        # 响应里的 job 与 GET /jobs/{job_id} 同一份投影（含灰度观察态对服务端时钟的派生）。
+        detail = ledger.job(job_id, observed_at=now_iso(moment)) or contracts.job_detail(
+            row, role_inputs=ledger.role_inputs(), observed_at=now_iso(moment)
+        )
         gate = dict(detail.get("approval_gate") or contracts.approval_gate(detail, detail.get("approvals") or []))
         payload = {
             "job": detail,
@@ -246,16 +250,11 @@ def versions(request: Request) -> JSONResponse:
     return JSONResponse(content=body)
 
 
-@router.post("/rollback")
-def rollback(
-    request: Request,
-    body: RollbackRequest,
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> JSONResponse:
-    """授权一键回滚：同一动作同时写发布审计与调度审计，耗时是服务端实测而非 SLA 抄写。"""
-    identity = _guard(request)
+def _rollback_response(request: Request, body: RollbackRequest, identity: Identity, idempotency_key: str | None) -> JSONResponse:
+    """两条回滚路径共用的执行体：同一动作、同一份实测耗时与审计，只是发布号来自体还是路径。"""
     with failures():
         scheduler_ledger = _ledger(request)
+        moment = _moment(request)
         payload = release_bridge.run_rollback(
             request.app.state.settings,
             scheduler_ledger,
@@ -263,17 +262,46 @@ def rollback(
             actor=_actor(identity),
             roles=[identity.role],
             idempotency_key=replay_guard(idempotency_key),
-            moment=_moment(request),
+            moment=moment,
             release_ledger=_release_ledger(request),
         )
         job_id = str(payload.get("job_id") or body.job_id or "")
         body_out = {
+            **payload,
             "rollback": payload,
             "replayed": bool(payload.get("replayed")),
-            "job": scheduler_ledger.job(job_id) if job_id else None,
+            "job": scheduler_ledger.job(job_id, observed_at=now_iso(moment)) if job_id else None,
             "next": "在线路由已回到旧稳定发布包；在飞会话仍绑流开始时的快照",
         }
     return JSONResponse(content=body_out)
+
+
+@router.post("/rollback")
+def rollback(
+    request: Request,
+    body: RollbackRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> JSONResponse:
+    """授权一键回滚（发布号在请求体里）：同一动作同时写发布审计与调度审计，耗时是服务端实测而非 SLA 抄写。"""
+    return _rollback_response(request, body, _guard(request), idempotency_key)
+
+
+@router.post("/versions/{release_id}/rollback")
+def rollback_version(
+    release_id: str,
+    request: Request,
+    body: RollbackRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> JSONResponse:
+    """共享契约路径：把要撤下的发布包写在路径上，请求体只带落点、理由与期望修订号。
+
+    路径与请求体同时给了 ``release_id`` 时以路径为准——版本中心里点的是哪一行，回滚的就是哪一行。
+    """
+    identity = _guard(request)
+    wanted = str(release_id or "").strip()
+    if not wanted:
+        raise HTTPException(status_code=404, detail="需要提供要撤下的发布包")
+    return _rollback_response(request, body.model_copy(update={"release_id": wanted}), identity, idempotency_key)
 
 
 __all__ = ["failures", "router"]

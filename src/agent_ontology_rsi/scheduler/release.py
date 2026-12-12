@@ -119,22 +119,18 @@ def routing_view(ledger_rows: Sequence[Mapping[str, Any]], question_id: str) -> 
     }
 
 
-def versions_projection(
-    settings: Settings,
-    scheduler_ledger: Any,
+def version_entries(
+    rows: Sequence[Mapping[str, Any]],
     *,
+    active: str,
+    policy: Mapping[str, Any],
     roles: Sequence[str] = (),
-    release_ledger: Any | None = None,
-) -> dict[str, Any]:
-    """版本视图：基线/候选绑定 + 每条版本历史 + 服务端 can_rollback + 当前路由归属。"""
-    ledger = release_ledger or make_release_ledger(settings)
-    rows = ledger.rows()
-    binding = dict(scheduler_ledger.setting("release_binding") or {})
-    if not binding:
-        binding = dict(scheduler_ledger.seed.release_binding)
-    active = active_release_id(rows)
-    policy = rollback_policy(scheduler_ledger)
-    versions: list[dict[str, Any]] = []
+    binding: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """版本历史行的唯一构造处：Version Center 的列表、``GET /versions`` 的 history、回滚响应里的
+    ``release`` 对象都走这里，避免同一行版本在两个入口拼出两种形状。"""
+    binding = dict(binding or {})
+    entries: list[dict[str, Any]] = []
     for row in rows:
         # 落点可用性用发布账本自己的挑选函数判定，和 run_rollback 的写侧走同一条规则：页面亮起的
         # 按钮必须可执行，灰掉的按钮必须真的无处可落。登记的基线只是优先落点——它恰好就是这一行时
@@ -150,14 +146,36 @@ def versions_projection(
         item["can_rollback"] = bool(item["can_rollback"]) and (not roles or may_rollback(dict(row), roles))
         item["is_baseline"] = str(row["id"]) == str(binding.get("baseline_release_id") or "")
         item["is_candidate"] = str(row["id"]) == str(binding.get("candidate_release_id") or "")
-        versions.append(item)
-    versions.sort(key=lambda item: (-int(item["weight_percent"] or 0), str(item["release_id"])))
+        entries.append(item)
+    entries.sort(key=lambda item: (-int(item["weight_percent"] or 0), str(item["release_id"])))
+    return entries
+
+
+def versions_projection(
+    settings: Settings,
+    scheduler_ledger: Any,
+    *,
+    roles: Sequence[str] = (),
+    release_ledger: Any | None = None,
+) -> dict[str, Any]:
+    """版本视图：基线/候选绑定 + 每条版本历史 + 服务端 can_rollback + 当前路由归属。"""
+    ledger = release_ledger or make_release_ledger(settings)
+    rows = ledger.rows()
+    binding = dict(scheduler_ledger.setting("release_binding") or {})
+    if not binding:
+        binding = dict(scheduler_ledger.seed.release_binding)
+    active = active_release_id(rows)
+    policy = rollback_policy(scheduler_ledger)
+    versions = version_entries(rows, active=active, policy=policy, roles=roles, binding=binding)
     probe = route_probe(rows, str(binding.get("candidate_release_id") or "") or active)
     return {
         "baseline_release_id": str(binding.get("baseline_release_id") or ""),
         "candidate_release_id": str(binding.get("candidate_release_id") or ""),
-        "active_release_id": active,
+        # 契约键：没有在服务态的稳定发布包时是 null，而不是空串。
+        "active_release_id": active or None,
         "canary_release_id": canary_release_id(rows),
+        # history 与 versions 是同一份列表的两个契约名（Version Center 用 versions，共享契约用 history）。
+        "history": versions,
         "versions": versions,
         "routing": routing_view(rows, probe),
         "rollback": rollback_policy(scheduler_ledger),
@@ -268,7 +286,7 @@ def run_rollback(
         "in_flight_sessions": policy["in_flight_sessions"],
         "measured_by": "scheduler/release.run_rollback（服务端实测，调用方不可自带）",
     }
-    scheduler_ledger.record_rollback(
+    audit = scheduler_ledger.record_rollback(
         request,
         job_id=job_id,
         actor=actor,
@@ -285,6 +303,14 @@ def run_rollback(
             "rollback_duration_us": duration_us,
         },
     )
+    # 契约视图：release = 回滚后真正在服务的那一行版本（与 Version Center 同一份行构造），
+    # previous_release_id = 被撤下来的那一包，audit_id = 这次回滚的调度审计号（同键重放复用首条）。
+    binding = dict(scheduler_ledger.setting("release_binding") or scheduler_ledger.seed.release_binding)
+    serving_id = restored or payload["target_release_id"]
+    history = version_entries(rows_after, active=restored, policy=policy, roles=roles, binding=binding)
+    payload["release"] = next((item for item in history if item["release_id"] == serving_id), None)
+    payload["previous_release_id"] = release_id if restored and restored != release_id else None
+    payload["audit_id"] = str(dict(audit or {}).get("audit_id") or "")
     return payload
 
 
