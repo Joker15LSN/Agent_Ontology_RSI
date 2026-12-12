@@ -22,21 +22,24 @@ import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from ..runtime import Settings
 from .contracts import (
+    ROLLBACK_SOURCES,
     DecisionRequest,
     ReleaseConflict,
     ReleaseForbidden,
     ReleaseInvisible,
     ReleaseInvalid,
+    RollbackRequest,
     RolloutRequest,
     decision_target,
+    rollback_destination,
     rollout_target,
 )
 from .evidence import EvidenceIndex, binding_reasons, binding_view, lock_evidence_txn
-from .grants import authorize_decision, authorize_rollout
+from .grants import authorize_decision, authorize_rollback, authorize_rollout
 
 RELEASE_COLUMNS = (
     "release_id",
@@ -195,6 +198,56 @@ class _LedgerBase:
             False,
         )
 
+    def rollback(
+        self,
+        release_id: str,
+        request: RollbackRequest,
+        *,
+        actor: dict[str, Any],
+        roles: Sequence[str],
+        idempotency_key: str,
+        measured: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """迭代 8 §6.1 的授权一键回滚：当前在线发布下线，旧稳定包重新置为服务态。
+
+        这是 ``RELEASE_TRANSITIONS`` 之外的**受控特权转移**（退役 → 稳定），因此只走这一个入口、
+        只认 :data:`grants.ROLLBACK_ROLES`，并且把实测耗时随同两行的权重配平写进同一条审计记录——
+        回滚动作与其证据是一个事实，不是两次可分离的写入。
+        """
+        payload = request.model_dump()
+        row = self.get(release_id)
+        if row is None:
+            raise ReleaseInvisible(f"发布 {release_id} 不可见")
+        replay = self._replay(row, idempotency_key, payload, actor)
+        if replay is not None:
+            return replay, True
+        authorize_rollback(row, roles)
+        self._check_revision(row, request.expected_revision)
+        if str(row.get("status") or "") not in ROLLBACK_SOURCES:
+            raise ReleaseConflict(f"状态 {row['status']} 不可回滚（仅 canary / stable 在服务态）")
+        peer = rollback_destination(self.rows(), {**row, "target_release_id": request.target_release_id})
+        if peer is None:
+            raise ReleaseConflict("账本里没有可恢复的旧稳定发布包，回滚无处可落")
+        if str(peer.get("status") or "") == "rejected":
+            raise ReleaseConflict(f"目标发布 {peer['id']} 已被否决，不能作为回滚落点")
+        return (
+            self._commit(
+                row,
+                peer,
+                to_status="rolled_back",
+                weight=0,
+                action="rollback",
+                request=payload,
+                actor=actor,
+                idempotency_key=idempotency_key,
+                note=request.reason,
+                # 受控特权回填：回滚落点重新成为在线服务态，权重守恒由同一行写入配平。
+                peer_status="stable",
+                measured=dict(measured or {}),
+            ),
+            False,
+        )
+
     def _check_revision(self, row: dict[str, Any], expected: int) -> None:
         if int(row.get("revision") or 0) != int(expected):
             raise ReleaseConflict(f"修订号过期：当前 {row.get('revision')}，请求期望 {expected}，请重读后重试")
@@ -240,6 +293,8 @@ class _LedgerBase:
         idempotency_key: str,
         note: str,
         require_evidence: bool = False,
+        peer_status: str | None = None,
+        measured: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -255,10 +310,15 @@ class _LedgerBase:
         actor: dict[str, Any],
         idempotency_key: str,
         note: str,
+        peer_status: str | None = None,
+        measured: dict[str, Any] | None = None,
     ) -> tuple[list[tuple[dict[str, Any], bool]], dict[str, Any], dict[str, Any]]:
         """计算两行的新值与决策/审计文档，供两个适配器共用（返回含 touched 列表）。"""
         snapshot_before = {str(item["id"]): int(item.get("revision") or 0) for item in filter_none(row, peer)}
         _apply_weights(row, peer, to_status, weight)
+        if peer is not None and peer_status:
+            # 回滚落点的状态回填是这条写入路径上唯一的状态机外特权（授权在 grants 里挡）。
+            peer["status"] = peer_status
         stamp = _now_iso()
         digest = body_hash(request)
         # 行 ID 混入幂等键：同体重放走 UNIQUE(release_id, idempotency_key) 判定，
@@ -281,7 +341,13 @@ class _LedgerBase:
             "release_id": str(row["id"]),
             "action": action,
             "actor": actor,
-            "detail": {**request, "idempotency_key": idempotency_key, "from_revisions": snapshot_before},
+            "detail": {
+                **request,
+                "idempotency_key": idempotency_key,
+                "from_revisions": snapshot_before,
+                # 实测证据与动作同行落库：回滚耗时是"这次回滚"的一部分，不是另一次可分离的写入。
+                **({"measured": measured} if measured else {}),
+            },
             "at": stamp,
         }
         touched = [(row, True)]
@@ -331,12 +397,15 @@ class InMemoryReleaseLedger(_LedgerBase):
         idempotency_key: str,
         note: str,
         require_evidence: bool = False,
+        peer_status: str | None = None,
+        measured: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if require_evidence:
             self._guard_evidence(row, self.evidence_index())
         touched, decision, audit = self._decision_rows(
             row, peer, to_status=to_status, weight=weight, action=action,
             request=request, actor=actor, idempotency_key=idempotency_key, note=note,
+            peer_status=peer_status, measured=measured,
         )
         for item, is_target in touched:
             item["revision"] = int(item.get("revision") or 0) + 1
@@ -425,6 +494,8 @@ class PostgresReleaseLedger(_LedgerBase):
         idempotency_key: str,
         note: str,
         require_evidence: bool = False,
+        peer_status: str | None = None,
+        measured: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         expected = {str(item["id"]): int(item.get("revision") or 0) for item in filter_none(row, peer)}
         with self._connect() as connection:
@@ -442,6 +513,7 @@ class PostgresReleaseLedger(_LedgerBase):
             touched, decision, audit = self._decision_rows(
                 row, peer, to_status=to_status, weight=weight, action=action,
                 request=request, actor=actor, idempotency_key=idempotency_key, note=note,
+                peer_status=peer_status, measured=measured,
             )
             for item, _is_target in touched:
                 hit = connection.execute(

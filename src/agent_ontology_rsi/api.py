@@ -63,6 +63,8 @@ from .release_center.http import _ledger as _release_ledger
 from .release_center.routing import route_release
 # 迭代 7：反事实评测只有只读投影 + 受控受理，评测写面不在这个进程里（见 counterfactual/http.py）。
 from .counterfactual.http import router as counterfactual_router
+# 迭代 8：调度台在线面只有投影 + 受控受理，7 角色执行与扣费只在常驻 scheduler-worker 里（见 scheduler/http.py）。
+from .scheduler.http import router as scheduler_router
 from .runtime import DEMO_VERSION, Settings
 from .store import RuntimeData, StoreUnavailable, build_store
 from .telemetry import Observability
@@ -113,6 +115,9 @@ app.include_router(evolution_router)
 app.include_router(release_router)
 # 迭代 7 评测面：/api/counterfactual 只出公开投影与受理，四格执行只属于离线 runner 服务。
 app.include_router(counterfactual_router)
+# 迭代 8 调度面：/api/scheduler 只出首屏/队列/版本投影与受控受理、签批、回滚，
+# 角色节点执行、扣费与放量只发生在常驻 Worker 的离线身份里。
+app.include_router(scheduler_router)
 
 
 def _store(request: Request) -> RuntimeData:

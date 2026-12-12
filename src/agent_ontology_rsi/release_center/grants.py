@@ -11,11 +11,14 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from ..identity import AUTHORITATIVE_OWNER, GOVERNANCE_APPROVER, RELEASE_MANAGER, SECURITY_REVIEWER
-from .contracts import ReleaseConflict, ReleaseForbidden, decision_target, rollout_target
+from .contracts import ROLLBACK_SOURCES, ReleaseConflict, ReleaseForbidden, decision_target, rollout_target
 
 APPROVE_ROLES_BY_RISK = {"L1": (GOVERNANCE_APPROVER,), "L2": (GOVERNANCE_APPROVER,), "L3": (AUTHORITATIVE_OWNER,)}
 REJECT_ROLES = (GOVERNANCE_APPROVER, AUTHORITATIVE_OWNER, SECURITY_REVIEWER)
 ROLLOUT_ROLES = (RELEASE_MANAGER,)
+# 迭代 8 §6.1：授权一键回滚只认发布经理与口径权威——回滚会把已退役的旧稳定包重新置为服务态，
+# 属于状态机之外的受控特权转移，因此不跟随放量/否决的角色清单，单独锁一档。
+ROLLBACK_ROLES = (RELEASE_MANAGER, AUTHORITATIVE_OWNER)
 
 
 def _holds(roles: Sequence[str], wanted: Sequence[str]) -> bool:
@@ -77,14 +80,28 @@ def authorize_rollout(row: dict[str, Any], roles: Sequence[str]) -> None:
         raise ReleaseForbidden("放量只允许发布经理角色")
 
 
+def may_rollback(row: dict[str, Any], roles: Sequence[str]) -> bool:
+    """读侧谓词：与 :func:`authorize_rollback` 同一角色口径，供版本视图判定按钮可达性。"""
+    return str(row.get("status") or "") in ROLLBACK_SOURCES and _holds(roles, ROLLBACK_ROLES)
+
+
+def authorize_rollback(row: dict[str, Any], roles: Sequence[str]) -> None:
+    """回滚的角色闸门：只有授权身份能触发一键回滚，起点状态合法性由写侧判定（409）。"""
+    if not _holds(roles, ROLLBACK_ROLES):
+        raise ReleaseForbidden("一键回滚需要发布经理或口径权威身份")
+
+
 __all__ = [
     "APPROVE_ROLES_BY_RISK",
     "REJECT_ROLES",
+    "ROLLBACK_ROLES",
     "ROLLOUT_ROLES",
     "allowed_actions",
     "authorize_decision",
+    "authorize_rollback",
     "authorize_rollout",
     "may_approve",
     "may_reject",
     "may_rollout",
+    "may_rollback",
 ]

@@ -211,6 +211,30 @@ def main(argv: list[str] | None = None) -> int:
         "counterfactual-verify",
         help="Green side (effects, bootstrap CIs, McNemar, attribution) plus the red side (rejection and rebinding).",
     )
+    commands.add_parser(
+        "scheduler-bootstrap",
+        help="Load the versioned scheduler seed, the four-domain bank proof and the AGE verdict into the scheduler schema (writer identity only).",
+    )
+    scheduler_tick = commands.add_parser(
+        "scheduler-tick",
+        help="One supervisor tick: reclaim stale jobs, advance observed canaries, fire mixed triggers, claim the queue.",
+    )
+    scheduler_tick.add_argument(
+        "--at",
+        help="ISO-8601 instant to push the server-side simulated clock to (offline writer only; no HTTP path can do this).",
+    )
+    scheduler_tick.add_argument("--batch", type=int, default=8, help="Maximum queued jobs claimed by this tick.")
+    commands.add_parser(
+        "scheduler-verify",
+        help="Replay the iteration 8 scenarios end to end: triggers, breaker, seven-role idempotency, the 1000+ bank, ROI promotion and the measured rollback.",
+    )
+    scheduler_worker = commands.add_parser(
+        "scheduler-worker",
+        help="Resident Evolution Supervisor loop running under the offline writer identity (charging, rollout, promotion).",
+    )
+    scheduler_worker.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks.")
+    scheduler_worker.add_argument("--max-ticks", type=int, default=0, help="Stop after N ticks; 0 keeps the loop resident.")
+    scheduler_worker.add_argument("--once", action="store_true", help="Run a single tick and exit.")
     commands.add_parser("selfcheck", help="Run the deterministic in-memory acceptance checks.")
     commands.add_parser(
         "eval-bootstrap",
@@ -361,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         return _evolution_command(args, settings)
     if args.command in {"counterfactual-bootstrap", "counterfactual-run", "counterfactual-drain", "counterfactual-verify"}:
         return _counterfactual_command(args, settings)
+    if args.command in {"scheduler-bootstrap", "scheduler-tick", "scheduler-verify", "scheduler-worker"}:
+        return _scheduler_command(args, settings)
     if args.command == "run-demo":
         harness = RunHarness(
             settings=settings,
@@ -444,6 +470,86 @@ def _active_baseline(settings: Settings) -> dict[str, Any] | None:
         "release_id": str(stable.get("id") or ""),
         "harness_version": str(stable.get("harness_version") or ""),
     }
+
+
+def _scheduler_command(args: argparse.Namespace, settings: Settings) -> int:
+    """迭代 8 调度命令面：执行权只在离线写身份，页面侧的 demo_release 对这些命令没有权限。
+
+    ``-bootstrap``/``-tick``/``-worker`` 用 ``writer=True`` 取账本（缺
+    ``ONTOLOGY_EVOLUTION_DATABASE_URL`` 即显式拒绝），``-verify`` 只做复核，走在线只读身份。
+    模拟时钟只有 ``scheduler-tick --at`` 这一条离线推进入口：HTTP 请求体/查询串/请求头都带不进时刻。
+    """
+    from .release_center.contracts import ReleaseFailure
+    from .scheduler import release as release_bridge
+    from .scheduler import supervisor
+    from .scheduler import trigger as clock_plane
+    from .scheduler import verify as scheduler_selfcheck
+    from .scheduler.contracts import SchedulerFailure
+    from .scheduler.ledger import make_scheduler_ledger
+
+    if not settings.scheduler_seed_file.exists():
+        return _echo({"error": f"缺少版本化调度种子: {settings.scheduler_seed_file}"}, exit_code=2)
+
+    if args.command == "scheduler-verify":
+        try:
+            report = scheduler_selfcheck.verify(settings)
+        except (RuntimeError, OSError, ValueError, SchedulerFailure, ReleaseFailure) as error:
+            return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
+        return _echo(report, exit_code=0 if report["ok"] else 2)
+
+    try:
+        ledger = make_scheduler_ledger(settings, writer=True)
+        release_ledger = release_bridge.make_release_ledger(settings, offline=True)
+        if args.command == "scheduler-bootstrap":
+            moment, source = clock_plane.current_moment(settings, ledger)
+            report = supervisor.bootstrap(settings, ledger, moment=moment, release_ledger=release_ledger)
+            return _echo({**report, "clock_source": source, "writer_identity": "demo_evolution"})
+        if args.command == "scheduler-tick":
+            advanced = clock_plane.advance_clock(ledger, clock_plane.parse_clock(args.at)) if args.at else None
+            result = supervisor.tick(
+                settings,
+                ledger,
+                worker="cli:scheduler-tick",
+                batch=args.batch,
+                release_ledger=release_ledger,
+            )
+            return _echo(
+                {
+                    "clock": {"advanced_to": advanced, "source": clock_plane.current_moment(settings, ledger)[1]},
+                    **{key: result[key] for key in ("tick_at", "abandoned", "claimed", "triggers", "budget", "queue")},
+                    "jobs": [
+                        {
+                            "job_id": report.get("job_id"),
+                            "status": str((ledger.job(str(report.get("job_id") or "")) or {}).get("status") or ""),
+                            "rounds": len(report.get("rounds") or []),
+                            "release_actions": list(report.get("release_actions") or []),
+                            "note": report.get("note") or report.get("waiting") or "",
+                        }
+                        for report in result["reports"]
+                    ],
+                }
+            )
+        ticks = supervisor.worker_loop(
+            settings,
+            ledger,
+            worker="scheduler-worker",
+            interval_seconds=args.interval,
+            max_ticks=(args.max_ticks or None) if not args.once else 1,
+            once=args.once,
+        )
+        state = ledger.budget()
+        return _echo(
+            {
+                "ticks": ticks,
+                "budget": {key: state[key] for key in ("tokens_spent", "ratio", "warning_active", "paused_regular")},
+                "queue": {
+                    "queued": len(ledger.jobs(status=("queued",), limit=200)),
+                    "running": len(ledger.jobs(status=("running",), limit=200)),
+                },
+            }
+        )
+    except (RuntimeError, OSError, ValueError, LookupError, StoreUnavailable, SchedulerFailure, ReleaseFailure) as error:
+        return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
 
 
 def _counterfactual_command(args: argparse.Namespace, settings: Settings) -> int:
@@ -874,6 +980,7 @@ async def _selfcheck() -> dict[str, Any]:
     checks["stats"] = store.stats()
     checks["evolution_release"] = _d06_selfcheck(settings)
     checks["counterfactual"] = _d07_selfcheck(settings)
+    checks["scheduler"] = _d08_selfcheck(settings)
     checks["passed"] = bool(
         checks["ordering"]["first"] == "started"
         and checks["ordering"]["terminal_unique"]
@@ -889,6 +996,7 @@ async def _selfcheck() -> dict[str, Any]:
         and checks["violation_payload"]
         and checks["evolution_release"]["ok"]
         and checks["counterfactual"]["ok"]
+        and checks["scheduler"]["ok"]
     )
     return checks
 
@@ -1344,6 +1452,263 @@ def _d07_selfcheck(settings: Settings) -> dict[str, Any]:
         if section is not None
     )
     return out
+
+
+def _d08_selfcheck(settings: Settings) -> dict[str, Any]:
+    """迭代 8 的轻量结构自检：种子、阈值、题库证明、单轮幂等、时钟边界、发布同源与接口面，全在内存种子上跑。
+
+    端到端剧本（触发 → 熔断 → 双 Owner 签批 → 灰度 → 晋升 → 5 分钟内实测回滚）属于
+    ``scheduler-verify``；这里只钉"不跑完整剧本也能证伪"的部分，让每次 selfcheck 都覆盖 D08 边界。
+    """
+    from .identity import AUTHORITATIVE_OWNER, RELEASE_MANAGER
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from .scheduler import contracts as sched
+    from .scheduler import eval_assets
+    from .scheduler import release as release_bridge
+    from .scheduler import supervisor
+    from .scheduler import trigger as sched_clock
+    from .scheduler.contracts import SchedulerConflict, SchedulerForbidden, SchedulerInvalid, TriggerRequest
+    from .scheduler.http import router as scheduler_router
+    from .scheduler.ledger import InMemorySchedulerLedger, replay_guard
+    from .scheduler.seed import audit_seed, load_scheduler_seed
+
+    out: dict[str, Any] = {}
+    try:
+        seed = load_scheduler_seed(settings)
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": str(error)}
+
+    problems = audit_seed(seed)
+    roles = [str(row.get("role") or "") for row in seed.role_contracts]
+    authority = dict(seed.authority or {})
+    out["seed"] = {
+        "ok": not problems and roles == list(sched.SUPERVISOR_ROLES) and len(roles) == 7 and authority.get("external_live_data") is False,
+        "problems": problems[:6],
+        "seed_version": seed.version,
+        "roles": roles,
+        "deterministic_roles": list(sched.DETERMINISTIC_ROLES),
+        "domains": sorted({str(row.get("domain") or "") for row in seed.domain_daily}),
+        "data_origin": authority.get("data_origin"),
+        "writer_role": authority.get("offline_writer_role"),
+        "reader_role": authority.get("online_reader_role"),
+    }
+
+    boundaries = {
+        "drop_at_4.9": sched.high_priority_due(event_type="accuracy_drop", accuracy_drop_pp=4.9)["due"],
+        "drop_at_5.0": sched.high_priority_due(event_type="accuracy_drop", accuracy_drop_pp=5.0)["due"],
+        "drop_at_5.01": sched.high_priority_due(event_type="accuracy_drop", accuracy_drop_pp=5.01)["due"],
+        "ddl_change": sched.high_priority_due(event_type="ddl_change", accuracy_drop_pp=None)["due"],
+        "rounds_at_7": sched.rounds_exhausted(7),
+        "rounds_at_8": sched.rounds_exhausted(8),
+        "budget_at_warn": sched.budget_state(int(sched.MONTHLY_TOKEN_LIMIT * 0.8))["warning_active"],
+        "budget_at_pause": sched.budget_state(sched.MONTHLY_TOKEN_LIMIT)["paused_regular"],
+        "budget_at_pause_keeps_emergency": sched.budget_state(sched.MONTHLY_TOKEN_LIMIT)["emergency_still_allowed"],
+    }
+    out["thresholds"] = {
+        "ok": boundaries == {
+            "drop_at_4.9": False,
+            "drop_at_5.0": False,
+            "drop_at_5.01": True,
+            "ddl_change": True,
+            "rounds_at_7": False,
+            "rounds_at_8": True,
+            "budget_at_warn": True,
+            "budget_at_pause": True,
+            "budget_at_pause_keeps_emergency": True,
+        }
+        and sched.MAX_ROUNDS == 8
+        and sched.CANARY_WEIGHT_PERCENT == 10
+        and sched.CANARY_OBSERVE_HOURS == 24
+        and len(set(sched.BUSINESS_DOMAINS)) == 4
+        and sorted(sched.DOMAIN_LABELS.get(domain, "") for domain in sched.BUSINESS_DOMAINS)
+        == sorted(["经营360", "营销360", "员工360", "物360"]),
+        "values": {
+            "trajectory_threshold": sched.TRAJECTORY_THRESHOLD,
+            "days_threshold": sched.DAYS_THRESHOLD,
+            "accuracy_drop_pp": sched.ACCURACY_DROP_PP_THRESHOLD,
+            "max_rounds": sched.MAX_ROUNDS,
+            "canary_weight_percent": sched.CANARY_WEIGHT_PERCENT,
+            "canary_observe_hours": sched.CANARY_OBSERVE_HOURS,
+            "monthly_token_limit": sched.MONTHLY_TOKEN_LIMIT,
+            "round_token_cost": sched.ROUND_TOKEN_COST,
+            "l4_operators": list(sched.L4_OPERATORS),
+            "l4_max_nodes": sched.L4_MAX_NODES,
+        },
+        "boundaries": boundaries,
+    }
+
+    proof = eval_assets.bank_proof(settings)
+    contract_gaps = eval_assets.matches_seed_contract(proof, dict(seed.question_bank))
+    out["question_bank"] = {
+        "ok": bool(proof["meets_thousand"])
+        and int(proof["total_questions"]) >= 1000
+        and sorted(proof["domains"]) == sorted(sched.BUSINESS_DOMAINS)
+        and int(proof["overlap_with_fixed_or_blind"] or 0) == 0
+        and int(proof["duplicate_prompts"] or 0) == 0
+        and bool(proof["rerun_stable"])
+        and not contract_gaps,
+        "total": int(proof["total_questions"]),
+        "per_domain": {domain: int(row["questions"]) for domain, row in proof["domains"].items()},
+        "multi_hop": int(proof["complex_multi_hop"]),
+        "max_hops": int(proof["max_hops"]),
+        "overlap_with_d02": int(proof["overlap_with_fixed_or_blind"] or 0),
+        "d02_id_leak": int(proof["d02_id_namespace_leak"] or 0),
+        "duplicates": int(proof["duplicate_prompts"] or 0),
+        "rerunnable_seeds": list(proof["rerunnable_seeds"] or []),
+        "seed_claim_gaps": list(contract_gaps)[:6],
+    }
+
+    ledger = InMemorySchedulerLedger.from_seed(seed, writer=True)
+    release_ledger = release_bridge.make_release_ledger(settings, offline=True)
+    boot = supervisor.bootstrap(settings, ledger, moment=sched_clock.current_moment(settings, ledger)[0], release_ledger=release_ledger)
+    moment = sched_clock.current_moment(settings, ledger)[0]
+    job, _replayed = ledger.accept_trigger(
+        TriggerRequest(kind="regular_batch"),
+        actor={"subject": "demo-authoritative-owner", "role": AUTHORITATIVE_OWNER, "label": "selfcheck", "tenant": "T_ACME"},
+        roles=[AUTHORITATIVE_OWNER],
+        idempotency_key="selfcheck:d08-round",
+        moment=moment,
+    )
+    job_id = str(job["id"])
+    snapshot = ledger.job_row(job_id) or {}
+    first = supervisor.run_round(settings, ledger, snapshot, worker="selfcheck-A", moment=moment, release_ledger=release_ledger)
+    steps_before = len(ledger._read_steps(job_id))
+    charges_before = len(ledger.charges(job_id))
+    again = supervisor.run_round(settings, ledger, snapshot, worker="selfcheck-A", moment=moment, release_ledger=release_ledger)
+    out["seven_role_round"] = {
+        "ok": [item["role"] for item in first["trail"]] == list(sched.SUPERVISOR_ROLES)
+        and all(item["status"] == "done" for item in first["trail"])
+        and bool(first["charged"])
+        and not again["charged"]
+        and int(again["tokens_charged"]) == 0
+        and sorted(again["replayed_roles"]) == sorted(sched.SUPERVISOR_ROLES)
+        and len(ledger._read_steps(job_id)) == steps_before
+        and len(ledger.charges(job_id)) == charges_before,
+        "trail": [(item["role"], item["status"], item["attempt"], item["replayed"]) for item in first["trail"]],
+        "replay_charged": bool(again["charged"]),
+        "replay_tokens": int(again["tokens_charged"]),
+        "steps_before": steps_before,
+        "steps_after": len(ledger._read_steps(job_id)),
+        "charges_before": charges_before,
+        "charges_after": len(ledger.charges(job_id)),
+        "bootstrapped_at": boot.get("bootstrapped_at"),
+    }
+
+    fields = {
+        "triggers": sorted(sched.TriggerRequest.model_fields),
+        "approve": sorted(sched.ApproveRequest.model_fields),
+        "rollback": sorted(sched.RollbackRequest.model_fields),
+    }
+    smugglable = {"at", "now", "moment", "clock", "weight_percent", "tokens_spent", "tokens", "role", "roles", "subject", "tenant", "actor"}
+    leaks = {name: sorted(set(keys) & smugglable) for name, keys in fields.items()}
+    online = InMemorySchedulerLedger.from_seed(seed, writer=False)
+    refused: list[str] = []
+    for label, call in (
+        ("claim_next", lambda: online.claim_next(worker="api", moment=moment)),
+        ("advance_clock", lambda: sched_clock.advance_clock(online, moment + timedelta(days=9))),
+        ("write_budget", lambda: online.write_settings({"budget": {"tokens_spent": 0}}, moment=moment)),
+        ("charge_round", lambda: online.charge_round(job_id, round_idx=0, idempotency_key="selfcheck-x", tokens=1, moment=moment)),
+    ):
+        try:
+            call()
+        except SchedulerForbidden:
+            refused.append(label)
+    env_settings = replace(Settings.from_env(), demo_clock="2026-12-25T00:00:00+00:00")
+    env_moment, env_source = sched_clock.current_moment(env_settings, online)
+    out["clock_and_identity_boundary"] = {
+        "ok": not any(leaks.values()) and len(refused) == 4 and env_source == "env:ONTOLOGY_DEMO_CLOCK" and env_moment.isoformat().startswith("2026-12-25"),
+        "model_fields": fields,
+        "smugglable_leaks": leaks,
+        "online_writes_refused": refused,
+        "clock_source": env_source,
+    }
+
+    versions = release_bridge.versions_projection(settings, ledger, roles=[RELEASE_MANAGER], release_ledger=release_ledger)
+    rows = release_ledger.rows()
+    stable = next((row for row in rows if str(row.get("status") or "") == "stable"), None)
+    probe_question = str(dict(versions["routing"]).get("question_id") or "")
+    out["version_single_source"] = {
+        "ok": "release_center.ledger" in str(versions.get("source") or "")
+        and str(versions["active_release_id"] or "") == str((stable or {}).get("id") or "")
+        and int(versions["weights_sum_percent"]) <= 100
+        and bool(dict(versions["routing"]).get("serving_release_id"))
+        and versions["routing"] == release_bridge.routing_view(rows, probe_question)
+        and sorted(versions["rollback"]["roles"]) == sorted(sched.ROLLBACK_ROLES),
+        "active_release_id": versions["active_release_id"],
+        "canary_release_id": versions["canary_release_id"],
+        "weights_sum_percent": int(versions["weights_sum_percent"]),
+        "routing": versions["routing"],
+        "rollback_policy": {key: versions["rollback"][key] for key in ("sla_seconds", "roles", "target_release_id")},
+        "rollback_allowed": [row["release_id"] for row in versions["versions"] if row["can_rollback"]],
+    }
+
+    routes = {(tuple(sorted(route.methods or [])), str(route.path)) for route in scheduler_router.routes}
+    expected = {
+        (("GET",), "/api/scheduler/jobs"),
+        (("GET",), "/api/scheduler/jobs/{job_id}"),
+        (("POST",), "/api/scheduler/jobs/{job_id}/approve"),
+        (("GET",), "/api/scheduler/overview"),
+        (("POST",), "/api/scheduler/rollback"),
+        (("POST",), "/api/scheduler/triggers"),
+        (("GET",), "/api/scheduler/versions"),
+        (("POST",), "/api/scheduler/versions/{release_id}/rollback"),
+    }
+    out["http_surface"] = {
+        "ok": routes == expected,
+        "routes": sorted(list(pair) for pair in routes),
+        "missing": sorted(list(pair) for pair in expected - routes),
+        "unexpected": sorted(list(pair) for pair in routes - expected),
+    }
+
+    replay_errors: dict[str, str] = {}
+    for label, call, expected_error in (
+        ("missing_key", lambda: replay_guard(None), SchedulerInvalid),
+        ("same_key_other_body", lambda: ledger.accept_trigger(
+            TriggerRequest(kind="high_priority_event", event_type="ddl_change", domain="asset"),
+            actor={"subject": "demo-authoritative-owner", "role": AUTHORITATIVE_OWNER, "label": "selfcheck", "tenant": "T_ACME"},
+            roles=[AUTHORITATIVE_OWNER],
+            idempotency_key="selfcheck:d08-round",
+            moment=moment,
+        ), SchedulerConflict),
+        ("other_actor_same_key", lambda: ledger.accept_trigger(
+            TriggerRequest(kind="regular_batch"),
+            actor={"subject": "demo-release-manager", "role": RELEASE_MANAGER, "label": "selfcheck", "tenant": "T_ACME"},
+            roles=[RELEASE_MANAGER],
+            idempotency_key="selfcheck:d08-round",
+            moment=moment,
+        ), SchedulerForbidden),
+    ):
+        try:
+            call()
+            replay_errors[label] = "未拒绝"
+        except expected_error as error:
+            replay_errors[label] = f"{type(error).__name__}"
+        except Exception as error:  # noqa: BLE001 - 错得不对同样要留证据
+            replay_errors[label] = f"unexpected {type(error).__name__}"
+    same_body, replayed = ledger.accept_trigger(
+        TriggerRequest(kind="regular_batch"),
+        actor={"subject": "demo-authoritative-owner", "role": AUTHORITATIVE_OWNER, "label": "selfcheck", "tenant": "T_ACME"},
+        roles=[AUTHORITATIVE_OWNER],
+        idempotency_key="selfcheck:d08-round",
+        moment=moment,
+    )
+    out["accept_idempotency"] = {
+        "ok": replayed and str(same_body["id"]) == job_id and all(error != "未拒绝" for error in replay_errors.values()) and not any(error.startswith("unexpected") for error in replay_errors.values()),
+        "verdicts": replay_errors,
+        "same_row_replayed": bool(replayed),
+        "job_rows": len(ledger.jobs(limit=200)),
+    }
+
+    out["ok"] = all(
+        bool(section.get("ok") if isinstance(section, dict) else section)
+        for section in out.values()
+        if section is not None
+    )
+    return out
+
+
 EVAL_TIMEOUT_SECONDS = 1800.0
 EVAL_POLL_SECONDS = 2.0
 

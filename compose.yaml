@@ -250,6 +250,71 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  # 迭代 8 调度面（profile "scheduler"，`up -d` 不启动）：两个一次性服务 + 一个常驻 Worker，
+  # 全部复用 api 镜像与本地 PG17——持久化与幂等靠 0017 迁移的 scheduler schema
+  # （数据库唯一键 + FOR UPDATE SKIP LOCKED），不引入需要外网镜像的 Prefect/Temporal。
+  # demo_evolution 写凭据只进这两个服务：常驻 api 拿不到它，所以页面既不能重复扣费也不能自行放量。
+  #   bootstrap  把版本化种子（阈值/事件台账/题库结构证明/AGE 判定/版本绑定）落进调度账本
+  #   worker     常驻 Evolution Supervisor：7 角色节点执行、扣费、灰度阶梯与晋升的唯一身份
+  #   verify     端到端剧本复核：混合触发、预算熔断、崩溃重启幂等、四域 1000+、晋升与 5 分钟内实测回滚
+  scheduler-bootstrap:
+    build: .
+    image: *api-image
+    profiles: ["scheduler"]
+    command: [".venv/bin/ontology-rsi", "scheduler-bootstrap"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  scheduler-worker:
+    build: .
+    image: *api-image
+    profiles: ["scheduler"]
+    command: [".venv/bin/ontology-rsi", "scheduler-worker", "--interval", "5"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+      # Worker 与在线面读同一份模拟时钟：操作者可以用同一个注入值把 24 小时观察窗压缩到演示里。
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
+    depends_on:
+      scheduler-bootstrap:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  scheduler-verify:
+    build: .
+    image: *api-image
+    profiles: ["scheduler"]
+    command: [".venv/bin/ontology-rsi", "scheduler-verify"]
+    environment:
+      DATABASE_URL: *api-db-url
+      ONTOLOGY_APP_DATABASE_URL: *api-db-url
+      ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
+      ONTOLOGY_RELEASE_DATABASE_URL: *release-db-url
+      ONTOLOGY_EVOLUTION_DATABASE_URL: *evolution-db-url
+      ONTOLOGY_STORE: postgres
+      ONTOLOGY_OBSERVABILITY: "off"
+      ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
+    depends_on:
+      scheduler-bootstrap:
+        condition: service_completed_successfully
+    restart: "no"
+
   # 迭代 3：FastMCP 网关。与 api 共用同一个读取接口与同一套 Demo 凭据，
   # 但它是独立容器、独立身份（只有本体 SELECT），浏览器不直连它。
   mcp:

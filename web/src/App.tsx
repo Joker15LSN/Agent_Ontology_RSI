@@ -20,6 +20,7 @@ import { GovernanceWorkbench } from './components/GovernanceWorkbench';
 import { OntologyWorkbench } from './components/OntologyWorkbench';
 import { ReleaseWorkbench } from './components/ReleaseWorkbench';
 import { RunNarrative } from './components/RunNarrative';
+import { SchedulerWorkbench } from './components/SchedulerWorkbench';
 import { VersionAnchors } from './components/VersionAnchors';
 import { describeError } from './http';
 
@@ -118,6 +119,7 @@ export default function App() {
     | 'evolution'
     | 'releases'
     | 'counterfactual'
+    | 'scheduler'
   >('trajectory');
   const [releaseFocus, setReleaseFocus] = useState('');
   const [questions, setQuestions] = useState<DemoQuestion[]>([]);
@@ -298,6 +300,13 @@ export default function App() {
           >
             归因与反事实
           </button>
+          <button
+            type="button"
+            aria-current={view === 'scheduler' ? 'page' : undefined}
+            onClick={() => setView('scheduler')}
+          >
+            调度与四域演示
+          </button>
         </nav>
       </header>
 
@@ -307,6 +316,7 @@ export default function App() {
       {view === 'evolution' && <EvolutionWorkbench onOpenRelease={openReleaseFromCandidate} />}
       {view === 'releases' && <ReleaseWorkbench focusReleaseId={releaseFocus} />}
       {view === 'counterfactual' && <CounterfactualWorkbench />}
+      {view === 'scheduler' && <SchedulerWorkbench />}
       {/* 经验身份必须活过"详情 → 轨迹工作台 → 返回"的往返，否则已加载的受限轨迹无从撤销。 */}
       <ExperienceWorkbench
         hidden={view !== 'experience'}
