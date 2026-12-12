@@ -1,5 +1,7 @@
 # 架构与契约
 
+[工作台上手](../README.md) · [模块与接口](modules.md) · [调度与业务状态](#调度与业务状态) · [复验指南](verification.md)
+
 ## 系统架构图
 
 ![线上执行、持久状态与离线进化](architecture.svg)
@@ -257,7 +259,9 @@ Patch DSL 共 11 个操作（`patch.py::_HANDLERS`）：`ADD_CONCEPT`／`ADD_ALI
 - `Settings` 只新增一个字段：`scheduler_seed_file`（环境变量 `SCHEDULER_SEED_FILE`，默认 `docker/seed/scheduler-v1.json`，Dockerfile 随镜像登记）。调度面**没有新增第三条连接串**：写侧复用既有 `ONTOLOGY_EVOLUTION_DATABASE_URL`（`demo_evolution`），在线面复用 `ONTOLOGY_RELEASE_DATABASE_URL`（`demo_release`），页面身份 `demo_app` 全程只读。
 - 跨包接口有三处形状变化，均向后兼容：`release_center.contracts` 新增 `RollbackRequest`（`extra="forbid"`）与 `ROLLBACK_SOURCES`/`ROLLBACK_DESTINATION_STATES`/`rollback_destination`，`release_center.grants` 新增 `may_rollback(row, roles)`，`release_center.ledger` 新增 `rollback()` 写入口（幂等键 + `expected_revision` CAS + 决策行留痕）。既有 `/api/releases*` 的读写面与状态推进规则不变，`ledger.rollout`/`decision` 的行为不变——回滚是新增的受控特权转移（把已退役/已回退的旧稳定包重新置为服务态），单列一组起点状态而不复用普通放量的出边。回滚的 HTTP 入口是 `/api/scheduler/versions/{release_id}/rollback`（共享契约路径）与 `/api/scheduler/rollback`（同体同判定的向后兼容别名），读的还是同一份发布账本，Version Center 页面与调度台因此不可能给出两个答案。
 - 调度台版本投影 `GET /api/scheduler/versions` 每行新增 `rollback_target_release_id`/`is_baseline`/`is_candidate`，并把 `can_rollback` 的定义改为"该行正在承接流量（`ROLLBACK_SOURCES` ∧ 权重 > 0）∧ 账本里存在可回退落点 ∧ 调用方角色被允许"。**它取代了早期"当前活跃发布不可回滚"的错误判定**：按旧定义，候选晋升到 100% 后唯一该点回滚的那一行恰恰被灰掉，而 `POST /rollback` 仍然成功——前端若照旧标记渲染，事故现场会失去入口。D06/D07 的 `/api/releases*` 行形状未受影响（该字段属调度侧投影）。
-- `scheduler` profile 包含 Temporal、引导、常驻 Worker 和一次性核验。业务接口仍由同源 API 提供。启动步骤见 [README](../README.md#持久化调度与四域演示迭代-8)。
+- `scheduler` profile 包含 Temporal、引导、常驻 Worker 和一次性核验。业务接口仍由同源 API 提供。启动步骤见 [README](../README.md#快速开始)。
 - CLI 新增四个入口：`scheduler-bootstrap`（装载种子、题库结构与 AGE 结论到 `scheduler.setting`）、`scheduler-tick [--at ISO8601] [--clock-only] [--batch N]`（回收失联作业 → 推进观察期灰度 → 触发判定 → 领取队列；`--at` 是模拟时钟的唯一在线外入口）、`scheduler-verify`（端到端红/绿复算，`api` 身份 138 项、库侧持久腿补齐后 155 项）、`scheduler-worker [--interval N] [--once] [--max-ticks N]`（默认常驻 Temporal Worker，指定次数时本地诊断）。四者的写侧都必须跑在注入进化凭据的容器里；`selfcheck` 新增廉价只读段 `scheduler`（`seed`/`thresholds`/`clock_and_identity_boundary`/`accept_idempotency`/`seven_role_round`/`question_bank`/`version_single_source`/`http_surface`），无库无网即可复核 D08 边界并并入 `passed`。
 
-需求依据为《企业本体与 Agent Harness 双层协同自进化系统：架构设计、核心算法与工程落地指南》。[迭代计划](roadmap.md) 已按章节登记功能与验收口径，原稿是本机来源。[技术规格原稿](</Users/liusongnan/.gemini/antigravity/brain/7eb7ba36-a686-4cd7-a402-7a41a3d27dea/technical_implementation_spec.md)
+## 规格与验证
+
+需求来源为《企业本体与 Agent Harness 双层协同自进化系统：架构设计、核心算法与工程落地指南》。[路线图](roadmap.md) 保留规格章节编号和验收范围。可通过[模块与接口手册](modules.md) 核对请求格式和权限，通过[复验指南](verification.md) 检查持久化与故障恢复。

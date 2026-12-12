@@ -4,18 +4,25 @@
 
 ## 当前基线
 
-已初始化 Docker Compose、React、Python API、PostgreSQL 17 和共享轨迹契约。工作台可显示固定合成轨迹。迭代 1 在现有骨架上接入 AgentScope、流式会话、轨迹存储和可观测性，迭代 3 在同一 PostgreSQL 实例添加本体 Schema 和 FastMCP。
+P0–P3 共八个迭代已在本地合成数据环境完成验收。下文保留各阶段的依赖、交付范围和验收条件。运行方式见[快速开始](../README.md#快速开始)，实测范围和复现命令见[复验指南](verification.md)。
+
+| 阶段 | 已交付能力 | 复现入口 |
+| --- | --- | --- |
+| P0 · 1–2 | AgentScope 会话、轨迹存储与冻结快照评测 | [流式运行](modules.md#流式运行) · [评测](modules.md#评测) |
+| P1 · 3–4 | 双时态语义查询、MCP 工具、候选校验和审批 | [本体与 MCP](modules.md#本体与-mcp) · [治理](modules.md#治理) |
+| P2 · 5–6 | 稳定内核、经验晋升、Harness 优化和版本中心 | [内核与经验](modules.md#内核与经验) · [优化与发布](modules.md#优化与发布) |
+| P3 · 7–8 | 配对反事实、Temporal 调度、四域题库和跨域灰度 | [反事实评测](modules.md#反事实评测) · [调度](modules.md#调度) |
+
+本阶段采用 PostgreSQL 递归查询。种子负载下的实测耗时低于引入 Apache AGE 的判定阈值，扩展评估保留在 `scheduler-verify` 的 `summary.age` 中。生产高可用部署、真实业务写操作和 L5 源码进化不在本轮验收范围内。
 
 ## 技术与部署约定
 
-- **AgentScope**　采用开始集成时的最新正式版。截至 2026-12-10，GitHub Releases 与 PyPI 均显示 `2.0.13`。迭代 1 复核后锁定精确版本至依赖锁文件，后续正式版经 Docker 内的兼容性及回放测试后再升级。容器每次构建使用锁定版本。[GitHub 发布说明](https://github.com/agentscope-ai/agentscope/releases/tag/v2.0.13) · [PyPI 发布记录](https://pypi.org/project/agentscope/2.0.13/)
-- **React 工作台**　使用 React、TypeScript 和 Vite。通过同源后端 API 提交操作，以 SSE 显示 Agent 事件和长任务进度。优先交付可执行的 Demo 问答与轨迹时间线，逐步增加语义图、评测、审批、发布、回滚和调度视图。后端执行权限检查、状态机和发布门控，页面展示真实 API 状态与结果。
-- **全部使用 Docker**　应用、数据库、前端构建与托管、迁移、种子数据、评测任务、调度和可观测组件均通过 Docker Compose 定义。以 `docker compose up --build` 作为默认 Demo 环境的目标入口。迁移和种子初始化在一次性容器执行，数据库使用命名卷，数据库与内部服务仅在 Compose 网络内通信，浏览器访问工作台入口。观测组件和增强模型可用独立 Compose profile 启动，基础 Demo 通过项目自带的确定性模型适配器运行同一个 AgentScope 执行流程。单测与端到端测试也在容器中运行。
-- **优先复用镜像**　初次构建先检查本地镜像的平台与版本，直接复用匹配的基镜像，仅为缺失服务拉取固定版本镜像。缓存就绪后的复跑验证无需访问镜像仓库或模型 API。
+- **AgentScope** 由 [uv.lock](../uv.lock) 锁定到 2.0.13。升级前在容器内核对运行接口、权限继承和回放结果。
+- **React 工作台** 使用 TypeScript 和 Vite。浏览器通过同源 API 发起请求，以 SSE 查看会话和评测进度。调度页面轮询任务与版本，签批和发布权限由服务端判定。
+- **Docker Compose** 负责构建、迁移、种子装载、运行与测试。基础环境包含工作台、API、PostgreSQL、MCP 与评测 Worker。完整演练开启 `scheduler`，观测按需开启 `observability`。具体入口见 [Compose 配置](../compose.yaml)。
+- **版本与缓存** 首次构建需要联网获取依赖。以下为基础镜像，调度 Worker 增加 Temporal Python SDK，开发服务器使用独立镜像。
 
-以下镜像已在本机 `desktop-linux` Docker 上核实为 `linux/arm64`。
-
-| 用途 | 优先使用的本地镜像 |
+| 用途 | 基础镜像 |
 | --- | --- |
 | Python API、AgentScope、MCP、Worker 和测试 | `python:3.12-slim-bookworm` |
 | React 开发、生产构建和前端测试 | `node:22-bookworm-slim` |
