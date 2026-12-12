@@ -38,8 +38,10 @@ from .contracts import (
     InvalidMatrix,
     LedgerUnavailable,
     RunConflict,
+    RunForbidden,
     may_run_transition,
 )
+from .oracle import intervention_patch, policy_feasibility
 
 # 心跳超过这个秒数即视为执行者已失联（一次性任务被杀、容器重启等）。
 RUN_STALE_SECONDS = 900
@@ -186,6 +188,12 @@ def audit_seed(seed: SeedDocument) -> list[str]:
             named = str(plan.get("ontology_view") or "")
             if named and named not in (case.get("ontology_views") or {}):
                 problems.append(f"{case_id}/{plan.get('id')} 换轴指向未登记的本体视图 {named}")
+            # 探针的取值要能在真实接缝上装配：越界的压缩预算会让这条探针每题每次都在内核装配处崩，
+            # 看起来像"注入无效"，所以装载阶段先按内核构造器的定义域预检一次。
+            component, patch = intervention_patch(str(spec["operator"]), plan.get("injected"))
+            reason = policy_feasibility(component, patch)
+            if reason:
+                problems.append(f"{case_id}/{plan.get('id')} 的策略补丁不可装配：{reason}")
             for cell in CELLS:
                 axes = dict((case.get("axes") or {}).get(f"axis_{cell}") or {})
                 if not axes.get("ontology") or not axes.get("harness"):
@@ -241,6 +249,26 @@ def public_case_row(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _new_run_id(case_id: str) -> str:
     return f"cfr-{str(case_id).lower()}-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def _guard_idempotent_reuse(
+    existing: Mapping[str, Any],
+    *,
+    case_id: str,
+    subject: str,
+    tenant: str,
+) -> None:
+    """幂等键属于按下它的那个人：换身份复用即 403，且不改写、不外泄对方的受理单。
+
+    顺序是这里的安全属性——先认主体再比案例，否则 409 的 detail 会把别人的 ``case_id``
+    说给一个无权读它的调用方（``RunConflict`` 的文案里带着案例 id）。
+    """
+    if str(existing.get("subject") or "") != str(subject or ""):
+        raise RunForbidden("Idempotency-Key 属于另一次签名的提交，当前身份无权重放")
+    if tenant and str(existing.get("tenant") or "") not in ("", str(tenant)):
+        raise RunForbidden("Idempotency-Key 属于另一租户的提交，当前身份无权重放")
+    if str(existing.get("case_id")) != str(case_id):
+        raise RunConflict(f"幂等键已用于另一个案例: {existing.get('case_id')}")
 
 
 # ---------------------------------------------------------------------------
@@ -348,8 +376,7 @@ class InMemoryCounterfactualLedger:
             raise CaseUnavailable(f"案例 {case_id} 未开放运行")
         existing = self.by_idempotency(idempotency_key)
         if existing is not None:
-            if str(existing.get("case_id")) != str(case_id):
-                raise RunConflict(f"幂等键已用于另一个案例: {existing.get('case_id')}")
+            _guard_idempotent_reuse(existing, case_id=case_id, subject=subject, tenant=tenant)
             return existing, False
         row = {
             "id": _new_run_id(case_id),
@@ -561,8 +588,8 @@ class PostgresCounterfactualLedger:
             ).fetchone()
         document = dict(stored["document"]) if stored else row
         created = str(document.get("id")) == row["id"]
-        if not created and str(document.get("case_id")) != str(case_id):
-            raise RunConflict(f"幂等键已用于另一个案例: {document.get('case_id')}")
+        if not created:
+            _guard_idempotent_reuse(document, case_id=case_id, subject=subject, tenant=tenant)
         return document, created
 
     def claim_next(self, *, worker: str) -> dict[str, Any] | None:

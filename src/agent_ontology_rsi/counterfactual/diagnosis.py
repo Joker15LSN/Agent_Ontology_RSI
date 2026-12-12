@@ -153,8 +153,12 @@ def _event_index(side: CellSide, *prefixes: str) -> int | None:
     return None
 
 
-def first_deviation(side: CellSide, layers: Sequence[str], declared: str) -> dict[str, Any]:
-    """首偏离留痕：层 + 轨迹 + 事件序号，验收可顺着 trace 回到具体步点。"""
+def first_deviation(side: CellSide, layers: Sequence[str]) -> dict[str, Any]:
+    """首偏离留痕：层 + 轨迹 + 事件序号，验收可顺着 trace 回到具体步点。
+
+    这里**不记盲测期望层**：逐条 ``declared``/``agrees`` 会把每题的标准答案随接口投影出去，
+    而盲测面只允许公开聚合值（``diagnose_cells`` 的 ``attribution_accuracy``）。
+    """
     primary = str(layers[0]) if layers else ""
     index = {
         "R1": _event_index(side, "harness.answer"),
@@ -177,9 +181,6 @@ def first_deviation(side: CellSide, layers: Sequence[str], declared: str) -> dic
         "event_index": index,
         "layers": list(layers),
     }
-    if declared:
-        row["declared"] = declared
-        row["agrees"] = declared == primary
     return row
 
 
@@ -214,8 +215,9 @@ def diagnose_cells(
             if not layers:
                 continue
             failing += 1
+            deviations.append(first_deviation(side, layers))
+            # 期望层只在本地参与聚合计数：它一旦进了留痕行就随接口出网（盲测标签泄漏）。
             declared = declared_layer(question, cell)
-            deviations.append(first_deviation(side, layers, declared))
             if declared:
                 agreements.append(layers[0] == declared)
 
@@ -273,11 +275,13 @@ async def run_oracle_probes(
     store: Any,
     identity: Any,
     seeds: Sequence[int],
+    live_baseline: Mapping[str, Any] | None = None,
 ) -> list[InterventionRecord]:
     """在隔离视图上逐条施加 Oracle 干预并重跑同批配对样本，记录恢复情况。
 
     探针只在离线链执行：它拿的是 :func:`~.oracle.build_cell_view` 装配出的**那一格轴视图**
-    再叠加一条干预，与四格同一装配面；线上 store 与题集不被触碰。
+    再叠加一条干预，与四格同一装配面（含同一份活跃基线绑定，否则恢复证据与矩阵各跑一棵树）；
+    线上 store 与题集不被触碰。
     """
     from .matrix import fault_steps  # 探针与四格共用同一故障口径
 
@@ -297,7 +301,7 @@ async def run_oracle_probes(
         cell = str(plan.get("cell") or "A")
         if cell not in CELLS:
             raise InvalidMatrix(f"Oracle 探针 {plan_id} 的格取值非法: {cell}")
-        release, view = cell_setup(settings, case, cell, store)
+        release, view = cell_setup(settings, case, cell, store, live_baseline=live_baseline)
         payload = dict(plan.get("injected") or {})
         named_view = str(plan.get("ontology_view") or "")
         if named_view:
@@ -309,7 +313,7 @@ async def run_oracle_probes(
             if axis.get("ontology") == named_view:
                 raise InvalidMatrix(f"Oracle 探针 {plan_id} 的换轴无意义：{cell} 格本就用 {named_view}")
             axes[key] = {**axis, "ontology": named_view}
-            release, view = cell_setup(settings, {**case, "axes": axes}, cell, store)
+            release, view = cell_setup(settings, {**case, "axes": axes}, cell, store, live_baseline=live_baseline)
             payload = {"ontology_view": named_view, **payload}
         # 算子名只从登记契约取，不接受案例/请求侧自带——没有「顺手加个第七种注入」的通道。
         view = apply_intervention(view, {"id": plan_id, "operator": str(spec["operator"]), "injected": payload})

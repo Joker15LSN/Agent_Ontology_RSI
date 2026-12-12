@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from .contracts import CI_UNIT, EFFECT_KEYS, InvalidMatrix
+from .contracts import CI_UNIT, EFFECT_KEYS, IDENTITY_TOLERANCE, InvalidMatrix
 
 JOINT_CONTRACT_VERSION = "joint-evidence-v1"
 # 联合证据里报告行的归属：与 matrix.cell_report 的 candidate_id 命名一致。
@@ -69,6 +69,11 @@ def stable_baseline(releases: Sequence[Mapping[str, Any]]) -> dict[str, Any] | N
         "release_id": str(stable.get("id") or ""),
         "harness_version": str(anchors.get("harness_version") or stable.get("harness_version") or ""),
         "release_bundle_id": str(anchors.get("release_bundle_id") or stable.get("id") or ""),
+        # 基线轴要绑的是**整棵资产树**，不只是一个版本号：缺这两项就装不出稳定发布的策略文档，
+        # 反事实四格便无从对齐"线上正在服务的那一份"。取数在此，报错也在 matrix 的绑定处。
+        "assets_dir": str(stable.get("assets_dir") or ""),
+        "assets_version": str(stable.get("assets_version") or ""),
+        "tool_registry_version": str(anchors.get("tool_registry_version") or ""),
     }
 
 
@@ -136,7 +141,7 @@ def joint_verdict(evidence: Mapping[str, Any], problems: Sequence[str]) -> dict[
         reasons.append(
             f"交互项 {interaction:+.2f} pp 低于下限 {limit:+.2f} pp：本体与 Harness 的收益不可相加宣称，联合发布被阻断",
         )
-    elif abs(float(evidence.get("identity_residual") or 0.0)) > 1e-6:
+    elif abs(float(evidence.get("identity_residual") or 0.0)) > IDENTITY_TOLERANCE:
         status, allowed = "blocked", False
         reasons.append(f"分解恒等式残差 {evidence.get('identity_residual')} 非零，四格统计不自洽")
     else:

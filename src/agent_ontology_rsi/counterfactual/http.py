@@ -7,7 +7,8 @@
   ``counterfactual-runner`` 一次性服务里（离线凭据 + 队列领取），在线进程不持有任何评测写面。
 * **投影不泄漏**。响应体经 :func:`contracts.projection_for` 逐字段构造，题项级判分明细
   （``checks`` / ``authoritative`` / ``drift_values`` / 答复正文）在落账前就已被
-  :func:`ledger.public_row` 抹掉，盲测标签只以聚合值出现。
+  :func:`ledger.public_row` 抹掉，盲测标签只以聚合值出现；证据引用的 ``trace_id`` 再按
+  调用方的轨迹归属逐条裁剪（:func:`_crop_evidence_handles`），给不出句柄就留 null 而不是假句柄。
 * 缺结果不等于编造：未跑完/被阻断的运行返回空矩阵 + ``failures`` + 说明；
   交互项是否越界由服务端 ``gate`` 给出，页面不得从示意数据推断放行。
 """
@@ -15,12 +16,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from ..experience_center.grants import publishing_tenant
+from ..experience_center.contracts import ScopeForbidden
+from ..experience_center.grants import publishing_tenant, scope_for
 from ..identity import AUTHORITATIVE_OWNER, RELEASE_MANAGER, Identity, authenticate
 from .contracts import (
     CounterfactualFailure,
@@ -142,7 +144,39 @@ def run_detail(run_id: str, request: Request) -> JSONResponse:
             raise HTTPException(status_code=404, detail=f"运行 {run_id} 不存在")
         if not _readable(row, identity):
             raise RunForbidden("当前身份无权读取该评测运行")
-        return JSONResponse(content=detail_for(row))
+        return JSONResponse(content=_crop_evidence_handles(request, detail_for(row), identity))
+
+
+def _crop_evidence_handles(request: Request, detail: dict[str, Any], identity: Identity) -> dict[str, Any]:
+    """证据句柄只交给能回放它的身份：无权读到的 ``trace_id`` 置 null，记录本身不消失。
+
+    判定用的是轨迹自己的那套规则——写入时盖的来源列 + :meth:`grants.Grant.reads_trace`，
+    与 ``GET /api/traces/{trace_id}`` 同一口径。两处标准一旦不同，就会出现「报告给了句柄、
+    回放却 404」的假可追溯，而可追溯性正是 §4.4 要求验收能顺着 trace 复看的地方。
+    """
+    rows: list[dict[str, Any]] = []
+    for record in detail.get("interventions") or []:
+        rows.extend(item for item in record.get("evidence") or [] if isinstance(item, dict))
+    diagnosis = detail.get("diagnosis") or {}
+    rows.extend(item for item in diagnosis.get("first_deviations") or [] if isinstance(item, dict))
+    handles = sorted({str(item.get("trace_id")) for item in rows if item.get("trace_id")})
+    if not handles:
+        return detail
+    settings = request.app.state.settings
+    store = getattr(request.app.state, "store", None)
+    origins = store.trace_origins(handles) if store is not None else {}
+    try:
+        grant = scope_for(settings, identity)
+    except ScopeForbidden:
+        # 连评测作用域都没有的身份，本就拿不到任何实况轨迹：句柄整批判空，报告仍可读。
+        grant = None
+    for item in rows:
+        handle = str(item.get("trace_id") or "")
+        origin = origins.get(handle)
+        # 查无此行同样不给句柄：未入库/被契约隔离的轨迹，对谁都不该是可点开的引用。
+        if grant is None or not handle or origin is None or not grant.reads_trace(origin, settings):
+            item["trace_id"] = None
+    return detail
 
 
 def _readable(row: dict[str, Any], identity: Identity) -> bool:

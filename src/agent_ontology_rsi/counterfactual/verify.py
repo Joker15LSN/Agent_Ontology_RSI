@@ -29,6 +29,7 @@ from .contracts import (
     PRESET_KINDS,
     InvalidMatrix,
     LedgerUnavailable,
+    RunForbidden,
     projection_for,
 )
 from .engine import execute_run
@@ -57,7 +58,9 @@ CELL_LABELS = (
 # 判分素材的私有键：出现在同源接口投影里即泄漏（盲测标签/标准答案/判分明细）。
 # 题面 id 不在此列——``aligned.questions`` 与失败用例引用是公开面，题面答案才是盲测侧独有。
 PRIVATE_KEYS = {
+    "agrees",
     "checks",
+    "declared",
     "expected",
     "expected_layer",
     "fact_rows",
@@ -407,8 +410,19 @@ def _anchor_checks(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [_check("start-anchor-locked", all(row["locked"] for row in detail.values()), detail=detail, baseline=baseline)]
 
 
-def _isolation_checks(settings: Any, data: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """写侧凭据边界 + 干预留痕 + 投影收口。"""
+def _evidence_handles(row: Mapping[str, Any]) -> list[str]:
+    """一次运行里所有指向实况轨迹的引用（探针证据 + 首偏离留痕）。"""
+    records: list[Mapping[str, Any]] = []
+    for intervention in row.get("interventions") or []:
+        records.extend(item for item in intervention.get("evidence") or [] if isinstance(item, Mapping))
+    diagnosis = row.get("diagnosis")
+    if isinstance(diagnosis, Mapping):
+        records.extend(item for item in diagnosis.get("first_deviations") or [] if isinstance(item, Mapping))
+    return [str(item["trace_id"]) for item in records if item.get("trace_id")]
+
+
+def _isolation_checks(settings: Any, data: Mapping[str, Any], store: Any) -> list[dict[str, Any]]:
+    """写侧凭据边界 + 干预留痕 + 证据句柄可回放 + 投影收口。"""
     out: list[dict[str, Any]] = []
     readonly = make_counterfactual_ledger(settings, writer=False)
     refused: list[str] = []
@@ -456,6 +470,21 @@ def _isolation_checks(settings: Any, data: Mapping[str, Any]) -> list[dict[str, 
         )
     )
 
+    # 同一把键换签名身份复用：受理单属于按下它的人，403 且不回吐对方的 run_id。
+    theft: dict[str, Any]
+    try:
+        hijacked, _created = page.create_run("CF-onto-caliber", idempotency_key="verify-page-plane", subject="another-page")
+        theft = {"rejected": False, "receipt": str(hijacked.get("id"))}
+    except RunForbidden as error:
+        theft = {"rejected": True, "detail": str(error)}
+    out.append(
+        _check(
+            "idempotency-key-is-per-subject",
+            theft["rejected"] is True and not theft.get("receipt") and "cfr-" not in theft.get("detail", ""),
+            **theft,
+        )
+    )
+
     probes: dict[str, Any] = {}
     unregistered: list[str] = []
     sole_cause: list[str] = []
@@ -490,6 +519,72 @@ def _isolation_checks(settings: Any, data: Mapping[str, Any]) -> list[dict[str, 
             sole_cause=sole_cause,
             evidenceless=evidenceless,
         ),
+    )
+
+    # 证据引用要回放得动，"可追溯"才成立：离线链的封套一旦越出 TraceEnvelope 声明的字段，
+    # 轨迹整条落进隔离区，落账的 trace_id 就只是一个看起来能点的字符串（谁都查不到）。
+    handles = sorted({handle for row in data["rows"].values() for handle in _evidence_handles(row)})
+    origins = store.trace_origins(handles) if handles else {}
+    missing = [handle for handle in handles if handle not in origins]
+    quarantined = {str(entry.trace_id) for entry in store.quarantined(200) if entry.trace_id}
+    isolated = [handle for handle in handles if handle in quarantined]
+    unreadable = [handle for handle in handles if handle in origins and store.trace(handle) is None]
+    out.append(
+        _check(
+            "evidence-trace-resolvable",
+            bool(handles) and not missing and not isolated and not unreadable,
+            handles=len(handles),
+            missing=missing[:6],
+            quarantined=isolated[:6],
+            unreadable=unreadable[:6],
+        )
+    )
+
+    # 证据句柄落账后还要"内容说得过去"：记录的 ontology.browse 若只写裁剪后的尾巴，
+    # H0/H1 的召回差异就只是统计里的两个数字，没人能看出是被策略切掉的——所以这里直接读轨迹正文，
+    # 要求每条 browse 都带 returned_before_trim，且候选确实被切短过，且策略不同的两格读数不同。
+    sampled: dict[str, Any] = {"browse": 0, "untagged": [], "never_cut": True}
+    for row in data["rows"].values():
+        for handle in sorted(set(_evidence_handles(row)))[:120]:
+            document = store.trace(handle) or {}
+            for event in document.get("events") or []:
+                if event.get("name") != "ontology.browse":
+                    continue
+                policy = (event.get("payload") or {}).get("retrieval_policy") or {}
+                before = policy.get("returned_before_trim")
+                after = len((event.get("payload") or {}).get("returned_ids") or [])
+                sampled["browse"] += 1
+                if before is None or before < after:
+                    sampled["untagged"].append({"trace": handle[:8], "before": before, "after": after})
+                elif before > after:
+                    sampled["never_cut"] = False
+    cross_cell = {}
+    kinds = {str(case["id"]): str(case.get("preset_kind") or "") for case in data["seed"].cases}
+    for case_id, row in data["rows"].items():
+        cells = {str(cell.get("cell")): cell for cell in row.get("matrix") or []}
+        left, right = cells.get("B"), cells.get("D")
+        if not left or not right:
+            continue
+        policy_key = "ontology_retrieval"
+        if (left.get("components") or {}).get(policy_key) != (right.get("components") or {}).get(policy_key):
+            cross_cell[case_id] = {
+                "preset": kinds.get(case_id),
+                "retrieval": [(left.get("components") or {}).get(policy_key), (right.get("components") or {}).get(policy_key)],
+                "pass_rate": [left.get("pass_rate"), right.get("pass_rate")],
+            }
+    # 只要求检索预设案例被策略改动打痛：本体预设的 B/D 同为满分是事实，不是裁剪没生效。
+    drift_cells = {key: item for key, item in cross_cell.items() if item["preset"] == "retrieval"}
+    out.append(
+        _check(
+            "retrieval-trim-recorded",
+            bool(sampled["browse"]) and not sampled["untagged"] and not sampled["never_cut"]
+            and bool(drift_cells) and all(len({*item["pass_rate"]}) == 2 for item in drift_cells.values()),
+            browse=sampled["browse"],
+            untagged=sampled["untagged"][:6],
+            no_cut_observed=sampled["never_cut"],
+            drift_cells=drift_cells,
+            other_cells=cross_cell,
+        )
     )
 
     leaked: dict[str, Any] = {}
@@ -569,7 +664,7 @@ async def _verify(settings: Any) -> dict[str, Any]:
     checks.extend(_rejection_checks(case, data["evidence"], seeds))
     checks.extend(_joint_tamper_checks(data, store))
     checks.extend(_anchor_checks(data))
-    checks.extend(_isolation_checks(settings, data))
+    checks.extend(_isolation_checks(settings, data, store))
     checks.extend(_http_surface_checks())
     failed = [row["check"] for row in checks if not row["ok"]]
     return {

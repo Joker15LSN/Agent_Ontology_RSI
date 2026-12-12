@@ -20,12 +20,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 from ..kernel.assets import HarnessAssets, PolicyDocument
-from .contracts import CELLS, DEVIATION_KINDS, ORACLE_BY_ID
+from .contracts import CELLS, DEVIATION_KINDS, InvalidMatrix, ORACLE_BY_ID
 
 # Oracle Retrieval 放宽的检索预算：Top-K 提高、分数下限放宽（与迭代 6 的 ACE 增量同思路）。
 RETRIEVAL_ORACLE_PATCH = {"top_k": 8, "score_floor": 0.30}
 # Oracle Context：把强制口径与约束标识置顶并提高钉住预算，演示「规则丢失」类上下文缺陷。
-CONTEXT_ORACLE_PATCH = {"max_pin_blocks": 6, "trigger_ratio": 0.95, "reserve_ratio": 0.20}
+# ``trigger_ratio`` 的上界不是风格问题：内核用这份文档构造 AgentScope 的 ``ContextConfig``，
+# 而它声明 ``gt=0, le=0.9``——越界的取值会在装配那一刻抛 ValidationError，探针必然跑不动。
+CONTEXT_ORACLE_PATCH = {"max_pin_blocks": 6, "trigger_ratio": 0.90, "reserve_ratio": 0.20}
 # Oracle Verification：注入标准口径核验规则（提高自纠偏预算并收紧证据字段集合）。
 VERIFICATION_ORACLE_PATCH = {"max_corrections": 3, "evidence_fields": ["amount_wan", "contract_count", "headcount", "signed_year"]}
 
@@ -273,6 +275,39 @@ _POLICY_OPERATORS: dict[str, tuple[str, Mapping[str, Any]]] = {
 _PLAN_HINT_COMPONENT = "planning"
 
 
+def intervention_patch(operator: str, injected: Mapping[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """算子 → (作用组件, 与登记默认值合并后的策略补丁)；数据面算子没有策略补丁。"""
+    entry = _POLICY_OPERATORS.get(str(operator or ""))
+    if entry is None:
+        return "", {}
+    component, defaults = entry
+    return component, {**defaults, **dict((injected or {}).get("policy") or {})}
+
+
+def policy_feasibility(component: str, body: Mapping[str, Any]) -> str | None:
+    """预检一份策略文档能否在它绑定的接缝上装配，非法即返回点名原因（None 即合法）。
+
+    唯一有上游定义域可依的是上下文压缩预算：内核拿这份文档构造 AgentScope 的
+    :class:`~agentscope.agent.ContextConfig`，越界的取值不会退回默认值，而是在装配那一刻
+    抛 ValidationError——种子若登记了它，每条探针都会以运行期异常收口，看起来像"注入无效"。
+    因此取值域在这里就按构造器本身校验一次，而不是另抄一份数字边界。
+    """
+    if component != "context_engineering":
+        return None
+    from agentscope.agent import ContextConfig
+    from pydantic import ValidationError
+
+    try:
+        ContextConfig(
+            trigger_ratio=float(body.get("trigger_ratio") or 0.8),
+            reserve_ratio=float(body.get("reserve_ratio") or 0.1),
+        )
+    except (TypeError, ValueError, ValidationError) as error:
+        return f"context_engineering 的压缩预算无法构造内核 ContextConfig：{str(error).splitlines()[0]}"
+    return None
+
+
+
 # --------------------------------------------------------------------------- #
 # 干预装配：唯一被离线引擎调用的界面
 # --------------------------------------------------------------------------- #
@@ -390,13 +425,19 @@ def apply_intervention(view: RunView, intervention: Mapping[str, Any]) -> RunVie
         )
         return _reattach(view, overlaid, payload, operator)
 
-    component, defaults = _POLICY_OPERATORS.get(operator, ("", {}))
+    component, patch = intervention_patch(operator, payload)
     if not component:
         # Oracle Plan：计划初始化/HintBlock 注入走规划组件的提示与任务模板。
-        component, defaults = _PLAN_HINT_COMPONENT, {"hint": payload.get("hint", ""), "oracle_tasks": payload.get("tasks") or []}
+        component = _PLAN_HINT_COMPONENT
+        patch = {"hint": payload.get("hint", ""), "oracle_tasks": payload.get("tasks") or []}
     if view.assets is None:
         raise ValueError("Oracle 策略干预需要已装配的资产树")
-    patch = {**defaults, **(payload.get("policy") or {})}
+    # 接缝上的装配先预检一次：越界的策略取值在这里就点名拒绝，而不是留到内核装配抛异常，
+    # 让一条本来有效的探针看起来像"注入没有生效"。
+    current = document_of(view.assets, component)
+    reason = policy_feasibility(component, {**(current.body if current else {}), **patch})
+    if reason:
+        raise InvalidMatrix(f"Oracle 干预 {intervention.get('id')} 被拒绝：{reason}")
     return RunView(
         store=view.store,
         assets=policy_variant(view.assets, component, patch),
@@ -452,5 +493,7 @@ __all__ = [
     "data_fault",
     "build_cell_view",
     "document_of",
+    "intervention_patch",
+    "policy_feasibility",
     "policy_variant",
 ]

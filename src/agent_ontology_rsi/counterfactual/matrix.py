@@ -32,6 +32,7 @@ from ..identity import Identity, authenticate, mint
 from ..runtime import Settings
 from ..evolution_center.replay import SnapshotBoundStore
 from .contracts import (
+    BASELINE_HARNESS,
     CELL_AXES,
     CELLS,
     DEVIATION_KINDS,
@@ -49,6 +50,9 @@ from .statistics import (
 )
 
 # 报告行的锚点列取自真运行封套（与迭代 6 的实况配对同一口径）。
+# 这里的键只能是 ``TraceEnvelope`` 已声明的封套字段：`dataset_version` 是报告列，它由
+# ``enterprise.evaluation_version`` 解出——把列名当锚点注入会让封套校验失败（extra="forbid"），
+# 离线轨迹便整条进隔离区，证据 trace_id 全部查不到。
 _ANCHOR_FIELDS = {
     "snapshot_version": "enterprise.data_snapshot",
     "dataset_version": "enterprise.evaluation_version",
@@ -139,13 +143,44 @@ async def run_once(
 # --------------------------------------------------------------------------- #
 
 
-def cell_release(case: Mapping[str, Any], cell: str) -> dict[str, Any]:
+def live_baseline_release(case: Mapping[str, Any], live: Mapping[str, Any]) -> dict[str, str]:
+    """活跃稳定发布 → 基线轴取值；必要登记缺失即点名报错，不静默退回种子。
+
+    种子把 H0 写成某个 ``R_iter5/H_iter5`` 只是素材快照。判定要对着线上正在服务的那份做，
+    所以发布包、harness 版本与**资产树目录/版本**都取自发布账本；账本若没登记可装载的树，
+    这里给的是明确失败而不是一次悄悄跑在旧树上的绿灯。
+    """
+    out = {
+        key: str(live.get(key) or "")
+        for key in ("release_bundle_id", "harness_version", "assets_dir", "assets_version")
+    }
+    # 工具注册表版本随发布包一起走；账本没记就连同种子声明一起用，不因此拒跑。
+    registry = str(live.get("tool_registry_version") or "")
+    if registry:
+        out["tool_registry_version"] = registry
+    missing = sorted(key for key, value in out.items() if not value and key != "tool_registry_version")
+    if missing:
+        raise InvalidMatrix(
+            f"案例 {case.get('id')} 的基线轴绑不上活跃稳定发布：账本缺 {'/'.join(missing)} 登记"
+            "（H0 取判定时刻仍在服务的发布与其资产树，缺树即失败，不退回种子里抄的版本号）"
+        )
+    return out
+
+
+def cell_release(
+    case: Mapping[str, Any],
+    cell: str,
+    *,
+    live_baseline: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """一格 Harness 轴的发布行：来自案例登记的版本锚点，不接受调用方传入。"""
     axes = dict(((case.get("axes") or {}).get(f"axis_{cell}") or {}))
     view = str(axes.get("harness") or "")
     declared = dict((case.get("harness_views") or {}).get(view) or {})
     if not declared:
         raise InvalidMatrix(f"案例 {case.get('id')} 未登记 Harness 轴视图 {view or '?'}")
+    if live_baseline and view == BASELINE_HARNESS:
+        declared = {**declared, **live_baseline_release(case, live_baseline)}
     snapshot = dict(case.get("snapshot") or {})
     bundle = str(declared.get("release_bundle_id") or "")
     anchors = {
@@ -156,7 +191,6 @@ def cell_release(case: Mapping[str, Any], cell: str) -> dict[str, Any]:
         "evaluation_version": snapshot.get("evaluation_version"),
         "model_version": snapshot.get("model_version"),
         "ontology_version": declared.get("ontology_version") or snapshot.get("ontology_version"),
-        "dataset_version": snapshot.get("dataset_version") or snapshot.get("evaluation_version"),
     }
     if not bundle or not anchors["data_snapshot"]:
         raise InvalidMatrix(f"案例 {case.get('id')} 的 {view} 发布视图缺发布包或只读快照")
@@ -373,13 +407,33 @@ def harness_for(settings: Settings, view_store: Any, ledger: Any) -> RunHarness:
     )
 
 
-def cell_setup(settings: Settings, case: Mapping[str, Any], cell: str, store: Any) -> tuple[dict[str, Any], RunView]:
+def cell_setup(
+    settings: Settings,
+    case: Mapping[str, Any],
+    cell: str,
+    store: Any,
+    *,
+    live_baseline: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], RunView]:
     """一格的装配两件套：发布行 + 隔离视图（冻结快照绑定 → 数据故障层 → 本体轴 → 预置题面）。"""
-    release = cell_release(case, cell)
+    release = cell_release(case, cell, live_baseline=live_baseline)
     snapshot = str(release["anchors"].get("data_snapshot") or "")
-    assets = load_release_assets(settings, release)
+    assets = _cell_assets(settings, case, release, live_baseline=live_baseline)
     view = build_cell_view(SnapshotBoundStore(store, snapshot), assets, case, cell, presets=preset_rows(case))
     return release, view
+
+
+def _cell_assets(settings: Settings, case: Mapping[str, Any], release: Mapping[str, Any], *, live_baseline: Mapping[str, Any] | None) -> Any:
+    """装载这一格的资产树；基线轴装在现役发布上，树没随镜像登记就说得出是哪棵树。"""
+    try:
+        return load_release_assets(settings, dict(release))
+    except (OSError, ValueError) as error:
+        if live_baseline and str(release.get("harness_axis") or "") == BASELINE_HARNESS:
+            raise InvalidMatrix(
+                f"活跃稳定发布 {release.get('id')} 登记的资产树 {release.get('assets_version')} "
+                f"（{release.get('assets_dir')}）装载失败，基线轴无匹配树可用: {error}"
+            ) from error
+        raise
 
 
 def apply_input_patch(steps: Sequence[dict[str, Any]], patch: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -409,11 +463,12 @@ async def run_cell(
     identity: Identity,
     view: RunView | None = None,
     release: Mapping[str, Any] | None = None,
+    live_baseline: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """一格 = 题集 × 种子 的实跑集合，产出题项判分、格报告与对齐要件。"""
     axes = dict(CELL_AXES[cell])
     if view is None or release is None:
-        release, view = cell_setup(settings, case, cell, store)
+        release, view = cell_setup(settings, case, cell, store, live_baseline=live_baseline)
     release = dict(release or {})
     snapshot = str(release["anchors"].get("data_snapshot") or "")
     harness = harness_for(settings, view.store, store)
@@ -638,17 +693,28 @@ async def run_matrix(
     store: Any,
     seeds: Sequence[int] | None = None,
     identity: Identity | None = None,
+    active_baseline: Mapping[str, Any] | None = None,
     on_cell: Callable[[str, Mapping[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """跑完四格并出统计：效应分解 + 配对区间 + McNemar + 恒等式残差。
 
     返回的是**未通过校验即抛错**的证据包；调用方（:mod:`.engine`）只负责落账与投影。
+    ``active_baseline`` 是判定时刻的活跃稳定发布（见 :func:`joint.stable_baseline`）：给了就把
+    基线轴 H0 绑到它与其资产树上，不给则退回案例登记的轴视图快照（无库自检走的正是这条）。
     """
     seed_values = [int(seed) for seed in (seeds or (case.get("statistics") or {}).get("seeds") or range(1, SEED_REPLICAS + 1))]
     caller = identity or run_identity(settings)
     cells: dict[str, Mapping[str, Any]] = {}
     for cell in CELLS:
-        cells[cell] = await run_cell(settings, case, cell, store=store, seeds=seed_values, identity=caller)
+        cells[cell] = await run_cell(
+            settings,
+            case,
+            cell,
+            store=store,
+            seeds=seed_values,
+            identity=caller,
+            live_baseline=active_baseline,
+        )
         if on_cell is not None:
             on_cell(cell, cells[cell])
 

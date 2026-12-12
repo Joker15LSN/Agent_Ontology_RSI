@@ -1242,7 +1242,12 @@ def _d07_selfcheck(settings: Settings) -> dict[str, Any]:
     四格真跑与红侧拒绝属于 ``counterfactual-verify``（要跑内核，分钟级）；这里只把
     "不需要执行就能证伪"的部分钉进 selfcheck，保证每次 selfcheck 都覆盖 D07 的接口边界。
     """
-    from .counterfactual.contracts import CounterfactualRunRequest, LedgerUnavailable, RunConflict
+    from .counterfactual.contracts import (
+        CounterfactualRunRequest,
+        LedgerUnavailable,
+        RunConflict,
+        RunForbidden,
+    )
     from .counterfactual.engine import detail_for
     from .counterfactual.ledger import (
         PUBLIC_CASE_FIELDS,
@@ -1284,18 +1289,31 @@ def _d07_selfcheck(settings: Settings) -> dict[str, Any]:
     out["request_surface"] = {"ok": accepted.case_id == "CF-onto-caliber" and not forged, "forged": forged}
 
     writer = make_counterfactual_ledger(settings, writer=True)
-    row, created = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="selfcheck")
+    row, _created = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="selfcheck")
     again, created_again = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="selfcheck")
+    other_case = next(
+        (str(case["id"]) for case in seed.cases if str(case["id"]) != "CF-onto-caliber"),
+        "CF-not-registered",
+    )
     try:
-        writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="other-case", )
-        cross = writer.by_idempotency("selfcheck-d07")
-        cross_case_ok = str((cross or {}).get("case_id")) == "CF-onto-caliber"
+        writer.create_run(other_case, idempotency_key="selfcheck-d07", subject="selfcheck")
+        cross_case_ok = False
     except RunConflict:
         cross_case_ok = True
+    # 换签名身份复用同一把键：403 且不回吐对方的受理单——复用只属于按下键的那个人。
+    try:
+        stolen = writer.create_run("CF-onto-caliber", idempotency_key="selfcheck-d07", subject="another-subject")
+        cross_subject_ok, stolen_id = False, str(stolen.get("id"))
+    except RunForbidden:
+        cross_subject_ok, stolen_id = True, ""
+    untouched = str((writer.by_idempotency("selfcheck-d07") or {}).get("id")) == str(row.get("id"))
     out["idempotency"] = {
-        "ok": bool(created) and not created_again and str(row.get("id")) == str(again.get("id")) and cross_case_ok,
+        "ok": not created_again and str(row.get("id")) == str(again.get("id")) and cross_case_ok and cross_subject_ok and untouched and not stolen_id,
         "run_id": row.get("id"),
         "reuse_same_row": str(row.get("id")) == str(again.get("id")),
+        "cross_case_rejected": cross_case_ok,
+        "cross_subject_rejected": cross_subject_ok,
+        "foreign_receipt_kept": untouched and not stolen_id,
     }
 
     readonly = make_counterfactual_ledger(settings, writer=False)

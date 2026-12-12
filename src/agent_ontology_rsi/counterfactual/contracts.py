@@ -59,6 +59,9 @@ CELL_AXES: dict[str, dict[str, str]] = {
     "C": {"ontology": "O0", "harness": "H1", "meaning": "仅升级框架的独立效应 S(O0,H1)"},
     "D": {"ontology": "O1", "harness": "H1", "meaning": "双层联合升级总效应 S(O1,H1)"},
 }
+# 基线轴的名字：绑定"当前活跃稳定发布"的正是这一轴，运行侧要按它决定要不要用现役发布行覆盖
+# 种子里登记的版本值（见 :func:`matrix.cell_release`）。
+BASELINE_HARNESS = "H0"
 # 三项收益分量 + 总增益，全部以百分点表述（§4.3 的 Δ_O / Δ_H / Δ_OH / Δ_total）。
 EFFECT_KEYS = ("ontology_pp", "harness_pp", "interaction_pp", "total_pp")
 
@@ -68,6 +71,10 @@ CI_METHOD = "paired_percentile_bootstrap"
 MCNEMAR_METHOD = "mcnemar_exact_binomial"
 BOOTSTRAP_RESAMPLES = 2000
 SEED_REPLICAS = 3
+# 效应分量与恒等式残差的登记精度：S(O,H) 是三种子均值，必然出现 1/3 这类循环小数，精度低于
+# 6 位时"三个分量各自舍入再相加"就会造出 1e-4 pp 的假残差（见 statistics.decompose）。
+EFFECT_DP = 6
+IDENTITY_TOLERANCE = 1e-6
 # §4.3 的冲突阈值：交互项 < −2 pp 阻断联合发布（与 D06 门控 max_negative_interaction 同口径）。
 CONFLICT_BLOCK_PP = -2.0
 # 单点归因准确率下限（验收口径：仅在 confirmed 样本上统计）。
@@ -298,6 +305,24 @@ class DiagnosisLayer(BaseModel):
     samples: list[str] = Field(default_factory=list)
 
 
+class FirstDeviation(BaseModel):
+    """首偏离留痕的公开形状：只到「哪一层、哪条轨迹、第几步」为止。
+
+    ``extra="ignore"`` 是有意的：历史账本行里带着 ``declared``/``agrees``（盲测期望层），
+    这一版把它们挡在结构之外——既不 500 掉旧数据，也不把它们投影出去。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    question_id: str
+    seed: int
+    cell: str
+    layer: str = ""
+    trace_id: str | None = None
+    event_index: int | None = None
+    layers: list[str] = Field(default_factory=list)
+
+
 class DiagnosisBlock(BaseModel):
     """§4.2 的多标签根因分布 + 首偏离留痕（可追溯到具体轨迹与步点）。"""
 
@@ -309,7 +334,7 @@ class DiagnosisBlock(BaseModel):
     samples: int = 0
     confirmed: int = 0
     attribution_accuracy: float | None = None
-    first_deviations: list[dict[str, JsonValue]] = Field(default_factory=list)
+    first_deviations: list[FirstDeviation] = Field(default_factory=list)
     start_version: dict[str, JsonValue] = Field(default_factory=dict)
     notes: list[str] = Field(default_factory=list)
 
@@ -454,6 +479,7 @@ def case_projection(row: dict[str, Any]) -> CaseSummary:
 
 __all__ = [
     "ATTRIBUTION_MIN_ACCURACY",
+    "BASELINE_HARNESS",
     "BOOTSTRAP_RESAMPLES",
     "CELLS",
     "CELL_AXES",
@@ -464,6 +490,8 @@ __all__ = [
     "DEVIATION_KINDS",
     "DIAGNOSIS_CONFIDENCES",
     "EFFECT_KEYS",
+    "EFFECT_DP",
+    "IDENTITY_TOLERANCE",
     "MCNEMAR_METHOD",
     "OFFLINE_ONLY_OPERATORS",
     "ORACLE_BY_ID",
@@ -484,6 +512,7 @@ __all__ = [
     "DiagnosisBlock",
     "DiagnosisLayer",
     "EffectInterval",
+    "FirstDeviation",
     "GateBlock",
     "InterventionRecord",
     "InvalidMatrix",

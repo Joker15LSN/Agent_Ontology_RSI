@@ -23,7 +23,9 @@ from .contracts import (
     BOOTSTRAP_RESAMPLES,
     CI_METHOD,
     CI_UNIT,
+    EFFECT_DP,
     EFFECT_KEYS,
+    IDENTITY_TOLERANCE,
     MCNEMAR_METHOD,
 )
 
@@ -86,23 +88,27 @@ def decompose(scores: Mapping[str, float]) -> dict[str, Any]:
 
     Δ_OH = S(O1,H1) − S(O1,H0) − S(O0,H1) + S(O0,H0)，且
     Δ_total = Δ_O + Δ_H + Δ_OH 必须成立；``residual_pp`` 是这条恒等式的实测残差。
+
+    残差按**未舍入**的四格读数核算，发布值取 :data:`EFFECT_DP` 位小数。拿三个各自舍入过的分量
+    去凑这条式子，1/3 这类固有循环小数（三种子均值必然出现）会留下 1e-4 pp 的显示尾差，于是一次
+    题集齐套、种子对齐的真跑会被当成"统计不自洽"拒掉——那是把显示精度当成了证据精度。
     """
     s_a = float(scores["A"])
     s_b = float(scores["B"])
     s_c = float(scores["C"])
     s_d = float(scores["D"])
-    ontology_pp = round(s_b - s_a, 4)
-    harness_pp = round(s_c - s_a, 4)
-    interaction_pp = round(s_d - s_b - s_c + s_a, 4)
-    total_pp = round(s_d - s_a, 4)
-    residual_pp = round(ontology_pp + harness_pp + interaction_pp - total_pp, 6)
+    ontology = s_b - s_a
+    harness = s_c - s_a
+    interaction = s_d - s_b - s_c + s_a
+    total = s_d - s_a
+    residual_pp = round(ontology + harness + interaction - total, 6) or 0.0
     return {
-        "ontology_pp": ontology_pp,
-        "harness_pp": harness_pp,
-        "interaction_pp": interaction_pp,
-        "total_pp": total_pp,
+        "ontology_pp": round(ontology, EFFECT_DP),
+        "harness_pp": round(harness, EFFECT_DP),
+        "interaction_pp": round(interaction, EFFECT_DP),
+        "total_pp": round(total, EFFECT_DP),
         "residual_pp": residual_pp,
-        "verified": abs(residual_pp) <= 1e-6,
+        "verified": abs(residual_pp) <= IDENTITY_TOLERANCE,
         "cell_scores": {"A": s_a, "B": s_b, "C": s_c, "D": s_d},
         "unit": CI_UNIT,
     }

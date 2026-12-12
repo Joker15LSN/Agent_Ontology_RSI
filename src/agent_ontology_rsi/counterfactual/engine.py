@@ -62,6 +62,7 @@ async def execute_run(
             store=store,
             seeds=seeds,
             identity=run_identity(settings),
+            active_baseline=active_baseline,
             on_cell=lambda cell, block: _on_cell(ledger, run_id, case, cell, block, progress=progress),
         )
     except (InvalidMatrix, RunConflict, LookupError, ValueError) as error:
@@ -92,6 +93,7 @@ async def execute_run(
         store=store,
         identity=run_identity(settings),
         seeds=seeds,
+        live_baseline=active_baseline,
     )
     if progress is not None:
         progress("probes")

@@ -256,7 +256,7 @@
           "injected": {
             "policy": {
               "max_pin_blocks": 6,
-              "trigger_ratio": 0.95
+              "trigger_ratio": 0.9
             }
           }
         },
