@@ -38,6 +38,10 @@ EVOLUTION_SEED_VERSION = "evo-v3"
 # 案例只在这里登记——在线入口受理的是已登记的 case_id，标准答案与 Oracle 指令无来源可写。
 COUNTERFACTUAL_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "counterfactual-v1.json"
 COUNTERFACTUAL_SEED_VERSION = "cf-v1"
+# 迭代 8：持久化调度的预算/事件/题库/角色契约/L4 模板/AGE 输入/跨域演示脚本共用这一份种子。
+# 常驻 HTTP 面与 Worker 读同一份，杜绝"页面一套数、执行另一套数"；模拟时钟也只认服务端配置。
+SCHEDULER_SEED_FILE = PROJECT_ROOT / "docker" / "seed" / "scheduler-v1.json"
+SCHEDULER_SEED_VERSION = "sched-v1"
 DEMO_VERSION = "demo-v1"
 
 # 迭代 2 的评测资产锚点。它们与 demo-v1 的工作台锚点并行：工作台仍读
@@ -113,6 +117,8 @@ class Settings:
     evolution_seed_file: Path = EVOLUTION_SEED_FILE
     # 迭代 7：双层归因与配对反事实评测的预置案例（判分口径与 Oracle 指令只活在这份种子与离线链里）。
     counterfactual_seed_file: Path = COUNTERFACTUAL_SEED_FILE
+    # 迭代 8：调度面唯一事实源（预算阈值、事件台账、四域题库口径、L4 模板、AGE 输入、跨域演示脚本）。
+    scheduler_seed_file: Path = SCHEDULER_SEED_FILE
     release_database_url: str = DEMO_RELEASE_DATABASE_URL
     # 迭代 5 的工作区：内核把压缩上下文与超大工具结果落到这里。它只是 offloader 的落点，
     # 工作区自带的文件/命令工具不会因此注册（工具集合只来自发布包的工具注册表）。
@@ -161,6 +167,7 @@ class Settings:
             harness_assets_v2_dir=Path(_env("HARNESS_ASSET_V2_DIR", str(HARNESS_ASSETS_V2_DIR))),
             evolution_seed_file=Path(_env("EVOLUTION_SEED_FILE", str(EVOLUTION_SEED_FILE))),
             counterfactual_seed_file=Path(_env("COUNTERFACTUAL_SEED_FILE", str(COUNTERFACTUAL_SEED_FILE))),
+            scheduler_seed_file=Path(_env("SCHEDULER_SEED_FILE", str(SCHEDULER_SEED_FILE))),
             release_database_url=_env("ONTOLOGY_RELEASE_DATABASE_URL", DEMO_RELEASE_DATABASE_URL),
             workspace_dir=Path(_env("ONTOLOGY_WORKSPACE_DIR", str(PROJECT_ROOT / "data" / "workspace"))),
             snapshot_id=_env("ONTOLOGY_SNAPSHOT_ID", EVAL_SNAPSHOT_ID),

@@ -1,13 +1,13 @@
 """版本中心单一契约模块：发布状态机、请求/响应结构与失败→状态码映射。
 
 浏览器侧看到的 ``allowed_actions`` 由服务端角色+状态算出（``grants.py``），前端不自行
-推断门控结果。POST 面只接受 ``DecisionRequest`` / ``RolloutRequest`` 两个收紧的结构——
-``extra="forbid"`` 让"偷偷带上身份/租户字段"在 422 处就失败，而不是被忽略。
+推断门控结果。POST 面只接受 ``DecisionRequest`` / ``RolloutRequest`` / ``RollbackRequest``
+三个收紧的结构——``extra="forbid"`` 让"偷偷带上身份/租户字段"在 422 处就失败，而不是被忽略。
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt
 
@@ -78,6 +78,41 @@ class RolloutRequest(BaseModel):
     weight_percent: StrictInt = Field(ge=0, le=100)
     expected_revision: StrictInt
     reason: str = Field(min_length=1)
+
+
+# 迭代 8 §6.1：授权一键回滚。回滚把**已退役/已回退**的旧稳定包重新置为服务态，这是
+# RELEASE_TRANSITIONS 之外的受控特权转移（只有发布经理/口径权威在 grants 里被允许），
+# 因此单列一组起点状态，不复用普通放量/决策的出边。
+ROLLBACK_SOURCES = ("canary", "stable")
+ROLLBACK_DESTINATION_STATES = ("stable", "retired", "rolled_back")
+
+
+class RollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_release_id: str = Field(min_length=1)
+    expected_revision: StrictInt
+    reason: str = Field(min_length=1)
+
+
+def rollback_destination(rows: Sequence[Mapping[str, Any]], target: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """回滚目标只在服务端挑选：优先该发布登记的基线，其次最近一个可恢复的旧稳定/退役包。
+
+    请求体只能给出 ``target_release_id`` 表达意图，服务端仍然以账本里的状态与登记基线为准——
+    不可恢复的行（rejected、或就是自己）一律返回 None，由写侧转成 409。
+    """
+    wanted = str(target.get("target_release_id") or "") or str(target.get("baseline_release_id") or "")
+    rows = [row for row in rows if str(row.get("id")) != str(target.get("id"))]
+    if wanted:
+        hit = next((row for row in rows if str(row.get("id")) == wanted), None)
+        if hit is None:
+            return None
+        return hit if str(hit.get("status") or "") in ROLLBACK_DESTINATION_STATES else None
+    for status in ("stable", "rolled_back", "retired"):
+        hit = next((row for row in rows if str(row.get("status") or "") == status), None)
+        if hit is not None:
+            return hit
+    return None
 
 
 class ReleaseSummary(BaseModel):
@@ -154,6 +189,8 @@ __all__ = [
     "RELEASE_STATES",
     "RELEASE_TERMINAL",
     "RELEASE_TRANSITIONS",
+    "ROLLBACK_DESTINATION_STATES",
+    "ROLLBACK_SOURCES",
     "ReleaseConflict",
     "ReleaseDetail",
     "ReleaseFailure",
@@ -161,10 +198,12 @@ __all__ = [
     "ReleaseInvalid",
     "ReleaseInvisible",
     "ReleaseSummary",
+    "RollbackRequest",
     "RolloutRequest",
     "decision_target",
     "detail_for",
     "may_release_transition",
+    "rollback_destination",
     "rollout_target",
     "summary_for",
 ]

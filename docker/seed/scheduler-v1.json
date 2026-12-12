@@ -1,0 +1,487 @@
+{
+  "scheduler_seed_version": "sched-v1",
+  "description": "迭代 8 调度面唯一权威合成种子：预算/熔断策略、Checkpoint 与有效轨迹计数、混合触发事件台账、四域日准确率序列、1000+ 题库元数据、七角色 I/O 契约、受控 L4 算子与 DAG 模板、Apache AGE 评估输入，以及经营＋员工跨域投入产出端到端演示脚本。全部为版本化合成 Demo 资产，严禁外部实况数据；模拟时钟只取服务端配置或离线 --at。",
+  "authority": {
+    "issued_by": "迭代 8 · 持久化调度与 Evolution Supervisor",
+    "data_origin": "synthetic-demo-only",
+    "external_live_data": false,
+    "clock_source": "server-configured: ONTOLOGY_DEMO_CLOCK / scheduler-tick --at",
+    "offline_writer_role": "demo_evolution",
+    "online_reader_role": "demo_release"
+  },
+  "budget": {
+    "monthly_token_limit": 200000000,
+    "warning_ratio": 0.8,
+    "pause_ratio": 1.0,
+    "max_rounds": 8,
+    "round_token_cost": 30000000,
+    "trajectory_threshold": 30,
+    "days_threshold": 7,
+    "accuracy_drop_pp_threshold": 5.0,
+    "note": "阈值是代码读取的锁定策略（scheduler/contracts.py），种子值仅用于结构自检与页面展示——请求体无法代填，也无法改写判定。"
+  },
+  "checkpoint": {
+    "last_checkpoint_at": "2026-11-05T02:00:00+00:00",
+    "valid_trajectories": {
+      "operations": 9,
+      "marketing": 6,
+      "workforce": 8,
+      "asset": 4
+    },
+    "total_valid_trajectories": 27,
+    "note": "27 条有效轨迹 < 30 且距上次 Checkpoint 未满 7 天（锚点 2026-11-05）——默认模拟时钟下常规批次不触发，构成红侧；把时钟推进到 2026-11-13 或补足轨迹即触发。"
+  },
+  "event_ledger": [
+    {
+      "id": "SCH-EVT-workforce-accuracy",
+      "event_type": "accuracy_drop",
+      "domain": "workforce",
+      "detected_at": "2026-11-10T01:30:00+00:00",
+      "measured_drop_pp": 6.4,
+      "sample_tasks": 150,
+      "detail": "员工360 人均产出口径日准确率 80.7% → 74.3%（-6.4 pp），触发高优事件队列。",
+      "synthetic": true
+    },
+    {
+      "id": "SCH-EVT-operations-accuracy",
+      "event_type": "accuracy_drop",
+      "domain": "operations",
+      "detected_at": "2026-11-10T01:30:00+00:00",
+      "measured_drop_pp": 1.2,
+      "sample_tasks": 240,
+      "detail": "经营360 准确率 87.6% → 86.4%（-1.2 pp），未过 5 pp 高优门限，保持常规队列。",
+      "synthetic": true
+    },
+    {
+      "id": "SCH-EVT-asset-ddl",
+      "event_type": "ddl_change",
+      "domain": "asset",
+      "detected_at": "2026-11-09T09:00:00+00:00",
+      "measured_drop_pp": 0.0,
+      "sample_tasks": 96,
+      "detail": "物360 资产台账 dim_asset_ledger 新增 valid_from/valid_to 双时态列（合成 DDL 变更）。",
+      "synthetic": true
+    },
+    {
+      "id": "SCH-EVT-marketing-caliber",
+      "event_type": "metric_release",
+      "domain": "marketing",
+      "detected_at": "2026-11-08T14:00:00+00:00",
+      "measured_drop_pp": 0.0,
+      "sample_tasks": 180,
+      "detail": "营销360 发布「渠道归因收入」核心指标口径 v3（合成口径发布）。",
+      "synthetic": true
+    }
+  ],
+  "domain_daily": [
+    {
+      "domain": "operations",
+      "label": "经营360",
+      "accuracy_percent": 86.4,
+      "previous_accuracy_percent": 87.6,
+      "drop_pp": 1.2,
+      "sample_tasks": 240
+    },
+    {
+      "domain": "marketing",
+      "label": "营销360",
+      "accuracy_percent": 81.0,
+      "previous_accuracy_percent": 81.6,
+      "drop_pp": 0.6,
+      "sample_tasks": 180
+    },
+    {
+      "domain": "workforce",
+      "label": "员工360",
+      "accuracy_percent": 74.3,
+      "previous_accuracy_percent": 80.7,
+      "drop_pp": 6.4,
+      "sample_tasks": 150
+    },
+    {
+      "domain": "asset",
+      "label": "物360",
+      "accuracy_percent": 88.9,
+      "previous_accuracy_percent": 89.2,
+      "drop_pp": 0.3,
+      "sample_tasks": 96
+    }
+  ],
+  "question_bank": {
+    "generator": "scheduler.eval_assets.build_question_bank",
+    "seed": 20261208,
+    "total": 1024,
+    "per_domain": {
+      "operations": 288,
+      "marketing": 256,
+      "workforce": 240,
+      "asset": 240
+    },
+    "hop_distribution": {
+      "1": 128,
+      "2": 246,
+      "3": 262,
+      "4": 198,
+      "5": 122,
+      "6": 68
+    },
+    "complex_multi_hop": 388,
+    "max_hops": 6,
+    "age_decision_threshold_hops": 4,
+    "isolation": {
+      "fixed_sets_total": 554,
+      "overlap_with_fixed_or_blind": 0,
+      "duplicate_prompts": 0,
+      "rerunnable_seeds": [
+        20261208,
+        20261209,
+        20261210
+      ]
+    },
+    "id_namespace": "q8-*"
+  },
+  "role_contracts": [
+    {
+      "role": "observer",
+      "implementation": "确定性聚类 + LLM 摘要",
+      "inputs": "脱敏 Episode 批数据（四域轨迹）",
+      "output": "IssueClusterList（频次、受影响域、代表性 trace_ids）",
+      "llm_allowed": true
+    },
+    {
+      "role": "diagnosis",
+      "implementation": "逐层诊断树 + Oracle 干预",
+      "inputs": "IssueCluster + 轨迹下钻 + Oracle 结果",
+      "output": "RootCauseAttribution（Ontology vs Harness 概率与证据链）",
+      "llm_allowed": true
+    },
+    {
+      "role": "ontology_evolver",
+      "implementation": "LLM + 只读探针工具",
+      "inputs": "归因报告 + 当前本体 + 权威文档/探针样本",
+      "output": "OntologyPatchDSL（含 evidence_refs 与预测契约）",
+      "llm_allowed": true
+    },
+    {
+      "role": "harness_evolver",
+      "implementation": "Reference Aligner + GEPA/ACE",
+      "inputs": "归因报告 + 参考轨迹 Diff + Pareto Pool",
+      "output": "HarnessDeltaPatch（含 FalsifiablePredictionContract）",
+      "llm_allowed": true
+    },
+    {
+      "role": "evaluation",
+      "implementation": "确定性回放编排器 + LLM Judge（仅滚动集）",
+      "inputs": "候选 (O_1,H_1) + 隔离评测集 + 快照 ID",
+      "output": "CounterfactualEvalReport（Δ_O/Δ_H/Δ_OH 与 95% Bootstrap CI）",
+      "llm_allowed": true
+    },
+    {
+      "role": "critic",
+      "implementation": "独立审查 LLM + 规则扫描器",
+      "inputs": "Patch Diff + 评测报告 + 异常案例",
+      "output": "AuditVerdict（过拟合、捷径学习、负向交互、权限风险）",
+      "llm_allowed": true
+    },
+    {
+      "role": "release_controller",
+      "implementation": "100% 确定性程序与状态机",
+      "inputs": "EvalReport + AuditVerdict + 审批状态",
+      "output": "ACCEPT_AUTO_PUBLISH / ACCEPT_PENDING_APPROVAL / REJECT / ROLLBACK",
+      "llm_allowed": false
+    }
+  ],
+  "l4_operators": [
+    {
+      "operator": "OntologyPreFetch",
+      "purpose": "按本体先行召回术语/关系，压缩后续跳数",
+      "permission_tier": "read",
+      "budget_ms": 800
+    },
+    {
+      "operator": "ParallelMetricQuery",
+      "purpose": "无依赖指标查询并行化",
+      "permission_tier": "read",
+      "budget_ms": 1500
+    },
+    {
+      "operator": "DynamicTeamSpawn",
+      "purpose": "跨域并行拉起 Analyst Agent 团队",
+      "permission_tier": "scoped",
+      "budget_ms": 2600
+    },
+    {
+      "operator": "CrossDomainCaliberVerify",
+      "purpose": "跨域时间粒度与组织范围口径对齐校验",
+      "permission_tier": "read",
+      "budget_ms": 1200
+    }
+  ],
+  "l4_templates": [
+    {
+      "id": "L4T-cross-domain-roi",
+      "title": "经营＋员工跨域投入产出（串行 → 并行 DAG）",
+      "domains": [
+        "operations",
+        "workforce"
+      ],
+      "nodes": [
+        {
+          "id": "n1",
+          "operator": "OntologyPreFetch",
+          "depends_on": []
+        },
+        {
+          "id": "n2",
+          "operator": "ParallelMetricQuery",
+          "depends_on": [
+            "n1"
+          ],
+          "branch": "operations"
+        },
+        {
+          "id": "n3",
+          "operator": "ParallelMetricQuery",
+          "depends_on": [
+            "n1"
+          ],
+          "branch": "workforce"
+        },
+        {
+          "id": "n4",
+          "operator": "DynamicTeamSpawn",
+          "depends_on": [
+            "n2",
+            "n3"
+          ],
+          "spawn": [
+            "OperationAnalystAgent",
+            "HRAnalystAgent"
+          ]
+        },
+        {
+          "id": "n5",
+          "operator": "CrossDomainCaliberVerify",
+          "depends_on": [
+            "n4"
+          ],
+          "checks": [
+            "time_grain_alignment",
+            "org_scope_alignment"
+          ]
+        }
+      ],
+      "serial_baseline_ms": 9400,
+      "dag_estimated_ms": 6100,
+      "estimated_saving_percent": 35.1,
+      "parallel_width": 2,
+      "waves": [
+        [
+          "n1"
+        ],
+        [
+          "n2",
+          "n3"
+        ],
+        [
+          "n4"
+        ],
+        [
+          "n5"
+        ]
+      ],
+      "note": "关键路径 6100ms ← 串行基线 9400ms（并行宽度 2）；收益由 scheduler/dag.py 按节点预算实测复算，非模板宣称"
+    },
+    {
+      "id": "L4T-asset-lineage",
+      "title": "物360 资产血缘多跳（受控 4 跳）",
+      "domains": [
+        "asset"
+      ],
+      "nodes": [
+        {
+          "id": "n1",
+          "operator": "OntologyPreFetch",
+          "depends_on": []
+        },
+        {
+          "id": "n2",
+          "operator": "ParallelMetricQuery",
+          "depends_on": [
+            "n1"
+          ],
+          "branch": "depreciation"
+        },
+        {
+          "id": "n3",
+          "operator": "ParallelMetricQuery",
+          "depends_on": [
+            "n1"
+          ],
+          "branch": "utilization"
+        },
+        {
+          "id": "n4",
+          "operator": "CrossDomainCaliberVerify",
+          "depends_on": [
+            "n2",
+            "n3"
+          ],
+          "checks": [
+            "asset_lineage_scope_alignment"
+          ]
+        }
+      ],
+      "serial_baseline_ms": 5200,
+      "dag_estimated_ms": 3500,
+      "estimated_saving_percent": 32.7,
+      "parallel_width": 2,
+      "waves": [
+        [
+          "n1"
+        ],
+        [
+          "n2",
+          "n3"
+        ],
+        [
+          "n4"
+        ]
+      ],
+      "note": "关键路径 3500ms ← 串行基线 5200ms（并行宽度 2）；收益由 scheduler/dag.py 按节点预算实测复算，非模板宣称"
+    }
+  ],
+  "age_evaluation": {
+    "graph": {
+      "term_nodes": 412,
+      "mapping_edges": 968,
+      "domains": 4,
+      "note": "四域本体图规模（合成 Demo 口径，来自迭代 3/4 双时态本体资产）",
+      "bridge_coverage": 0.994
+    },
+    "probe_roots": [
+      {
+        "root": "term:org:business_region",
+        "target": "term:org:hr_org_unit",
+        "required_hops": 4
+      },
+      {
+        "root": "term:finance:contract_amount",
+        "target": "term:headcount:fte",
+        "required_hops": 5
+      },
+      {
+        "root": "term:asset:device_ledger",
+        "target": "term:finance:depreciation",
+        "required_hops": 6
+      }
+    ],
+    "threshold_hops": 4,
+    "decision_rules": {
+      "enable_when": "max_required_hops >= threshold_hops 且 ≥阈值跳数负载占比 >= 25%，并且递归 CTE P95 超预算或桥接覆盖率 < 95%",
+      "keep_cte_when": "max_required_hops < threshold_hops 或 P95 延迟在预算内",
+      "stage": "按需在同 PG 实例启用 AGE 扩展（§6.2 P3），不预拉外网镜像",
+      "keep_when": "max_required_hops < threshold_hops，或复杂多跳负载占比不足，或 P95 延迟在预算内（后者落 defer_age：保留 CTE + 看板复评）"
+    },
+    "cte_budget_p95_ms": 1500
+  },
+  "release_binding": {
+    "baseline_release_id": "R_iter5",
+    "candidate_release_id": "R_iter6",
+    "note": "与 Version Center 同源：R_iter5 (O_iter5,H_iter5,M_demo) 为当前稳定基线，R_iter6 (O_iter5,H_iter6,M_demo) 为待放量候选——迭代 8 不新建第二套发布账本。"
+  },
+  "cross_domain_demo": {
+    "id": "SCH-DEMO-roi-region-productivity",
+    "question": "公司今年的经营业绩怎么样？结合各区域的人力投入，分析一下哪些区域的投入产出比较低。",
+    "domains": [
+      "operations",
+      "workforce"
+    ],
+    "baseline_bundle": "R_iter5",
+    "candidate_bundle": "R_iter6",
+    "trap": {
+      "time_grain": "经营业绩取 1–11 月累计值，人力投入取年末静态快照 → 区域人均产出严重失真",
+      "org_scope": "区域维度缺少与人力组织架构的映射边（ontology.browse empty_hit），Team 漏拉起 HRAnalystAgent"
+    },
+    "oracle_intervention": [
+      {
+        "injected": "ontology_only",
+        "accuracy_percent": 45.0,
+        "note": "补上区域-组织映射但未对齐口径、未拉起 HR Agent"
+      },
+      {
+        "injected": "ontology+verification",
+        "accuracy_percent": 90.0,
+        "note": "双层耦合根因确认"
+      }
+    ],
+    "attribution": {
+      "ontology_probability": 0.46,
+      "harness_probability": 0.54,
+      "verdict": "双层耦合根因"
+    },
+    "cells": [
+      {
+        "cell": "A",
+        "bundle": "R_iter5",
+        "pass_rate_percent": 60.0
+      },
+      {
+        "cell": "B",
+        "bundle": "R_iter5+O",
+        "pass_rate_percent": 72.0,
+        "delta_pp": 12.0
+      },
+      {
+        "cell": "C",
+        "bundle": "R_iter5+H",
+        "pass_rate_percent": 75.0,
+        "delta_pp": 15.0
+      },
+      {
+        "cell": "D",
+        "bundle": "R_iter6",
+        "pass_rate_percent": 90.0,
+        "delta_pp": 30.0,
+        "synergy_pp": 3.0
+      }
+    ],
+    "statistics": {
+      "ci_lower_pp": 21.4,
+      "ci_method": "paired_percentile_bootstrap",
+      "seeds": 3,
+      "blind_gain_pp": 6.5,
+      "p95_latency_change_percent": -18.0,
+      "security_pass_rate": 1.0
+    },
+    "gate_decision": "ACCEPT_PENDING_APPROVAL",
+    "approval": {
+      "required_domains": [
+        "operations",
+        "workforce"
+      ],
+      "dual_owner": "经营360 由口径权威 Owner 签批；员工360 由人力/权威负责人（治理签批人）签批——两域都签才放行"
+    },
+    "canary": {
+      "weight_percent": 10,
+      "observe_hours": 24,
+      "checks": [
+        "core_caliber",
+        "security_redline",
+        "latency_p95",
+        "blind_holdout"
+      ]
+    },
+    "rollback": {
+      "target_release_id": "R_iter5",
+      "sla_seconds": 300,
+      "in_flight_sessions": "启动时绑定的快照组合保持不变（Session Version Pinning）"
+    }
+  },
+  "worker": {
+    "profile": "scheduler",
+    "stale_seconds": 900,
+    "max_attempts_per_role": 2,
+    "note": "常驻 Worker 复用 api 镜像（离线身份 ONTOLOGY_EVOLUTION_DATABASE_URL），不引入需要外网镜像的 Prefect/Temporal 服务。"
+  }
+}
