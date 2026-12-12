@@ -459,7 +459,7 @@ export function SchedulerWorkbench() {
     }
   }
 
-  /** 排队与运行中的任务按固定间隔读回同一份详情；其余状态（含未识别取值）即停。 */
+  /** 双签只开启观察状态。等待 Worker 实际放量，随后按调度周期跟踪晋升。 */
   async function followJob(
     session: SchedulerSession,
     jobId: string,
@@ -469,7 +469,8 @@ export function SchedulerWorkbench() {
   ) {
     let latest = initial;
     while (isActiveJobPhase(latest.phase)) {
-      await wait(POLL_INTERVAL_MS, signal);
+      const previousWeight = latest.canary?.weight_percent;
+      await wait(latest.canary ? 5000 : POLL_INTERVAL_MS, signal);
       if (!current()) return;
       try {
         latest = await session.readJob(jobId, signal);
@@ -480,12 +481,19 @@ export function SchedulerWorkbench() {
       }
       if (!current()) return;
       setJob({ status: 'ready', data: latest, message: '' });
+      if (latest.phase === 'canary_observing' && latest.canary?.weight_percent !== previousWeight) {
+        void loadVersions(session);
+        void loadOverview(session);
+        void loadJobs(session);
+      }
     }
     if (!current()) return;
     setPollNote(
       latest.phase === 'unknown' ? `服务端状态取值 ${latest.status} 未识别，已停止自动刷新。` : '',
     );
     void loadJobs(session);
+    void loadOverview(session);
+    void loadVersions(session);
   }
 
   async function openJob(session: SchedulerSession, jobId: string) {
@@ -498,6 +506,7 @@ export function SchedulerWorkbench() {
       const first = await session.readJob(id, signal);
       if (!current()) return;
       setJob({ status: 'ready', data: first, message: '' });
+      if (first.phase === 'canary_observing') void loadVersions(session);
       await followJob(session, id, first, signal, current);
     } catch (cause) {
       if (!current()) return;

@@ -138,9 +138,9 @@ export function jobTone(status: string): StatusTone {
   return JOB_PHASE_TONES[jobPhaseOf(status)];
 }
 
-/** 只有排队与运行中的任务会自行推进：其余状态（含未识别取值）一律停止轮询。 */
+/** 排队、运行与灰度观察由 Worker 推进。等待人工签批时停止轮询，保留表单草稿。 */
 export function isActiveJobPhase(phase: JobPhase): boolean {
-  return phase === 'queued' || phase === 'running';
+  return phase === 'queued' || phase === 'running' || phase === 'canary_observing';
 }
 
 export type BudgetView = {
