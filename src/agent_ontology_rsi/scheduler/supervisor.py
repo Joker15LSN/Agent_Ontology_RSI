@@ -25,7 +25,6 @@ release_controller。每个节点**只吃结构化输入、只吐结构化输出
 from __future__ import annotations
 
 import hashlib
-import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
@@ -592,11 +591,12 @@ def run_round(
     *,
     worker: str,
     moment: datetime,
+    resume_paid_round: bool = False,
     release_ledger: Any | None = None,
 ) -> dict[str, Any]:
     """跑完一轮七角色 + 一次扣费。所有副作用幂等，重启后同键重放即复用已落库产物。"""
     job_id = str(job["id"])
-    round_no = int(job.get("round_count") or 0) + 1
+    round_no = int(job.get("round_count") or 0) + (0 if resume_paid_round else 1)
     budget = ledger.budget()
     tokens = int(budget.get("round_token_cost") or contracts.ROUND_TOKEN_COST)
     attempts = int(ledger.seed.worker.get("max_attempts_per_role") or 2)
@@ -716,6 +716,13 @@ def advance_job(
         )
         return report
     if status == "canary_observing":
+        gate = contracts.approval_gate(row, row["approvals"])
+        if (row.get("release_bundle_id") == ledger.seed.demo["candidate_bundle"]
+                and (not gate["required_domains"] or not gate["ready"])):
+            note = "跨域候选缺少经营与员工双签，拒绝放量"
+            ledger.transition(job_id, "failed", moment=moment, notes=[*row.get("notes", []), note])
+            report.update(advanced=True, status_after="failed", note=note)
+            return report
         return _advance_canary(settings, ledger, row, worker=worker, moment=moment, release_ledger=release_ledger, report=report)
 
     lease = str(row.get("lease_worker") or "")
@@ -726,7 +733,7 @@ def advance_job(
         if ledger.budget()["paused_regular"]:
             report.update({"advanced": False, "waiting": "paused_budget", "note": "月度预算仍在熔断线上方，常规批次不推进（高优事件不受影响）"})
             return report
-        row = ledger.transition(job_id, "running", moment=moment, notes=[*(row.get("notes") or []), "预算回落至熔断线以下，常规批次恢复推进"])
+        row = ledger.transition(job_id, "running", moment=moment, lease_worker=worker, heartbeat_at=now_iso(moment), notes=[*(row.get("notes") or []), "预算回落至熔断线以下，常规批次恢复推进"])
         report["resumed"] = True
     if str(row.get("status")) == "queued":
         row = ledger.transition(
@@ -737,15 +744,30 @@ def advance_job(
             heartbeat_at=now_iso(moment),
             snapshot_version=str(row.get("snapshot_version") or "") or f"S8-{_digest(job_id, 'snap')}",
         )
-    budget = ledger.budget()
-    if budget["paused_regular"] and str(row.get("priority")) != "high":
-        ledger.transition(job_id, "paused_budget", moment=moment, notes=[*(row.get("notes") or []), f"月度预算已用 {budget['ratio'] * 100:.1f}%（≥100%）→ 常规批次熔断暂停"])
-        report.update({"advanced": True, "status_after": "paused_budget", "note": "扣费前判定：撞线轮次不被扣掉，仅紧急安全 / Schema 兼容性工作继续"})
-        return report
+    if not row.get("snapshot_version"):
+        row = ledger.save(job_id, moment=moment, snapshot_version=f"S8-{_digest(job_id, 'snap')}")
 
+    # charge_round advances round_count *before* executing the roles. A freshly
+    # loaded job may therefore still owe work on its last paid round, even at 8/8.
+    paid = int(row.get("round_count") or 0)
+    decision = next((
+        step.get("output") or {} for step in row.get("steps", [])
+        if step.get("role") == "release_controller" and step.get("status") == "done"
+        and str(step.get("idempotency_key", "")).startswith(f"{job_id}:r{paid}:")
+    ), {})
+    resume = paid > 0 and decision.get("verdict") not in (REJECT, "PAUSE")
     max_rounds = int(row.get("max_rounds") or contracts.MAX_ROUNDS)
-    while not contracts.rounds_exhausted(int(row.get("round_count") or 0), max_rounds):
-        result = run_round(settings, ledger, row, worker=worker, moment=moment, release_ledger=release_ledger)
+    while resume or not contracts.rounds_exhausted(int(row.get("round_count") or 0), max_rounds):
+        budget = ledger.budget()
+        if not resume and budget["paused_regular"] and str(row.get("priority")) != "high":
+            ledger.transition(job_id, "paused_budget", moment=moment, notes=[*(row.get("notes") or []), f"月度预算已用 {budget['ratio'] * 100:.1f}%（≥100%）→ 常规批次熔断暂停"])
+            report.update({"advanced": True, "status_after": "paused_budget", "note": "扣费前判定：暂停新增常规轮次"})
+            return report
+        result = run_round(
+            settings, ledger, row, worker=worker, moment=moment,
+            release_ledger=release_ledger, resume_paid_round=resume,
+        )
+        resume = False
         report["rounds"].append(round_summary(result))
         if result["role_failures"]:
             row = ledger.transition(
@@ -765,6 +787,13 @@ def advance_job(
         if verdict == "PAUSE":
             ledger.transition(job_id, "paused_budget", moment=moment, notes=[*(row.get("notes") or []), (result["release"] or {}).get("reason", "预算熔断")])
             report.update({"advanced": True, "status_after": "paused_budget", "note": "发布推进冻结在熔断前"})
+            return report
+        # The single seeded bundle is reserved for the two-owner scenario.
+        # A passing event check cannot start that bundle's observation window.
+        if verdict == AUTO_PUBLISH and result["release"]["release_id"] == ledger.seed.demo["candidate_bundle"]:
+            note = "校验完成。跨域候选仅由经营与员工双签任务放量。"
+            ledger.transition(job_id, "completed", moment=moment, notes=[*(row.get("notes") or []), note])
+            report.update(advanced=True, status_after="completed", note=note)
             return report
         if verdict in (PENDING_APPROVAL, AUTO_PUBLISH):
             return _enter_canary(
@@ -1197,18 +1226,30 @@ def tick(
 ) -> dict[str, Any]:
     """一次调度 tick：回收失联任务 → 推进观察中的灰度 → 混合触发投递 → 领取队列任务。
 
-    顺序有意为之：先把被 kill 掉的任务放回队列，再领取新任务，于是"重启后重复执行"在结构上
-    不可能发生——回收后的任务是 ``queued``，领取走 ``FOR UPDATE SKIP LOCKED``。
+    持锁恢复上次中断的轮次，其他失联租约超时后回到队列。领取走 ``FOR UPDATE SKIP LOCKED``。
     """
     moment = moment or clock.current_moment(settings, ledger)[0]
-    stale_seconds = float(ledger.seed.worker.get("stale_seconds") or 900)
-    abandoned = ledger.abandon_stale(seconds=stale_seconds, moment=moment)
     release_ledger = release_ledger or release_bridge.make_release_ledger(settings, offline=True)
     reports: list[dict[str, Any]] = []
+    # Entry points hold the PG advisory lock. A previous tick with our lease
+    # cannot still be executing, even when the simulated clock is frozen.
+    for job in ledger.jobs(status=("running",), limit=max(1, int(batch))):
+        row = ledger.job_row(job["id"])
+        lease = row.get("lease_worker") if row else None
+        if lease == worker or lease in ("cli:scheduler-tick", "scheduler-worker"):
+            reports.append(advance_job(settings, ledger, job["id"], worker=lease, moment=moment, release_ledger=release_ledger))
+    stale_seconds = float(ledger.seed.worker.get("stale_seconds") or 900)
+    abandoned = ledger.abandon_stale(seconds=stale_seconds, moment=moment)
     for row in ledger.jobs(status=("canary_observing",), limit=max(1, int(batch))):
         reports.append(advance_job(settings, ledger, str(row["id"]), worker=worker, moment=moment, release_ledger=release_ledger))
     triggers = fire_triggers(settings, ledger, moment=moment, worker=worker)
     processed = 0
+    if not ledger.budget()["paused_regular"]:
+        for job in ledger.jobs(status=("paused_budget",), limit=max(1, int(batch))):
+            if ledger.budget()["paused_regular"]:
+                break
+            reports.append(advance_job(settings, ledger, job["id"], worker=worker, moment=moment, release_ledger=release_ledger))
+            processed += 1
     while processed < max(1, int(batch)):
         claim = ledger.claim_next(worker=worker, moment=moment)
         if claim is None:
@@ -1226,27 +1267,6 @@ def tick(
         "budget": {key: budget[key] for key in ("ratio", "warning_active", "paused_regular", "tokens_spent")},
         "queue": {"queued": len(ledger.jobs(status=("queued",), limit=200)), "running": len(ledger.jobs(status=("running",), limit=200))},
     }
-
-
-def worker_loop(
-    settings: Settings,
-    ledger: Any,
-    *,
-    worker: str = "scheduler-worker",
-    interval_seconds: float = 5.0,
-    max_ticks: int | None = None,
-    once: bool = False,
-) -> int:
-    """常驻 Worker 循环（Compose ``scheduler-worker`` 服务的入口）。返回执行过的 tick 数。"""
-    ticks = 0
-    while True:
-        result = tick(settings, ledger, worker=worker)
-        ticks += 1
-        summary = {key: result[key] for key in ("tick_at", "abandoned", "claimed")}
-        print(f"[scheduler-worker] tick {ticks}: {summary}", flush=True)
-        if once or (max_ticks is not None and ticks >= max_ticks):
-            return ticks
-        time.sleep(max(0.2, float(interval_seconds)))
 
 
 def bootstrap(
@@ -1379,5 +1399,4 @@ __all__ = [
     "run_round",
     "tick",
     "worker_actor",
-    "worker_loop",
 ]

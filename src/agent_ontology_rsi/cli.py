@@ -223,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         "--at",
         help="ISO-8601 instant to push the server-side simulated clock to (offline writer only; no HTTP path can do this).",
     )
+    scheduler_tick.add_argument("--clock-only", action="store_true", help="Persist --at and leave execution to Temporal.")
     scheduler_tick.add_argument("--batch", type=int, default=8, help="Maximum queued jobs claimed by this tick.")
     commands.add_parser(
         "scheduler-verify",
@@ -230,10 +231,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     scheduler_worker = commands.add_parser(
         "scheduler-worker",
-        help="Resident Evolution Supervisor loop running under the offline writer identity (charging, rollout, promotion).",
+        help="Run the Temporal Evolution Supervisor worker.",
     )
     scheduler_worker.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks.")
-    scheduler_worker.add_argument("--max-ticks", type=int, default=0, help="Stop after N ticks; 0 keeps the loop resident.")
+    scheduler_worker.add_argument("--max-ticks", type=int, default=0, help="Run N local diagnostic ticks; 0 starts the Temporal worker.")
     scheduler_worker.add_argument("--once", action="store_true", help="Run a single tick and exit.")
     commands.add_parser("selfcheck", help="Run the deterministic in-memory acceptance checks.")
     commands.add_parser(
@@ -476,7 +477,7 @@ def _scheduler_command(args: argparse.Namespace, settings: Settings) -> int:
     """迭代 8 调度命令面：执行权只在离线写身份，页面侧的 demo_release 对这些命令没有权限。
 
     ``-bootstrap``/``-tick``/``-worker`` 用 ``writer=True`` 取账本（缺
-    ``ONTOLOGY_EVOLUTION_DATABASE_URL`` 即显式拒绝），``-verify`` 只做复核，走在线只读身份。
+    ``ONTOLOGY_EVOLUTION_DATABASE_URL`` 即显式拒绝）。``-verify`` 有写凭据时同时核验 PG 幂等。
     模拟时钟只有 ``scheduler-tick --at`` 这一条离线推进入口：HTTP 请求体/查询串/请求头都带不进时刻。
     """
     from .release_center.contracts import ReleaseFailure
@@ -492,7 +493,11 @@ def _scheduler_command(args: argparse.Namespace, settings: Settings) -> int:
 
     if args.command == "scheduler-verify":
         try:
-            report = scheduler_selfcheck.verify(settings)
+            if settings.evolution_database_url:
+                with make_scheduler_ledger(settings, writer=True).tick_lock():
+                    report = scheduler_selfcheck.verify(settings)
+            else:
+                report = scheduler_selfcheck.verify(settings)
         except (RuntimeError, OSError, ValueError, SchedulerFailure, ReleaseFailure) as error:
             return _echo({"error": str(getattr(error, "detail", error))}, exit_code=2)
         return _echo(report, exit_code=0 if report["ok"] else 2)
@@ -502,17 +507,23 @@ def _scheduler_command(args: argparse.Namespace, settings: Settings) -> int:
         release_ledger = release_bridge.make_release_ledger(settings, offline=True)
         if args.command == "scheduler-bootstrap":
             moment, source = clock_plane.current_moment(settings, ledger)
-            report = supervisor.bootstrap(settings, ledger, moment=moment, release_ledger=release_ledger)
+            with ledger.tick_lock():
+                report = supervisor.bootstrap(settings, ledger, moment=moment, release_ledger=release_ledger)
             return _echo({**report, "clock_source": source, "writer_identity": "demo_evolution"})
         if args.command == "scheduler-tick":
-            advanced = clock_plane.advance_clock(ledger, clock_plane.parse_clock(args.at)) if args.at else None
-            result = supervisor.tick(
-                settings,
-                ledger,
-                worker="cli:scheduler-tick",
-                batch=args.batch,
-                release_ledger=release_ledger,
-            )
+            with ledger.tick_lock():
+                if args.clock_only and (not args.at or settings.demo_clock):
+                    raise ValueError("--clock-only requires --at and an unset ONTOLOGY_DEMO_CLOCK")
+                advanced = clock_plane.advance_clock(ledger, clock_plane.parse_clock(args.at)) if args.at else None
+                if args.clock_only:
+                    return _echo({"clock": advanced, "executed": False})
+                result = supervisor.tick(
+                    settings,
+                    ledger,
+                    worker="cli:scheduler-tick",
+                    batch=args.batch,
+                    release_ledger=release_ledger,
+                )
             return _echo(
                 {
                     "clock": {"advanced_to": advanced, "source": clock_plane.current_moment(settings, ledger)[1]},
@@ -529,14 +540,19 @@ def _scheduler_command(args: argparse.Namespace, settings: Settings) -> int:
                     ],
                 }
             )
-        ticks = supervisor.worker_loop(
-            settings,
-            ledger,
-            worker="scheduler-worker",
-            interval_seconds=args.interval,
-            max_ticks=(args.max_ticks or None) if not args.once else 1,
-            once=args.once,
-        )
+        ticks = 1 if args.once else args.max_ticks
+        if ticks == 0:
+            from .scheduler.temporal_worker import serve
+
+            asyncio.run(serve(settings, ledger, interval=args.interval))
+            return 0
+        if ticks < 0:
+            raise ValueError("--max-ticks must be non-negative")
+        for index in range(ticks):
+            if index:
+                time.sleep(max(0.2, args.interval))
+            with ledger.tick_lock():
+                supervisor.tick(settings, ledger)
         state = ledger.budget()
         return _echo(
             {

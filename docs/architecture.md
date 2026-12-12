@@ -1,10 +1,16 @@
 # 架构与契约
 
+## 系统架构图
+
+![线上执行、持久状态与离线进化](architecture.svg)
+
+实线表示数据或任务流向，绿色虚线表示版本中心向新会话提供路由。灰度、晋升和回滚共用版本中心。已开始的会话保留起始版本。架构图展示本地合成数据 Demo，观测组件按需启用。详见[启动与复验命令](../README.md#持久化调度与四域演示迭代-8)。
+
 ## 初始化与运行形态
 
 浏览器只访问 Nginx 容器。静态 React 页面由 Nginx 托管，`/api/` 通过同源代理访问 Python API。FastAPI 通过 Compose 网络访问 PostgreSQL 17。数据库初始化启用 `vector`、`btree_gist` 和 `pg_trgm`，API 使用单独的 Demo 登录角色连接。初始化的 `GET /api/health` 检查 PostgreSQL 连通性，`GET /api/demo/trace` 从共享契约生成固定合成轨迹。页面可加载轨迹和展开事件载荷。
 
-迭代 1 在这条链路接上真实 AgentScope 运行时、确定性模型适配器、SSE、轨迹持久化和迁移／种子服务。迭代 2 增补一次性 `eval-bootstrap`（物化冻结快照、题库与入口目录）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立判分容器，不映射端口），并新增同源 `/api/evaluations/*`；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台照常启动。迭代 3 增加 MCP 容器，后续为 Evolution 和 Scheduler 增加独立 Worker，并按需要启用观测 profile。部署组件优先从 [迭代计划的镜像表](roadmap.md#技术与部署约定) 取本地镜像。
+迭代 1 在这条链路接上真实 AgentScope 运行时、确定性模型适配器、SSE、轨迹持久化和迁移／种子服务。迭代 2 增补一次性 `eval-bootstrap`（物化冻结快照、题库与入口目录）与常驻 `eval-worker`（唯一持有 evaluator 连接串的独立判分容器，不映射端口），并新增同源 `/api/evaluations/*`；`api` 不依赖 `eval-bootstrap`，评测资产缺失时工作台照常启动。迭代 3 增加 MCP 容器，迭代 8 增加 Temporal 与独立调度 Worker，并按需要启用观测 profile。部署组件优先从 [迭代计划的镜像表](roadmap.md#技术与部署约定) 取本地镜像。
 
 ## 运行接口：入参、事件次序与失败行为
 
@@ -155,7 +161,14 @@ Patch DSL 共 11 个操作（`patch.py::_HANDLERS`）：`ADD_CONCEPT`／`ADD_ALI
 
 调度面（`scheduler/`）沿用迭代 6/7 的深模块形状：状态机与阈值（`contracts.py`）、触发判定（`trigger.py`）、角色编排与发布阶梯（`supervisor.py`）、双账本适配器（`ledger.py`）、发布桥（`release.py`）、概览投影（`overview.py`）各自只有一个实现处，HTTP 面、常驻 Worker、CLI 核验与单测消费同一组纯函数——`GET /api/scheduler/overview` 与 `scheduler-verify` 调的是同一个 `overview.overview_projection`，因此"页面显示未达阈值"与"Worker 不领常规批次"不可能各说一套。事实源只有一份版本化合成种子 `docker/seed/scheduler-v1.json`（`sched-v1`：预算与熔断策略、Checkpoint 与有效轨迹计数、事件台账、四域日准确率、题库元数据、七角色 I/O 契约、L4 算子与 DAG 模板、AGE 评估输入、跨域演示脚本），`seed.audit_seed` 在装载时把种子与代码常量逐条对齐（阈值、状态机、角色名、算子白名单、题库规模），任一处漂移即拒绝起账本，而不是带着一套对不上的数字跑下去。全部数据为合成 Demo 资产，`authority.data_origin: synthetic-demo-only`，不读任何外部实况数据。
 
-容器形态按"能在离线/本地 Docker 环境稳定构建启动"收口：不引入 Prefect/Temporal 之类需要外网镜像的编排器，而是复用 api 镜像加一个 Compose profile `scheduler`（`scheduler-bootstrap` → 常驻 `scheduler-worker`（`scheduler-worker --interval 5`、`restart: unless-stopped`）→ `scheduler-verify`）。进化写凭据 `ONTOLOGY_EVOLUTION_DATABASE_URL` 只注入这三个服务，常驻 `api` 依旧没有这条连接：`make_scheduler_ledger(settings, writer=True)` 缺凭据就点名变量拒绝，于是轮次、扣费、租约、发布推进在进程层面就无法从 HTTP 侧发生。迁移 `0017_iteration8_scheduler.sql` 建 `scheduler` schema 与 `job`/`step`/`charge`/`approval`/`audit`/`setting` 六表，把同一条边界再在库层挡一次：`demo_evolution` 拿全量 DML，在线身份 `demo_release` 默认仅 SELECT，另加三处受控写——`job`/`approval`/`audit` 的 INSERT（受理行与签批行的字段全由服务端生成）与 `job`、`approval` 的**列级** UPDATE（只够到 `status/revision/updated_at/document` 与决策列，够不到 `round_count`/`tokens_spent`/`snapshot_version`/`release_bundle_id`/`lease_worker`）。`demo_app` 全程只读，`ALTER DEFAULT PRIVILEGES` 覆盖 0001 的默认授予，未来新表不会自动漏权限给页面身份。
+### 调度与业务状态
+
+- **调度时钟**由 [Temporal Schedule](https://docs.temporal.io/develop/python/workflows/schedules) 驱动。Compose 的 `temporal` 容器以 CLI 1.10.2 启动本地开发服务器，SQLite 文件位于 `temporal-data` 卷。仅调度专网可访问 `temporal:7233`。Worker 镜像单独安装 `temporalio==1.38.0`，按固定 ID `evolution-supervisor` 注册计划，重启保留暂停状态。每 5 秒触发一次，跳过重叠执行，补跑窗口为 15 秒。
+- **执行边界**由 [工作流](../src/agent_ontology_rsi/temporal_workflow.py) 与 [Worker](../src/agent_ontology_rsi/scheduler/temporal_worker.py) 分隔。工作流只编排 `supervisor_tick`，一次执行上限 2 分钟。Activity 单次限时 30 秒，最多尝试 3 次。业务时间来自服务端模拟时钟或墙钟。Activity 只返回时刻、领取数、回收任务 ID 和队列计数。Worker 成功完成 tick 后更新健康检查时间戳。
+- **恢复边界**由 PostgreSQL 事务级咨询锁串行化 Worker、离线命令与核验探针。连接断开时锁自动释放。已提交的轮次和步骤独立保留。即使模拟时间被冻结，下一次执行也能恢复中断的租约。扣费先于角色计算，恢复时复用已扣费的轮次与完成节点，避免跳过未完成的第 8 轮。
+- **发布边界**由版本中心维护。空卷设置 `DEMO_RELEASE_STAGE=before_canary` 时，迁移从迭代 6 的审批证据派生双签前种子，保留 `R_iter5` 100% 并让 `R_iter6` 从 0% 开始。默认 `canary` 保留迭代 6 的 90/10 场景。两种模式都不重置已有发布行。调度绑定生效后，常规批次和事件校验不能占用跨域候选，版本中心直接上调该包会返回 409。Worker 每次放量前复核两域签批。授权回滚仍可用。
+
+调度服务中，只有引导、核验与 Worker 持有进化写凭据。常驻 API 和 Temporal Server 均不持有该凭据。迁移 `0017_iteration8_scheduler.sql` 建 `scheduler` schema 与 `job`/`step`/`charge`/`approval`/`audit`/`setting` 六表，把同一条边界再在库层挡一次：`demo_evolution` 拿全量 DML，在线身份 `demo_release` 默认仅 SELECT，另加三处受控写——`job`/`approval`/`audit` 的 INSERT（受理行与签批行的字段全由服务端生成）与 `job`、`approval` 的**列级** UPDATE（只够到 `status/revision/updated_at/document` 与决策列，够不到 `round_count`/`tokens_spent`/`snapshot_version`/`release_bundle_id`/`lease_worker`）。`demo_app` 全程只读，`ALTER DEFAULT PRIVILEGES` 覆盖 0001 的默认授予，未来新表不会自动漏权限给页面身份。
 
 崩溃恢复靠三条幂等，而不是"记得自己跑到哪了"。① **节点级**：每节点每轮的键是 `{job}:r{round}:{role}:a{attempt}`，开跑前先读账本，已 `done` 就直接复用落库产物、跳过计算与副作用；失败换 `a{attempt+1}` 留痕重试，上限取种子 `worker.max_attempts_per_role`。② **扣费即轮次**：一轮一笔 charge（键 `{job}:charge:r{round}`），PostgreSQL 侧在同一事务里 `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` + 以读到的 `revision` 做 CAS 抬 `job.round_count/tokens_spent` 与 `scheduler.setting` 的 `budget.tokens_spent`；键已存在就原样返回既有行且**不碰任何计数器**——重放既不重复扣费也不重复计轮。③ **发布阶梯单源**：10% 灰度与 100% 晋升只经 `release.py` 落到 Version Center 的同一份发布账本，键 `{job}:release:canary`/`{job}:release:promote` 由发布账本自身的重放判定挡住第二次写入，调度面只记动作与证据，不另立第二套发布状态。跨进程标签的自愈由 `worker_plane_identity` 收口：任何离线面身份（`scheduler_worker` 角色或 `worker:`/`cli:` 前缀主体）都映射到同一个主体，于是"bootstrap 里写的键"在 worker 容器重启后仍能被它自己重放，而不会因为进程换了名字就撞出第二条扣费。租约超时（种子 `worker.stale_seconds`）由 `claim_next`/`abandon_stale` 回收，与迭代 7 的执行链同口径。签批之后的放量同样受这条幂等纪律约束，但**不靠无限重试兜底**：`_advance_canary` 的放量/晋升动作受阻时，把原因与 tick 计数记在任务行的 `canary.block`（单源，不另立第二份状态），同一原因连续 `contracts.CANARY_LANDING_BLOCK_LIMIT` 个 tick 仍落不进发布账本，就把作业 `canary_observing → failed` 收口并留一条可行动 note——灰度从未生效时对外仍是 `canary: null`，不会出现「每 5 秒补一条同样 note、把真实阻塞埋进噪音」的现场。
 
@@ -244,7 +257,7 @@ Patch DSL 共 11 个操作（`patch.py::_HANDLERS`）：`ADD_CONCEPT`／`ADD_ALI
 - `Settings` 只新增一个字段：`scheduler_seed_file`（环境变量 `SCHEDULER_SEED_FILE`，默认 `docker/seed/scheduler-v1.json`，Dockerfile 随镜像登记）。调度面**没有新增第三条连接串**：写侧复用既有 `ONTOLOGY_EVOLUTION_DATABASE_URL`（`demo_evolution`），在线面复用 `ONTOLOGY_RELEASE_DATABASE_URL`（`demo_release`），页面身份 `demo_app` 全程只读。
 - 跨包接口有三处形状变化，均向后兼容：`release_center.contracts` 新增 `RollbackRequest`（`extra="forbid"`）与 `ROLLBACK_SOURCES`/`ROLLBACK_DESTINATION_STATES`/`rollback_destination`，`release_center.grants` 新增 `may_rollback(row, roles)`，`release_center.ledger` 新增 `rollback()` 写入口（幂等键 + `expected_revision` CAS + 决策行留痕）。既有 `/api/releases*` 的读写面与状态推进规则不变，`ledger.rollout`/`decision` 的行为不变——回滚是新增的受控特权转移（把已退役/已回退的旧稳定包重新置为服务态），单列一组起点状态而不复用普通放量的出边。回滚的 HTTP 入口是 `/api/scheduler/versions/{release_id}/rollback`（共享契约路径）与 `/api/scheduler/rollback`（同体同判定的向后兼容别名），读的还是同一份发布账本，Version Center 页面与调度台因此不可能给出两个答案。
 - 调度台版本投影 `GET /api/scheduler/versions` 每行新增 `rollback_target_release_id`/`is_baseline`/`is_candidate`，并把 `can_rollback` 的定义改为"该行正在承接流量（`ROLLBACK_SOURCES` ∧ 权重 > 0）∧ 账本里存在可回退落点 ∧ 调用方角色被允许"。**它取代了早期"当前活跃发布不可回滚"的错误判定**：按旧定义，候选晋升到 100% 后唯一该点回滚的那一行恰恰被灰掉，而 `POST /rollback` 仍然成功——前端若照旧标记渲染，事故现场会失去入口。D06/D07 的 `/api/releases*` 行形状未受影响（该字段属调度侧投影）。
-- Compose 新增 profile `scheduler` 的三服务（`scheduler-bootstrap` → 常驻 `scheduler-worker` → `scheduler-verify`，复用 api 镜像与本地 PG17，不新增外网镜像依赖）；`api`／`mcp`／`web`／`migrate`／`worker`／`eval-worker` 等既有服务、端口与 profile 组织不变。D08 前端消费的即上述八个入口，不接触阈值、预算、发布权重与判分素材字段。
-- CLI 新增四个入口：`scheduler-bootstrap`（装载种子、题库结构与 AGE 结论到 `scheduler.setting`）、`scheduler-tick [--at ISO8601] [--batch N]`（回收失联作业 → 推进观察期灰度 → 触发判定 → 领取队列；`--at` 是模拟时钟的唯一在线外入口）、`scheduler-verify`（端到端红/绿复算，`api` 身份 138 项、库侧持久腿补齐后 155 项）、`scheduler-worker [--interval N] [--once] [--max-ticks N]`（常驻 Supervisor，离线写身份）。四者的写侧都必须跑在注入进化凭据的容器里；`selfcheck` 新增廉价只读段 `scheduler`（`seed`/`thresholds`/`clock_and_identity_boundary`/`accept_idempotency`/`seven_role_round`/`question_bank`/`version_single_source`/`http_surface`），无库无网即可复核 D08 边界并并入 `passed`。
+- `scheduler` profile 包含 Temporal、引导、常驻 Worker 和一次性核验。业务接口仍由同源 API 提供。启动步骤见 [README](../README.md#持久化调度与四域演示迭代-8)。
+- CLI 新增四个入口：`scheduler-bootstrap`（装载种子、题库结构与 AGE 结论到 `scheduler.setting`）、`scheduler-tick [--at ISO8601] [--clock-only] [--batch N]`（回收失联作业 → 推进观察期灰度 → 触发判定 → 领取队列；`--at` 是模拟时钟的唯一在线外入口）、`scheduler-verify`（端到端红/绿复算，`api` 身份 138 项、库侧持久腿补齐后 155 项）、`scheduler-worker [--interval N] [--once] [--max-ticks N]`（默认常驻 Temporal Worker，指定次数时本地诊断）。四者的写侧都必须跑在注入进化凭据的容器里；`selfcheck` 新增廉价只读段 `scheduler`（`seed`/`thresholds`/`clock_and_identity_boundary`/`accept_idempotency`/`seven_role_round`/`question_bank`/`version_single_source`/`http_surface`），无库无网即可复核 D08 边界并并入 `passed`。
 
 需求依据为《企业本体与 Agent Harness 双层协同自进化系统：架构设计、核心算法与工程落地指南》。[迭代计划](roadmap.md) 已按章节登记功能与验收口径，原稿是本机来源。[技术规格原稿](</Users/liusongnan/.gemini/antigravity/brain/7eb7ba36-a686-4cd7-a402-7a41a3d27dea/technical_implementation_spec.md)

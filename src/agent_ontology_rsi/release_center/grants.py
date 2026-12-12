@@ -57,7 +57,7 @@ def allowed_actions(
         actions.append("approve")
     if may_reject(row, roles):
         actions.append("reject")
-    if may_rollout(row, roles):
+    if may_rollout(row, roles) and not row.get("scheduler_managed"):
         actions.append("rollout")
     return actions
 

@@ -458,7 +458,7 @@ def _worker_checks(box: Sandbox) -> list[dict[str, Any]]:
     round_one = supervisor.run_round(box.settings, ledger, snapshot, worker="scheduler-worker-A", moment=box.moment, release_ledger=box.release)
     steps_before = len(_steps(ledger, job_id))
     charges_before = [dict(row) for row in ledger.charges(job_id)]
-    # 容器在同一轮中途被 kill：重启后 Worker 读到的仍是扣费前的同一快照，重放必须复用节点与扣费记录。
+    # 先验证旧快照重投。下方再从账本重新领取，验证扣费后的真实恢复路径。
     round_two = supervisor.run_round(box.settings, ledger, snapshot, worker="scheduler-worker-A", moment=box.moment, release_ledger=box.release)
     steps_after = len(_steps(ledger, job_id))
     charges_after = [dict(row) for row in ledger.charges(job_id)]
@@ -495,7 +495,17 @@ def _worker_checks(box: Sandbox) -> list[dict[str, Any]]:
         _check("restart-adds-no-steps-or-charges", steps_after == steps_before and len(charges_after) == len(charges_before), steps_before=steps_before, steps_after=steps_after, charges_before=len(charges_before), charges_after=len(charges_after)),
         _check("step-idempotency-keys-unique", len(keys) == len(set(keys)), keys=keys[:12]),
         _check("lease-and-reclaim", str((claimed or {}).get("id") or "") == job_id and job_id in [str(item) for item in reclaimed], claimed=(claimed or {}).get("id"), abandoned=reclaimed, status_after_claim=str((ledger.job(job_id) or {}).get("status"))),
-        _check("advance-after-restart-charges-each-round-once", len(final_charges) == int(final.get("round_count") or -1) and len(set(charge_keys)) == len(charge_keys) and int(final.get("tokens_spent") or 0) == sum(int(row.get("tokens") or 0) for row in final_charges) and all(bool(item["charged"]) for item in advanced["rounds"]), rounds_run=len(advanced["rounds"]), charges=len(final_charges), round_count=final.get("round_count"), tokens_spent=final.get("tokens_spent"), status_after=final.get("status")),
+        _check(
+            "advance-after-restart-charges-each-round-once",
+            len(final_charges) == len(charges_before) == int(final.get("round_count") or -1) == 1
+            and len(set(charge_keys)) == len(charge_keys)
+            and int(final.get("tokens_spent") or 0) == sum(int(row["tokens"]) for row in final_charges)
+            and len(advanced["rounds"]) == 1 and not advanced["rounds"][0]["charged"]
+            and set(advanced["rounds"][0]["replayed_roles"]) == set(contracts.SUPERVISOR_ROLES),
+            rounds_run=len(advanced["rounds"]), charges=len(final_charges),
+            round_count=final.get("round_count"), tokens_spent=final.get("tokens_spent"),
+            status_after=final.get("status"),
+        ),
         _check("verdict-in-contract-set", str(dict(round_one["release"] or {}).get("verdict") or "") in (supervisor.AUTO_PUBLISH, supervisor.PENDING_APPROVAL, supervisor.REJECT, supervisor.ROLLBACK, "PAUSE"), verdict=dict(round_one["release"] or {}).get("verdict"), reason=str(dict(round_one["release"] or {}).get("reason") or "")[:140]),
     ]
     checks.extend(
@@ -517,7 +527,10 @@ def _worker_checks(box: Sandbox) -> list[dict[str, Any]]:
 # 跨域投入产出端到端：双 Owner → 10% 灰度 → 模拟 24h → 100% → 实测回滚
 # ---------------------------------------------------------------------------
 def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
+    from .seed import before_canary
+
     ledger, release, moment = box.ledger, box.release, box.moment
+    release.release_rows = before_canary(release.rows(), box.seed.release_binding)
     demo = dict(box.seed.demo)
     rollback_plan = dict(demo.get("rollback") or {})
     checks: list[dict[str, Any]] = []
@@ -724,7 +737,7 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
         "canary_weight_planned": int(canary_state.get("planned_weight_percent") or -1) == contracts.CANARY_WEIGHT_PERCENT,
         "canary_null_before_start": lifted.get("canary") is None,
         "gate_ready": bool(dict(lifted.get("approval_gate") or {}).get("ready")),
-        "release_row_at_canary_weight": int(release_before.get("weight_percent") or -1) == contracts.CANARY_WEIGHT_PERCENT,
+        "release_row_still_at_zero": _is_zero(release_before.get("weight_percent")),
     }
     checks.append(
         _check(
@@ -736,7 +749,7 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
             contract_canary=lifted.get("canary"),
             gate={key: dict(lifted.get("approval_gate") or {}).get(key) for key in ("ready", "approved_domains", "dual_owner")},
             release_row_before={key: release_before.get(key) for key in ("status", "weight_percent", "revision")},
-            note="在线签批只抬任务状态；发布权重由离线 Worker 落地（种子已把候选放在 10% 灰度，Worker 同键确认后不再变动）",
+            note="在线签批只抬任务状态；发布权重由离线 Worker 落地（0% → 10%）",
         )
     )
 
@@ -749,6 +762,7 @@ def _roi_checks(box: Sandbox) -> list[dict[str, Any]]:
             early.get("canary_confirmed") is True
             and str(dict(observing.get("canary") or {}).get("status") or "") == "observing"
             and int(canary_row.get("weight_percent") or -1) == contracts.CANARY_WEIGHT_PERCENT
+            and int(canary_row["revision"]) == int(release_before["revision"]) + 1
             and early.get("waiting") == "canary_window",
             release_row={key: canary_row.get(key) for key in ("status", "weight_percent", "revision")},
             window=dict(early.get("canary_window") or {}),
@@ -1176,12 +1190,12 @@ def _postgres_checks(settings: Settings) -> list[dict[str, Any]]:
     except Exception as error:  # noqa: BLE001 - 未迁移/未启动时不误判为契约失败
         return [_check("pg-write-boundary-probe-skipped", True, reason=f"{type(error).__name__}: {str(error)[:160]}")]
     return [
-        _check("pg-online-identity-reads-scheduler", int(detail.get("jobs_readable") or -1) >= 0, jobs_readable=detail.get("jobs_readable")),
+        _check("pg-online-identity-reads-scheduler", int(detail.get("jobs_readable", -1)) >= 0, jobs_readable=detail.get("jobs_readable")),
         _check("pg-online-identity-cannot-charge", detail.get("round_count_writable") is False and detail.get("tokens_spent_writable") is False and detail.get("charge_insertable") is False, **detail),
     ]
 
 
-PROBE_TRIGGER_KEY = "d08-verify:persistent:probe"
+PROBE_TRIGGER_KEY = "d08-verify:persistent:ddl-probe"
 
 
 def _dsn_user(dsn: Any) -> str:
@@ -1247,15 +1261,12 @@ def _persistent_checks(settings: Settings) -> list[dict[str, Any]]:
     # ---- 探针任务：受理 → 七节点 → 扣费 → 租约回收，全部用固定幂等键，可重跑 ----
     # 账本返回的是 (任务行, 是否幂等重放)：核验自身可重跑，所以首跑标志在第二次核验时也是 True，
     # 真正要钉死的是"同键永远同一任务、库里同键只有一行、受理审计只有一条"。
-    # 常驻库里本月额度可能已被历史核验用满（核验自己也按轮扣费）：跨月结转是唯一的合法解除口径，
-    # 于是探针按服务端时钟走进下一个自然月再受理，而不是绕过熔断硬塞一条常规批次。
-    probe_moment = moment
-    if ledger.budget()["paused_regular"]:
-        probe_moment = (moment.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        clock.roll_budget_cycle(ledger, probe_moment)
-    first, _first_replayed = _accept(ledger, _trigger("regular_batch"), PROBE_TRIGGER_KEY, probe_moment)
+    # An emergency probe stays admissible during a budget pause. Never roll the
+    # live budget into next month just to make a diagnostic request succeed.
+    probe = _trigger("high_priority_event", event_type="ddl_change", domain="asset")
+    first, _first_replayed = _accept(ledger, probe, PROBE_TRIGGER_KEY, moment)
     probe_id = str(first["id"])
-    again, replayed_again = _accept(ledger, _trigger("regular_batch"), PROBE_TRIGGER_KEY, probe_moment + timedelta(seconds=1))
+    again, replayed_again = _accept(ledger, probe, PROBE_TRIGGER_KEY, moment + timedelta(seconds=1))
     with psycopg.connect(settings.evolution_database_url, connect_timeout=5, row_factory=dict_row, autocommit=True) as db:
         jobs_with_key = int(db.execute("SELECT count(*) AS n FROM scheduler.job WHERE idempotency_key = %(k)s", {"k": PROBE_TRIGGER_KEY}).fetchone()["n"])
         audits_with_job = int(db.execute("SELECT count(*) AS n FROM scheduler.audit WHERE job_id = %(j)s AND action = 'scheduler:accept'", {"j": probe_id}).fetchone()["n"])

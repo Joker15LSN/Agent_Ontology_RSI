@@ -1,9 +1,10 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm AS runtime
 
 WORKDIR /app
 RUN pip install --no-cache-dir uv==0.11.7
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --extra server --extra governance --no-install-project --no-managed-python
+COPY README.md ./
 COPY src ./src
 COPY docker ./docker
 RUN uv sync --locked --no-dev --extra server --extra governance --no-editable --no-managed-python
@@ -24,3 +25,8 @@ ENV MIGRATION_DIR=/app/docker/migrations \
 
 EXPOSE 8000
 CMD [".venv/bin/uvicorn", "agent_ontology_rsi.api:app", "--host", "0.0.0.0", "--port", "8000"]
+
+FROM runtime AS scheduler-worker
+RUN --mount=type=cache,target=/root/.cache/uv UV_LINK_MODE=copy uv sync --locked --no-dev --extra server --extra governance --extra scheduler --no-editable --no-managed-python
+
+FROM runtime AS api

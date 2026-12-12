@@ -67,6 +67,7 @@ services:
     command: [".venv/bin/ontology-rsi", "bootstrap"]
     environment:
       DATABASE_URL: *migrate-db-url
+      DEMO_RELEASE_STAGE: ${DEMO_RELEASE_STAGE:-canary}
       # 迭代 4：bootstrap 随链装载治理种子，候选门控的成对评估要经本体只读身份读候选版本。
       ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
       # 迭代 6 三轮补修：bootstrap 链里的经验发布走 demo_evolution 写身份（0009 起
@@ -250,13 +251,20 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
-  # 迭代 8 调度面（profile "scheduler"，`up -d` 不启动）：两个一次性服务 + 一个常驻 Worker，
-  # 全部复用 api 镜像与本地 PG17——持久化与幂等靠 0017 迁移的 scheduler schema
-  # （数据库唯一键 + FOR UPDATE SKIP LOCKED），不引入需要外网镜像的 Prefect/Temporal。
-  # demo_evolution 写凭据只进这两个服务：常驻 api 拿不到它，所以页面既不能重复扣费也不能自行放量。
-  #   bootstrap  把版本化种子（阈值/事件台账/题库结构证明/AGE 判定/版本绑定）落进调度账本
-  #   worker     常驻 Evolution Supervisor：7 角色节点执行、扣费、灰度阶梯与晋升的唯一身份
-  #   verify     端到端剧本复核：混合触发、预算熔断、崩溃重启幂等、四域 1000+、晋升与 5 分钟内实测回滚
+  # Temporal 只在调度专网提供 gRPC，独立卷保存 Schedule 和工作流历史。
+  temporal:
+    profiles: ["scheduler"]
+    build: ./docker/temporal
+    networks: [orchestration]
+    volumes:
+      - temporal-data:/data
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+    restart: unless-stopped
+
   scheduler-bootstrap:
     build: .
     image: *api-image
@@ -277,11 +285,19 @@ services:
     restart: "no"
 
   scheduler-worker:
-    build: .
-    image: *api-image
+    build:
+      context: .
+      target: scheduler-worker
+    networks: [default, orchestration]
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/supervisor-tick').st_mtime > 90)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     profiles: ["scheduler"]
     command: [".venv/bin/ontology-rsi", "scheduler-worker", "--interval", "5"]
     environment:
+      TEMPORAL_ADDRESS: temporal:7233
       DATABASE_URL: *api-db-url
       ONTOLOGY_APP_DATABASE_URL: *api-db-url
       ONTOLOGY_ONTOLOGY_DATABASE_URL: *ontology-db-url
@@ -292,6 +308,8 @@ services:
       # Worker 与在线面读同一份模拟时钟：操作者可以用同一个注入值把 24 小时观察窗压缩到演示里。
       ONTOLOGY_DEMO_CLOCK: ${ONTOLOGY_DEMO_CLOCK:-}
     depends_on:
+      temporal:
+        condition: service_healthy
       scheduler-bootstrap:
         condition: service_completed_successfully
     restart: unless-stopped
@@ -527,7 +545,12 @@ services:
       timeout: 6s
       retries: 30
 
+networks:
+  orchestration:
+    internal: true
+
 volumes:
+  temporal-data:
   database:
   experience:
   tempo-data:

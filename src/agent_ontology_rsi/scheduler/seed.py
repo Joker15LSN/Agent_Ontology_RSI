@@ -100,6 +100,21 @@ class SchedulerSeed:
         return None
 
 
+def before_canary(releases: list[dict[str, Any]], binding: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Derive the pre-rollout fixture from the approved D06 seed, never from live rows."""
+    rows = [dict(row) for row in releases]
+    by_id = {row["id"]: row for row in rows}
+    baseline = by_id[binding["baseline_release_id"]]
+    candidate = by_id[binding["candidate_release_id"]]
+    rollout = next(item for item in candidate["seeded_decisions"] if item["action"] == "rollout:10")
+    revisions = rollout["from_revisions"]
+    baseline.update(weight_percent=100)
+    candidate.update(status="approved", weight_percent=0, revision=revisions[candidate["id"]])
+    for key in ("seeded_decisions", "decisions", "audit"):
+        candidate[key] = [item for item in candidate[key] if not item["action"].endswith("rollout:10")]
+    return rows
+
+
 def load_scheduler_seed(settings: Settings) -> SchedulerSeed:
     document = load_versioned_document(settings.scheduler_seed_file, SEED_KEY, SCHEDULER_SEED_VERSION)
     return SchedulerSeed(document)
@@ -255,6 +270,8 @@ def audit_seed(seed: SchedulerSeed) -> list[str]:
     for key in ("baseline_release_id", "candidate_release_id"):
         if not str(binding.get(key) or "").strip():
             problems.append(f"release_binding.{key} 缺失")
+    if binding.get("candidate_release_id") != demo.get("candidate_bundle"):
+        problems.append("跨域候选必须与调度发布绑定一致")
     if binding.get("baseline_release_id") == binding.get("candidate_release_id"):
         problems.append("基线与候选发布包不能是同一个")
 

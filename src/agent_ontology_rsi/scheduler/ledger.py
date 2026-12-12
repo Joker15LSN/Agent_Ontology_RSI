@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Mapping, Sequence
@@ -215,6 +216,10 @@ class _LedgerBase:
         raise NotImplementedError
 
     # ---- 身份边界 ----
+    def tick_lock(self):
+        self._guard_offline("调度执行")
+        return nullcontext()
+
     def _guard_offline(self, action: str) -> None:
         if not self.writer:
             raise SchedulerForbidden(f"{action} 只在常驻 Worker / 离线身份（demo_evolution）中执行")
@@ -412,13 +417,13 @@ class _LedgerBase:
             }
         if request.kind == "high_priority_event":
             measured = self._measured_drop(request.domain)
-            drop = request.accuracy_drop_pp if request.accuracy_drop_pp is not None else measured
+            drop = measured if measured is not None else 0.0
             verdict = contracts.high_priority_due(event_type=request.event_type, accuracy_drop_pp=drop)
             notes: list[str] = []
             if request.event_type == "accuracy_drop" and measured is not None and request.accuracy_drop_pp is not None:
                 if abs(float(measured) - float(request.accuracy_drop_pp)) > 0.05:
                     notes.append(
-                        f"事件载荷声明下滑 {request.accuracy_drop_pp} pp，服务端权威序列实测 {measured} pp（已留痕，判定取声明值）"
+                        f"事件载荷声明下滑 {request.accuracy_drop_pp} pp，服务端权威序列实测 {measured} pp（已留痕，判定取实测值）"
                     )
             return {
                 "accepted": True,
@@ -970,6 +975,15 @@ class PostgresSchedulerLedger(_LedgerBase):
         from psycopg.rows import dict_row
 
         return psycopg.connect(self.dsn, connect_timeout=5, row_factory=dict_row)
+
+    @contextmanager
+    def tick_lock(self) -> Iterator[None]:
+        """Serialize CLI, verification probes and Temporal retries, including after timeouts."""
+        self._guard_offline("调度执行")
+        with self._connect() as connection:
+            connection.execute("SET LOCAL lock_timeout = '20s'")
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext('scheduler.tick'))")
+            yield
 
     def _job_row(self, row: Mapping[str, Any]) -> dict[str, Any]:
         document = dict(row.get("document") or {})

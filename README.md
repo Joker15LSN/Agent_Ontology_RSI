@@ -4,6 +4,8 @@
 
 迭代 1 在 Docker Compose 骨架上接入了真实 AgentScope 2.0.13 执行链路：项目自带的确定性脚本模型驱动 `Agent.reply_stream`，六个 Demo 工具通过 `RuntimeData` 接口读取经营本体与合同数据，八个语义事件写入按分区存储的 PostgreSQL 轨迹，SSE 把运行过程推给工作台。默认环境不依赖任何外部模型或模型密钥。
 
+[系统架构图](docs/architecture.svg) · [架构与契约](docs/architecture.md) · [迭代 8 启动与验收](#持久化调度与四域演示迭代-8)
+
 ## 本地运行
 
 ```bash
@@ -327,25 +329,35 @@ curl -s -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/js
 
 ## 持久化调度与四域演示（迭代 8）
 
-迭代 8 把进化面从"人点一次跑一次"变成**容器化常驻**：`scheduler` schema（迁移 `0017_iteration8_scheduler.sql`：`job`/`step`/`charge`/`approval`/`audit`/`setting` 六表，`idempotency_key` 唯一 + `revision` 乐观锁 + `FOR UPDATE SKIP LOCKED` 领取）承载调度账本，版本化种子 `docker/seed/scheduler-v1.json`（`sched-v1`）是预算、事件台账、题库口径、L4 算子与 AGE 输入的唯一事实源。七角色 Evolution Supervisor（observer → diagnosis → ontology_evolver → harness_evolver → evaluation → critic → release_controller）跑在 profile `scheduler` 的常驻 `scheduler-worker` 里，**只有它持有 `ONTOLOGY_EVOLUTION_DATABASE_URL`**——常驻 `api` 造不出那条连接，页面身份在库层也够不到 `round_count`/`tokens_spent`/`release_bundle_id`/租约列。容器被杀、Worker 重启后重放同一候选不会重复扣费、不会重复发布：节点键 `{job}:r{round}:{role}:a{attempt}` 命中已 `done` 的行就复用落库产物，扣费键 `{job}:charge:r{round}` 在 `ON CONFLICT DO NOTHING` 后原样返回既有行且不碰计数器，发布键 `{job}:release:canary` / `:promote` 由 Version Center 同一份发布账本的重放判定挡住第二次写入。
+[架构图](docs/architecture.svg) 中的 Temporal Server 每 5 秒启动一次 `EvolutionSupervisor` 工作流。常驻 Worker 从 `ontology-evolution` 队列领取 Activity，调用七角色状态机。Temporal 专用卷保存调度计划与执行历史，PostgreSQL 记录业务快照、任务、签批、扣费和发布。首次构建需要下载固定版本的 CLI 和 Python 依赖，缓存就绪后可在本地运行。这里使用带持久卷的单节点开发服务器，仅供合成数据 Demo。
+
+**首次演练请使用新项目名和空卷**。以下命令从双签前的 0% 开始。默认迭代 6 的种子已在 10% 灰度，重跑迁移会保留已有发布权重。指定常驻服务可避免把一次性核验任务当成常驻服务等待，同时会自动启动其依赖。
 
 ```bash
-P=ontology-d08-backend
-DEMO_PORT=22172 DEMO_MCP_PORT=22272 DEMO_LANGFUSE_PORT=22372 \
-  docker compose -p $P --profile scheduler up --build -d --wait
-docker compose -p $P run --rm -T --no-deps scheduler-bootstrap        # 装载 sched-v1 + 题库结构证明 + AGE 判定
-docker compose -p $P exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-verify   # 端到端复核（155 项，含库侧持久腿）
-docker compose -p $P exec -T api .venv/bin/ontology-rsi selfcheck     # scheduler 段与其余各段同时 ok
+export P=ontology-d08-backend DEMO_RELEASE_STAGE=before_canary
+export DEMO_PORT=22172 DEMO_MCP_PORT=22272 DEMO_LANGFUSE_PORT=22372
+docker compose -p "$P" --profile scheduler up --build -d --wait web mcp eval-worker scheduler-worker
+docker compose -p "$P" exec -T temporal temporal schedule describe --schedule-id evolution-supervisor
+docker compose -p "$P" exec -T temporal temporal workflow list --limit 5
+docker compose -p "$P" exec -T scheduler-worker .venv/bin/python -m unittest discover -s tests -v
+docker compose -p "$P" exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-verify
+docker compose -p "$P" exec -T api .venv/bin/ontology-rsi selfcheck
+docker compose -p "$P" exec -T api .venv/bin/ontology-rsi eval-credentials
 ```
 
-`up` 之后 `scheduler-worker` 每 5 秒一个 tick，`docker compose -p $P logs -f scheduler-worker` 能看到领取、七节点推进、扣费与灰度观察。`--no-deps` 是这台机器内存吃紧时的必要条件（`run` 不带它会顺带重建整条依赖链）。**核验必须跑在 worker 容器里**：`api` 容器故意没有进化凭据，在它里面跑 `scheduler-verify` 会如实跳过库侧持久腿并给出 `persistent-leg-skipped`（138 项），持久腿那 17 项只在 `scheduler-worker`/`scheduler-verify` 身份下成立。
+在工作台「调度与四域演示」用 `release_manager` 触发跨域 Demo，记录任务 ID。分别用 `authoritative_owner` 与 `governance_approver` 打开任务并签批经营、员工两域。单签时版本表应为 `R_iter5 100%`、`R_iter6 0%`。双签后等待 Worker 写入 10%，记录灰度开始时刻。常规与高优校验任务不能替该跨域包放量。到达观察窗口后，用发布经理回滚并核对版本表与回执耗时。
+
+`scheduler-verify` 会在独立 Demo 账本上登记固定探针并扣一次模拟费用，重跑复用探针。请使用有离线写权限的 Worker 运行。API 仅运行只读自检，Temporal 服务没有进化写凭据。
 
 混合触发、模拟时钟与熔断都在服务端：常规批次为"新增有效轨迹 ≥ 30 **或** 距上次 Checkpoint ≥ 7 天"，高优为 Schema DDL 变更、核心指标口径发布、单域准确率骤降**严格 > 5 pp**（种子里员工360 的 −6.4 pp 触发、经营360 的 −1.2 pp 不触发），熔断为最多 8 轮 + 月度 200M Token 达 80% 置 `warning_active`、达 100% 置 `paused_regular`——熔断只停常规批次，紧急安全与 Schema 兼容性校验照旧跑。时钟只认 `ONTOLOGY_DEMO_CLOCK` 或离线 `scheduler-tick --at`：
 
 ```bash
-docker compose -p $P run --rm -T --no-deps scheduler-bootstrap .venv/bin/ontology-rsi \
-  scheduler-tick --at 2026-11-13T02:00:00+00:00 --batch 8     # 把 7 天窗推过去：常规批次即刻可见地入队并被领取
-docker compose -p $P exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-tick --once   # 用当前账本时钟跑一轮
+# 将时间替换为灰度开始时刻加 24 小时。保持 ONTOLOGY_DEMO_CLOCK 未设置。
+# 只写模拟时钟，待下一个 Temporal 工作流执行晋升。
+docker compose -p "$P" exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-tick --clock-only --at 2026-12-13T12:00:00+00:00
+docker compose -p "$P" logs --tail 10 scheduler-worker
+# 调试时可单独运行一轮
+docker compose -p "$P" exec -T scheduler-worker .venv/bin/ontology-rsi scheduler-tick --batch 8
 ```
 
 `--at` 的结果写进 `scheduler.setting.clock`，为的是让 api 与 worker 两个容器**判同一时刻**——否则 24 小时灰度观察会在两个进程里得出两个结论。请求体、查询串与请求头都没有字段能自带时刻（越界即 `422`）。
@@ -418,7 +430,7 @@ DEMO_PORT=18372 DEMO_LANGFUSE_PORT=18472 DEMO_MCP_PORT=18382 \
 DEMO_PORT=18872 DEMO_MCP_PORT=18972 DEMO_LANGFUSE_PORT=19072 \
   docker compose -p ontology-d05-backend --profile observability up --build -d --wait
 DEMO_PORT=22172 DEMO_MCP_PORT=22272 DEMO_LANGFUSE_PORT=22372 \
-  docker compose -p ontology-d08-backend --profile scheduler up --build -d --wait
+  DEMO_RELEASE_STAGE=before_canary docker compose -p ontology-d08-backend --profile scheduler up --build -d --wait web mcp eval-worker scheduler-worker
 ```
 
 ## 仓库入口
@@ -444,7 +456,8 @@ DEMO_PORT=22172 DEMO_MCP_PORT=22272 DEMO_LANGFUSE_PORT=22372 \
 | [docker/seed/scheduler-v1.json](docker/seed/scheduler-v1.json) | `sched-v1` 调度面唯一事实源：预算与熔断阈值、Checkpoint 与有效轨迹计数、混合触发事件台账、四域日准确率、1024 题题库元数据、七角色 I/O 契约、四个 L4 白名单算子与 DAG 模板、AGE 评估输入、跨域 ROI 演示脚本与发布绑定（全为合成 Demo 资产） |
 | [docker/migrations/0017_iteration8_scheduler.sql](docker/migrations/0017_iteration8_scheduler.sql) | `scheduler` schema：`job`/`step`/`charge`/`approval`/`audit`/`setting` 六表（幂等键唯一约束 + `revision` 乐观锁 + 租约列），离线身份全量 DML、在线身份仅 SELECT 加受理/签批所需的 INSERT 与列级 UPDATE，轮次/扣费/发布绑定/租约对页面身份不可写 |
 | [src/agent_ontology_rsi/scheduler/](src/agent_ontology_rsi/scheduler/) | 迭代 8 调度面：`contracts`（状态机/阈值/HTTP 语义）、`ledger`（内存与 PostgreSQL 双适配器）、`supervisor`（七角色与发布阶梯）、`trigger`（混合触发与时钟熔断）、`eval_assets`（四域 1024 题）、`dag`（受控 L4 编排）、`age`（AGE 评估实测）、`release`（与 Version Center 同源的发布桥与实测回滚）、`overview`/`http`（概览投影与八入口）、`verify`/`seed`（端到端复核与种子自检） |
-| [tests/test_scheduler.py](tests/test_scheduler.py) | 迭代 8 单测（57 项，无库、秒级）：状态机与阈值、触发判定与 5 pp 边界、熔断前后扣费与跨月结转、七角色幂等重放、放量受阻的有界熔断、题库零重复/零泄漏/三 seed 复算、L4 四道闸门与关键路径、AGE 决策口径、版本单源与回滚语义、共享 HTTP 契约键形 |
-| [compose.yaml](compose.yaml) 的 `scheduler` profile | `scheduler-bootstrap` → 常驻 `scheduler-worker`（`--interval 5`、`restart: unless-stopped`）→ `scheduler-verify`，复用 api 镜像与本地 PG17；进化写凭据只注入这三个服务 |
+| [tests/test_scheduler.py](tests/test_scheduler.py) | 迭代 8 状态机单测：状态机与阈值、触发判定与 5 pp 边界、熔断前后扣费与跨月结转、七角色幂等重放、放量受阻的有界熔断、题库零重复/零泄漏/三 seed 复算、L4 四道闸门与关键路径、AGE 决策口径、版本单源与回滚语义、共享 HTTP 契约键形 |
+| [compose.yaml](compose.yaml) 的 `scheduler` profile | `temporal`、`scheduler-bootstrap`、`scheduler-worker` 和一次性 `scheduler-verify`，调度专网不发布主机端口 |
+| [Temporal 工作流](src/agent_ontology_rsi/temporal_workflow.py) · [Worker](src/agent_ontology_rsi/scheduler/temporal_worker.py) · [单测](tests/test_temporal_worker.py) | 调度注册、工作流沙箱、重叠策略、重试和暂停状态 |
 
 Python 契约与运行入口在 `src/agent_ontology_rsi/`，React 工作台位于 `web/`，数据库与观测配置位于 `docker/`。

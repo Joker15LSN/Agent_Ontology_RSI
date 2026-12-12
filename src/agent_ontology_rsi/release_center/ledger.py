@@ -174,6 +174,9 @@ class _LedgerBase:
             return replay, True
         authorize_rollout(row, roles)
         self._check_revision(row, request.expected_revision)
+        if (row.get("scheduler_managed") and actor.get("role") != "release_controller"
+                and request.weight_percent > int(row["weight_percent"])):
+            raise ReleaseConflict("跨域候选只能由调度 Worker 在双签及观察期检查后上调权重")
         to_status = rollout_target(str(row["status"]), request.weight_percent)
         if to_status is None:
             raise ReleaseConflict(f"状态 {row['status']} 不允许放量到 {request.weight_percent}%")
@@ -435,7 +438,13 @@ class PostgresReleaseLedger(_LedgerBase):
     def rows(self) -> list[dict[str, Any]]:
         columns = ", ".join(RELEASE_COLUMNS)
         with self._connect() as connection:
-            stored = [dict(row) for row in connection.execute(f"SELECT {columns} FROM versioncenter.release ORDER BY release_id").fetchall()]
+            stored = [dict(row) for row in connection.execute(
+                f"""SELECT {columns}, EXISTS (
+                        SELECT 1 FROM scheduler.setting
+                        WHERE key = 'release_binding' AND value->>'candidate_release_id' = release_id
+                    ) AS scheduler_managed
+                    FROM versioncenter.release ORDER BY release_id"""
+            ).fetchall()]
             decisions: dict[str, list[dict[str, Any]]] = {}
             for row in connection.execute(
                 "SELECT release_id, document FROM versioncenter.release_decision ORDER BY created_at, id"

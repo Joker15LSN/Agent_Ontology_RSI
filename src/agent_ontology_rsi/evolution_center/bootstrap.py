@@ -19,6 +19,7 @@ GitOps 定义与运行态的分工在这里钉死：
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Mapping
 
 from ..runtime import Settings
@@ -124,7 +125,20 @@ def bootstrap(settings: Settings) -> dict[str, Any]:
         counts["candidates"] = _upsert_candidates(connection, seed)
         counts["reports"] = _upsert_reports(connection, seed)
         counts["gate_runs"] = _upsert_gate_runs(connection, seed)
-        counts["releases"], counts["seeded_decisions"] = _materialize_releases(connection, seed)
+        stage = os.getenv("DEMO_RELEASE_STAGE", "canary")
+        if stage not in {"canary", "before_canary"}:
+            raise ValueError(f"Unknown DEMO_RELEASE_STAGE: {stage}")
+        releases = seed.releases
+        if stage == "before_canary":
+            from ..scheduler.seed import before_canary, load_scheduler_seed
+
+            binding = load_scheduler_seed(settings).release_binding
+            releases = before_canary(releases, binding)
+            connection.execute(
+                "INSERT INTO scheduler.setting (key, value, updated_at) VALUES ('release_binding', %s, now()) "
+                "ON CONFLICT (key) DO NOTHING", (_j(binding),),
+            )
+        counts["releases"], counts["seeded_decisions"] = _materialize_releases(connection, releases)
         counts["frozen_snapshots"] = _materialize_frozen(connection)
     return counts
 
@@ -374,7 +388,7 @@ def _upsert_gate_runs(connection: Any, seed: Any) -> int:
     return len(seed.gate_runs)
 
 
-def _materialize_releases(connection: Any, seed: Any) -> tuple[int, int]:
+def _materialize_releases(connection: Any, releases: list[dict[str, Any]]) -> tuple[int, int]:
     """定义列可刷新，运行三列（status/revision/weight_percent）以库为准；决策仅首插。"""
     definition = """
         INSERT INTO versioncenter.release (
@@ -400,7 +414,7 @@ def _materialize_releases(connection: Any, seed: Any) -> tuple[int, int]:
             compatibility = EXCLUDED.compatibility
     """
     inserted_decisions = 0
-    for row in seed.releases:
+    for row in releases:
         connection.execute(
             definition,
             {
@@ -452,7 +466,7 @@ def _materialize_releases(connection: Any, seed: Any) -> tuple[int, int]:
                 {"id": f"aud_seed_{entry['id']}", "release_id": str(row["id"]), "action": str(entry.get("action") or "seeded"), "document": _j(document)},
             )
             inserted_decisions += 1
-    return len(seed.releases), inserted_decisions
+    return len(releases), inserted_decisions
 
 
 # ---------------------------------------------------------------------------

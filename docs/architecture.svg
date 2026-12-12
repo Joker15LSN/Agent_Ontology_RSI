@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 930" width="1320" height="930" role="img" aria-labelledby="title desc">
+  <title id="title">Agent Ontology RSI 系统架构 · 迭代 8</title>
+  <desc id="desc">工作台经 API 受理任务与签批。线上会话只读绑定版本。离线 Temporal 每五秒调度 Worker，七角色产物存入 PostgreSQL。跨域任务须经经营和员工双签，再走百分之十灰度、二十四小时观察与全量发布，支持授权回滚。</desc>
+  <defs>
+    <style>
+      text{font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#152d43}
+      .heading{font-size:33px;font-weight:700}
+      .kicker{font-size:15px;font-weight:600;letter-spacing:1.6px;fill:#48627b}
+      .section{font-size:19px;font-weight:650}
+      .node{fill:#fff;stroke:#c5d3e0;stroke-width:1.4}
+      .name{font-size:20px;font-weight:650}
+      .body{font-size:16px;fill:#405870}
+      .label{font-size:15px;fill:#42617c}
+      .flow{fill:none;stroke:#526d87;stroke-width:2.2;marker-end:url(#arrow)}
+      .back{fill:none;stroke:#087768;stroke-width:2.4;stroke-dasharray:7 5;marker-end:url(#green)}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path fill="#526d87" d="M0 0L10 5L0 10Z"/></marker>
+    <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path fill="#087768" d="M0 0L10 5L0 10Z"/></marker>
+  </defs>
+  <rect width="1320" height="930" fill="#fff"/>
+  <text class="kicker" x="48" y="43">AGENT ONTOLOGY RSI　 /　 P3　 /　 迭代 08</text>
+  <text class="heading" x="46" y="88">线上执行与离线进化</text>
+  <text class="body" x="1268" y="83" text-anchor="end">Docker Compose　·　经营 / 营销 / 员工 / 物　·　1,024 道合成评测题</text>
+
+  <rect x="34" y="120" width="1252" height="196" rx="16" fill="#eef5fc"/>
+  <text class="section" x="60" y="156" style="fill:#215686">01　线上执行</text>
+  <text class="label" x="1256" y="155" text-anchor="end">每个会话只绑定一次 ReleaseBundle (O, H, M)</text>
+  <g transform="translate(60 180)">
+    <rect class="node" width="248" height="112" rx="10"/>
+    <text class="name" x="19" y="33">React 工作台</text>
+    <text class="body" x="19" y="64">Nginx 同源代理</text><text class="body" x="19" y="89">问答、轨迹、审批与版本</text>
+  </g>
+  <g transform="translate(358 180)">
+    <rect class="node" width="262" height="112" rx="10"/>
+    <text class="name" x="19" y="33">FastAPI</text>
+    <text class="body" x="19" y="64">身份、租户与业务域校验</text><text class="body" x="19" y="89">受理请求、SSE 事件流</text>
+  </g>
+  <g transform="translate(670 180)">
+    <rect class="node" width="266" height="112" rx="10"/>
+    <text class="name" x="19" y="33">AgentScope 内核</text>
+    <text class="body" x="19" y="64">装配 Harness 与领域技能</text><text class="body" x="19" y="89">工具权限、回复阻断核验</text>
+  </g>
+  <g transform="translate(986 180)">
+    <rect class="node" width="266" height="112" rx="10"/>
+    <text class="name" x="19" y="33">只读本体与业务数据</text>
+    <text class="body" x="19" y="64">双时态、RLS、pgvector</text><text class="body" x="19" y="89">另提供 FastMCP 只读接口</text>
+  </g>
+  <path class="flow" d="M308 236H355"/>
+  <path class="flow" d="M620 236H667"/>
+  <path class="flow" d="M936 236H983"/>
+
+  <rect x="34" y="359" width="1252" height="186" rx="16" fill="#f1f3f7"/>
+  <text class="section" x="60" y="395">02　持久状态</text>
+  <g transform="translate(60 415)">
+    <rect class="node" width="248" height="108" rx="10"/>
+    <text class="name" x="19" y="33">Temporal 专用卷</text>
+    <text class="body" x="19" y="63">SQLite · 本地 Demo</text><text class="body" x="19" y="87">计划、工作流历史与重试</text>
+  </g>
+  <g transform="translate(358 415)">
+    <rect class="node" width="262" height="108" rx="10"/>
+    <text class="name" x="19" y="33">调度账本</text>
+    <text class="body" x="19" y="63">任务、步骤、扣费、签批</text><text class="body" x="19" y="87">配置、模拟时钟与审计</text>
+  </g>
+  <g transform="translate(670 415)">
+    <rect class="node" width="266" height="108" rx="10"/>
+    <text class="name" x="19" y="33">轨迹与证据</text>
+    <text class="body" x="19" y="63">脱敏经验、冻结快照</text><text class="body" x="19" y="87">隔离评测、归因与门控报告</text>
+  </g>
+  <g transform="translate(986 415)">
+    <rect class="node" width="266" height="108" rx="10"/>
+    <text class="name" x="19" y="33">版本中心</text>
+    <text class="body" x="19" y="63">发布包、权重与修订号</text><text class="body" x="19" y="87">兼容性锁、决策与回滚审计</text>
+  </g>
+  <path class="flow" d="M489 292V412"/>
+  <path class="flow" d="M752 292V412"/>
+  <text class="label" x="505" y="341">入队与签批</text><text class="label" x="768" y="341">轨迹</text>
+  <path class="back" d="M1119 415V337H883V295"/>
+  <text class="label" x="998" y="330" text-anchor="middle" style="fill:#087768">新会话路由</text>
+  <path d="M358 400V388H1252V400" stroke="#879eb3" stroke-width="1.5" fill="none"/>
+  <rect x="793" y="372" width="148" height="30" fill="#f1f3f7"/>
+  <text class="label" x="867" y="393" text-anchor="middle">PostgreSQL 17</text>
+
+  <rect x="34" y="586" width="1252" height="305" rx="16" fill="#eaf6f3"/>
+  <text class="section" x="60" y="625" style="fill:#086658">03　离线进化</text>
+  <text class="label" x="1075" y="624" text-anchor="end">scheduler profile　·　进化写凭据仅供离线服务使用</text>
+  <g transform="translate(60 649)">
+    <rect class="node" width="248" height="139" rx="10"/>
+    <text class="name" x="19" y="34">Temporal Server</text>
+    <text class="body" x="19" y="66">每 5 秒触发工作流</text><text class="body" x="19" y="93">跳过重叠运行</text><text class="body" x="19" y="119">每个 Activity 最多尝试 3 次</text>
+  </g>
+  <g transform="translate(358 649)">
+    <rect class="node" width="262" height="139" rx="10"/>
+    <text class="name" x="19" y="34">scheduler-worker</text>
+    <text class="body" x="19" y="66">领取任务、恢复已付费轮次</text><text class="body" x="19" y="93">30 条轨迹或 7 天触发</text><text class="body" x="19" y="119">准确率下降 &gt; 5 pp 优先</text>
+  </g>
+  <g transform="translate(670 649)">
+    <rect class="node" width="266" height="139" rx="10"/>
+    <text class="name" x="19" y="34">Evolution Supervisor</text>
+    <text class="body" x="19" y="66">七角色协作、受控 L4 DAG</text><text class="body" x="19" y="93">本体与 Harness 候选</text><text class="body" x="19" y="119">四格评测、审查与发布判定</text>
+  </g>
+  <g transform="translate(986 649)">
+    <rect width="266" height="139" rx="10" fill="#095e55"/>
+    <text class="name" x="19" y="34" style="fill:white">跨域发布</text>
+    <g style="fill:white"><text class="body" x="19" y="66" style="fill:white">同期与组织范围对齐</text><text class="body" x="19" y="93" style="fill:white">经营、员工两域 Owner 签批</text><text class="body" x="19" y="119" style="fill:white">10% → 观察 24 小时 → 全量</text></g>
+  </g>
+  <path class="flow" d="M308 719H355"/>
+  <path class="flow" d="M620 719H667"/>
+  <path class="flow" d="M936 719H983"/>
+  <path class="flow" d="M291 649V526"/>
+  <path class="flow" d="M600 649V526"/>
+  <path class="flow" d="M1119 649V526"/>
+  <text class="label" x="275" y="570" text-anchor="end">调度持久化</text><text class="label" x="582" y="570" text-anchor="end">幂等写入</text><text class="label" x="1103" y="570" text-anchor="end">门控通过后更新权重</text>
+  <path stroke="#b6d6cf" d="M60 816H1252"/>
+  <text class="body" x="63" y="858">轮次上限　<tspan font-weight="bold">8 轮</tspan></text>
+  <text class="body" x="358" y="858">月度预算　<tspan font-weight="bold">80% 预警　 /　100% 暂停常规批次</tspan></text>
+  <text class="body" x="1250" y="858" text-anchor="end">授权回滚目标　<tspan font-weight="bold">5 分钟内</tspan></text>
+</svg>

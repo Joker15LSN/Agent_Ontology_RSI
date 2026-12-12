@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
@@ -418,6 +419,60 @@ class WorkerRoundTests(unittest.TestCase):
         self.assertEqual(len(self.stage.ledger.charges(self.job_id)), charges_after_one)
         charge_keys = [str(row["idempotency_key"]) for row in self.stage.ledger.charges(self.job_id)]
         self.assertEqual(len(charge_keys), len(set(charge_keys)), "同一轮不得出现两条扣费记录")
+
+    def test_frozen_clock_restart_resumes_mid_round_from_durable_rows(self) -> None:
+        stage = Stage()
+        job, _ = stage.accept(_trigger("cross_domain_roi_demo"), "mid-round-crash")
+        job_id = job["id"]
+        stage.ledger.claim_next(worker="scheduler-worker", moment=MOMENT)
+        # Stop between the first durable step and the rest of the paid round.
+        run_role = supervisor.run_role
+
+        def crash(ledger, key, role, *args, **kwargs):
+            if role == "diagnosis":
+                raise InterruptedError
+            return run_role(ledger, key, role, *args, **kwargs)
+
+        with patch.object(supervisor, "run_role", crash), self.assertRaises(InterruptedError):
+            supervisor.advance_job(stage.settings, stage.ledger, job_id, moment=MOMENT, release_ledger=stage.release)
+        snapshot = stage.ledger.job_row(job_id)["snapshot_version"]
+        self.assertTrue(snapshot)
+        result = supervisor.tick(stage.settings, stage.ledger, moment=MOMENT, release_ledger=stage.release)
+        recovered = stage.ledger.job_row(job_id)
+        self.assertEqual(recovered["status"], "awaiting_approval")
+        self.assertEqual(recovered["snapshot_version"], snapshot)
+        self.assertEqual(recovered["round_count"], 1)
+        self.assertEqual(len(stage.ledger.charges(job_id)), 1)
+        self.assertEqual(len(stage.ledger._read_steps(job_id)), 7)
+        self.assertEqual(result["reports"][0]["rounds"][0]["replayed_roles"], ["observer"])
+
+    def test_declared_drop_does_not_override_measured_priority(self) -> None:
+        for domain, declared, priority in (("operations", 20, "regular"), ("workforce", 0, "high")):
+            request = _trigger("high_priority_event", event_type="accuracy_drop", domain=domain, accuracy_drop_pp=declared)
+            row, _ = self.stage.accept(request, f"drop-{domain}")
+            self.assertEqual(row["priority"], priority)
+
+    def test_managed_release_rejects_direct_increase(self) -> None:
+        from agent_ontology_rsi.release_center.contracts import ReleaseConflict
+
+        candidate = self.stage.release.get("R_iter6")
+        candidate["scheduler_managed"] = True
+        with self.assertRaisesRegex(ReleaseConflict, "双签"):
+            release_bridge.rollout(
+                self.stage.release, candidate["id"], weight_percent=100, expected_revision=candidate["revision"],
+                reason="手动放量", actor=_release_manager(), roles=[RELEASE_MANAGER], idempotency_key="manual-promotion",
+            )
+
+    def test_background_jobs_cannot_take_roi_traffic(self) -> None:
+        from agent_ontology_rsi.scheduler.seed import before_canary
+
+        stage = self.stage
+        stage.release.release_rows = before_canary(stage.release.rows(), stage.seed.release_binding)
+        result = supervisor.advance_job(stage.settings, stage.ledger, self.job_id, moment=MOMENT, release_ledger=stage.release)
+        self.assertEqual(result["status_after"], "completed")
+        self.assertFalse(result["release_actions"])
+        self.assertEqual(stage.release.get("R_iter6")["weight_percent"], 0)
+        self.assertEqual(stage.release.get("R_iter5")["weight_percent"], 100)
 
     def test_role_failures_are_recorded_and_capped(self) -> None:
         report = self._round("worker-A")
